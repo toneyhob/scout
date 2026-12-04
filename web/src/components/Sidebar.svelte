@@ -75,7 +75,8 @@
 </aside>
 
 <style>
-  aside { flex: 1 1 260px; max-width: 340px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  /* Fixed width so the cards keep their layout while the wrapper's width animates (no text reflow). */
+  aside { width: 280px; display: flex; flex-direction: column; gap: 16px; }
   section { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
   p { margin: 0; }
   .sim {
@@ -99,7 +100,7 @@
   /* When the sidebar wraps above the inspector (Simulator.app beside a half-width browser),
      lay the cards side by side so Network stays near the top. */
   @media (max-width: 900px) {
-    aside { max-width: none; flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+    aside { width: auto; flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
     section { flex: 1 1 240px; }
   }
 </style>

@@ -4,6 +4,17 @@
   import Header from './components/Header.svelte'
   import NetworkView from './components/NetworkView.svelte'
   import Sidebar from './components/Sidebar.svelte'
+  import { cubicOut } from 'svelte/easing'
+  import { slide } from 'svelte/transition'
+
+  const NARROW = '(max-width: 900px)'
+  /** Wide: the sidebar slides sideways and the inspector widens with it.
+      Narrow: it sits above the inspector, so it folds up instead. No motion with Reduce Motion on. */
+  const sidebarMotion = () => ({
+    axis: matchMedia(NARROW).matches ? ('y' as const) : ('x' as const),
+    duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220,
+    easing: cubicOut,
+  })
 
   net.connect()
 </script>
@@ -22,7 +33,9 @@
   {/if}
 
   <div class="layout">
-    {#if s.sidebarOpen}<Sidebar />{/if}
+    {#if s.sidebarOpen}
+      <div class="side" transition:slide={sidebarMotion()}><Sidebar /></div>
+    {/if}
 
     <section class="card inspector">
       <nav class="seg tabs" aria-label="Inspector">
@@ -47,7 +60,11 @@
 <style>
   .page { min-height: 100vh; display: flex; flex-direction: column; }
   .banner { margin: 16px 16px 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-  .layout { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px; align-items: flex-start; }
+  .layout { display: flex; flex-wrap: wrap; gap: 16px 0; padding: 16px; align-items: flex-start; }
+  /* The gap to the inspector is the wrapper's margin, so it shrinks with the slide
+     instead of snapping away when the sidebar is removed. */
+  .side { flex: 0 0 auto; margin-right: 16px; }
+  @media (max-width: 900px) { .side { flex: 1 1 100%; margin-right: 0; } }
   .inspector { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; }
   .tabs {
     border-radius: var(--radius-card) var(--radius-card) 0 0;
