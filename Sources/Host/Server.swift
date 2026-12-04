@@ -68,11 +68,15 @@ enum Server {
             let (id, stream) = await hub.addClient()
             defer { Task { await hub.removeClient(id) } }
             // Drain inbound so close frames are processed; the UI only sends over REST.
-            let reader = Task { for try await _ in inbound {} }
-            for await text in stream {
-                try await outbound.write(.text(text))
+            // Both sides end before the handler returns: after it, the WebSocket library reads
+            // inbound itself to finish the close handshake, and a reader still waiting here
+            // made NIO trap on shutdown (so FirebaseLog.stopAll never ran).
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { for try await _ in inbound {} }
+                group.addTask { for await text in stream { try await outbound.write(.text(text)) } }
+                try await group.next()
+                group.cancelAll()
             }
-            reader.cancel()
         }
 
         // MARK: Simulators / apps (F-SIM-01..03, F-SIM-12)
