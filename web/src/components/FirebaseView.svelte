@@ -218,7 +218,10 @@
   .label { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .user h3 { margin: 4px 6px 2px; font-size: 12px; font-weight: 600; color: var(--fg-3); }
   .val { margin: 0 6px 8px; word-break: break-all; }
-  .user .kv { margin: 0 6px 8px; grid-template-columns: minmax(80px, max-content) minmax(0, 1fr); }
+  /* The column is narrow: key above value, so values keep the full width. */
+  .user .kv { margin: 0 6px 8px; grid-template-columns: minmax(0, 1fr); }
+  .user .kv > .k { border-bottom: 0; padding-bottom: 0; }
+  .user .kv > span:not(.k) { padding-top: 2px; }
 
   .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
   .list { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
