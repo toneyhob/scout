@@ -22,7 +22,7 @@
   {/if}
 
   <div class="layout">
-    <Sidebar />
+    {#if s.sidebarOpen}<Sidebar />{/if}
 
     <section class="card inspector">
       <nav class="seg tabs" aria-label="Inspector">

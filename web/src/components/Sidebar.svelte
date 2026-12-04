@@ -8,7 +8,7 @@
   const selectedIsOther = $derived(!!s.sim && s.sim.state !== 'Booted')
 </script>
 
-<aside>
+<aside id="sidebar" aria-label="Simulator และแอป">
   <section class="card">
     <h2>Simulator</h2>
     {#each booted as d (d.udid)}

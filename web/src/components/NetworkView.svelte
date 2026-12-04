@@ -10,13 +10,13 @@
 
   const CAPACITY = 1000
   const TABS: { id: Category | 'all'; label: string }[] = [
+    { id: 'all', label: 'ทั้งหมด' },
     { id: 'api', label: 'API' },
     { id: 'image', label: 'รูปภาพ' },
     { id: 'analytics', label: 'Analytics' },
     { id: 'ads', label: 'โฆษณา' },
     { id: 'media', label: 'วิดีโอ' },
     { id: 'other', label: 'อื่นๆ' },
-    { id: 'all', label: 'ทั้งหมด' },
   ]
   const METHODS = ['ทุก method', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE']
   const STATUSES = [
@@ -34,20 +34,14 @@
   let errorsOnly = $state(false)
   let selectedId = $state<number | null>(null)
   let mask = $state(true)
-  let hidden = $state<Set<string>>(new Set())
+  /** Show only this host; null = every host. Clicking the selected host again clears it. */
+  let hostFilter = $state<string | null>(null)
+  let newestFirst = $state(localStorage.getItem('scout.netNewestFirst') === '1')
   let exportError = $state('')
 
-  // Hidden hosts are remembered per bundle ID (F-NET-12).
-  const hiddenKey = $derived(`scout.hiddenHosts.${bundleId}`)
-  $effect(() => {
-    hidden = new Set(JSON.parse(localStorage.getItem(hiddenKey) ?? '[]'))
-  })
-  function toggleHost(host: string) {
-    const next = new Set(hidden)
-    next.has(host) ? next.delete(host) : next.add(host)
-    hidden = next
-    localStorage.setItem(hiddenKey, JSON.stringify([...next]))
-  }
+  $effect(() => localStorage.setItem('scout.netNewestFirst', newestFirst ? '1' : '0'))
+  // A host belongs to one app; switching app or simulator starts unfiltered.
+  $effect(() => { udid; bundleId; hostFilter = null })
 
   /** Rows of the selected simulator + app. Recomputed when a batch lands. */
   const base = $derived.by(() => {
@@ -55,7 +49,7 @@
     return net.rows.filter((r) => r.udid === udid && (!bundleId || r.bundleId === bundleId))
   })
   const netRows = $derived(base.filter((r) => r.kind === 'net'))
-  const shown = $derived(netRows.filter((r) => !hidden.has(r.host ?? '')))
+  const shown = $derived(hostFilter == null ? netRows : netRows.filter((r) => r.host === hostFilter))
 
   const counts = $derived.by(() => {
     const c: Record<string, number> = { all: shown.length }
@@ -70,7 +64,7 @@
   })
 
   function matches(r: Row): boolean {
-    if (hidden.has(r.host ?? '')) return false
+    if (hostFilter != null && r.host !== hostFilter) return false
     if (errorsOnly) {
       if (!isError(r)) return false
     } else if (tab !== 'all' && r.cat !== tab) return false
@@ -84,20 +78,27 @@
     return true
   }
 
-  /** Filtered rows with screen separators (F-NET-13); a separator is kept only
-      when a visible request follows it, or when it is the current screen. */
+  /** Filtered rows with screen separators (F-NET-13). Each separator heads the requests
+      made on that screen; it is kept only when one of them is visible, or when it is the
+      current screen. Newest-first reverses the groups and the rows inside them, so the
+      separator still sits on top of its own requests. */
   const visible = $derived.by(() => {
-    const out: Row[] = []
-    let pendingScreen: Row | null = null
-    for (const r of base) {
-      if (r.kind === 'screen') {
-        pendingScreen = r
-      } else if (matches(r)) {
-        if (pendingScreen) { out.push(pendingScreen); pendingScreen = null }
-        out.push(r)
-      }
+    const groups: { screen: Row | null; rows: Row[] }[] = [{ screen: null, rows: [] }]
+    // Rows arrive when the response finishes; order them by when the request was fired,
+    // so a slow call sits where the app made it, under the screen it was made on.
+    const byStart = base.slice().sort((a, b) => a.ts - b.ts)
+    for (const r of byStart) {
+      if (r.kind === 'screen') groups.push({ screen: r, rows: [] })
+      else if (matches(r)) groups[groups.length - 1].rows.push(r)
     }
-    if (pendingScreen) out.push(pendingScreen)
+    const last = groups[groups.length - 1]
+    const kept = groups.filter((g) => g.rows.length || (g === last && g.screen))
+    if (newestFirst) kept.reverse()
+    const out: Row[] = []
+    for (const g of kept) {
+      if (g.screen) out.push(g.screen)
+      out.push(...(newestFirst ? g.rows.slice().reverse() : g.rows))
+    }
     return out
   })
   const visibleCount = $derived(visible.filter((r) => r.kind === 'net').length)
@@ -158,10 +159,16 @@
 {/if}
 
 <div class="split">
-  <div class="hosts" aria-label="Hosts">
-    <span class="small muted hosts-head">Hosts · กดเพื่อซ่อน/แสดง</span>
+  <div class="hosts" role="group" aria-label="กรองตาม host">
+    <span class="small muted hosts-head">Hosts · กดเพื่อดูเฉพาะ host นั้น</span>
+    {#if hosts.length}
+      <button class="host" aria-pressed={hostFilter == null} onclick={() => (hostFilter = null)}>
+        <span class="host-name">ทุก host</span>
+        <span class="muted">{netRows.length}</span>
+      </button>
+    {/if}
     {#each hosts as [host, n] (host)}
-      <button class="host mono" aria-pressed={!hidden.has(host)} onclick={() => toggleHost(host)} title={host}>
+      <button class="host mono" aria-pressed={hostFilter === host} onclick={() => (hostFilter = hostFilter === host ? null : host)} title={host}>
         <span class="host-name">{host}</span>
         <span class="muted">{n}</span>
       </button>
@@ -182,11 +189,11 @@
       </select>
     </div>
 
-    <NetList rows={visible} bind:selectedId compact={selectedId != null} empty={emptyText} />
+    <NetList rows={visible} bind:selectedId bind:newestFirst compact={selectedId != null} empty={emptyText} />
 
     <span class="small muted">
       แสดง {visibleCount.toLocaleString()} จาก {netRows.length.toLocaleString()} รายการ (เก็บล่าสุด {CAPACITY.toLocaleString()})
-      {#if hidden.size}· ซ่อน {hidden.size} host{/if}
+      {#if hostFilter}· เฉพาะ <span class="mono">{hostFilter}</span>{/if}
     </span>
 
     {#if selectedId != null}
@@ -234,10 +241,9 @@
     text-align: left;
     cursor: pointer;
   }
-  .host:hover { background: var(--ink-050); }
+  .host:hover:not([aria-pressed='true']) { background: var(--ink-050); }
+  .host[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); font-weight: 600; }
   .host-name { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .host[aria-pressed='false'] { color: var(--ink-400); }
-  .host[aria-pressed='false'] .host-name { text-decoration: line-through; }
 
   .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
   .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

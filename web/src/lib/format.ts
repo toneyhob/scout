@@ -54,3 +54,27 @@ export function curl(d: Detail, mask: boolean): string {
   if (d.reqBody) parts.push(`--data-raw ${shellQuote(d.reqBody)}`)
   return parts.join(' \\\n  ')
 }
+
+const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** Above this size the body is shown as plain text: thousands of spans would make the pane slow. */
+const HIGHLIGHT_LIMIT = 300 * 1024
+
+/**
+ * Pretty-prints a body and, when it is JSON, wraps keys, strings and literals in spans
+ * (j-key / j-str / j-lit) so the pane can colour them. Returns escaped HTML.
+ */
+export function highlightBody(body?: string): string {
+  const text = prettyBody(body)
+  if (!text) return ''
+  let isJson = false
+  try { JSON.parse(text); isJson = true } catch {}
+  if (!isJson || text.length > HIGHLIGHT_LIMIT) return escapeHtml(text)
+  return escapeHtml(text).replace(
+    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+    (m, str: string | undefined, colon: string | undefined) => {
+      if (str) return colon ? `<span class="j-key">${str}</span>${colon}` : `<span class="j-str">${str}</span>`
+      return `<span class="j-lit">${m}</span>`
+    },
+  )
+}

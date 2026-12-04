@@ -3,7 +3,8 @@
   import { isError, size, statusText, time } from '../lib/format'
   import type { Row } from '../lib/types'
 
-  let { rows, selectedId = $bindable(), compact, empty }: { rows: Row[]; selectedId: number | null; compact: boolean; empty: string } = $props()
+  let { rows, selectedId = $bindable(), newestFirst = $bindable(), compact, empty }:
+    { rows: Row[]; selectedId: number | null; newestFirst: boolean; compact: boolean; empty: string } = $props()
 
   // Fixed row height keeps virtualisation trivial: only the visible rows are in the DOM.
   const ROW_H = 32
@@ -12,25 +13,55 @@
   let viewport: HTMLDivElement
   let scrollTop = $state(0)
   let height = $state(420)
-  /** Stick to the newest request while QA is at the bottom, like Proxyman. */
+  /** Stick to the newest request while QA is at the newest end (bottom, or top when newest-first). */
   let follow = true
+  /** First row before the last update; used to keep the view still when rows are added above it. */
+  let prevFirst: number | undefined
 
   const start = $derived(Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN))
   const end = $derived(Math.min(rows.length, Math.ceil((scrollTop + height) / ROW_H) + OVERSCAN))
   const slice = $derived(rows.slice(start, end))
 
+  function atNewestEnd(): boolean {
+    return newestFirst
+      ? viewport.scrollTop <= ROW_H
+      : viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - ROW_H
+  }
+
   function onscroll() {
     scrollTop = viewport.scrollTop
-    follow = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - ROW_H
+    follow = atNewestEnd()
+  }
+
+  function scrollToNewest() {
+    tick().then(() => {
+      viewport.scrollTop = newestFirst ? 0 : viewport.scrollHeight
+      scrollTop = viewport.scrollTop
+    })
+  }
+
+  function toggleSort() {
+    newestFirst = !newestFirst
+    follow = true
+    prevFirst = undefined
+    scrollToNewest()
   }
 
   $effect(() => {
-    rows.length
-    if (!follow || !viewport) return
-    tick().then(() => {
-      viewport.scrollTop = viewport.scrollHeight
-      scrollTop = viewport.scrollTop
-    })
+    const first = rows[0]?.id
+    const before = prevFirst
+    prevFirst = first
+    if (!viewport) return
+    if (!newestFirst) {
+      if (follow) scrollToNewest()
+    } else if (!follow && before != null && first !== before) {
+      // Rows arrived above what QA is reading: shift by the same amount so the view stays put.
+      const added = rows.findIndex((r) => r.id === before)
+      if (added > 0) tick().then(() => {
+        viewport.scrollTop += added * ROW_H
+        scrollTop = viewport.scrollTop
+      })
+    }
   })
 
   function statusClass(r: Row): string {
@@ -56,8 +87,18 @@
 
 <div class="list">
   <div class="inner">
-    <div class="row head">
-      <span>Method</span><span>Host · Path</span><span>Status</span><span class="r">Time</span><span class="r">Size</span>
+    <div class="row head" role="row">
+      <span role="columnheader" aria-sort={newestFirst ? 'descending' : 'ascending'}>
+        <button class="sort" onclick={toggleSort} title={newestFirst ? 'ล่าสุดอยู่บน — กดเพื่อให้ล่าสุดอยู่ล่าง' : 'ล่าสุดอยู่ล่าง — กดเพื่อให้ล่าสุดอยู่บน'}>
+          Time
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" class:flip={!newestFirst}>
+            <path d="M5 1.5v7M2 5.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span class="sort-label">{newestFirst ? 'ล่าสุดบน' : 'ล่าสุดล่าง'}</span>
+        </button>
+      </span>
+      <span role="columnheader">Method</span><span role="columnheader">Host · Path</span><span role="columnheader">Status</span>
+      <span role="columnheader" class="r">Duration</span><span role="columnheader" class="r">Size</span>
     </div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="viewport" class:compact bind:this={viewport} bind:clientHeight={height} {onscroll} {onkeydown} tabindex="0"
@@ -74,12 +115,11 @@
             {:else}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <div class="row item mono" class:selected={r.id === selectedId} style:top="{(start + i) * ROW_H}px"
-                   role="row" tabindex="-1" aria-selected={r.id === selectedId} title={time(r.ts)}
+                   role="row" tabindex="-1" aria-selected={r.id === selectedId}
                    onclick={() => (selectedId = r.id)}>
+                <span class="ts">{time(r.ts)}</span>
                 <span>{r.method}</span>
-                <span class="url">
-                  <span class="muted">{r.host}</span>{r.path}{#if r.op}<span class="op"> · {r.op}</span>{/if}
-                </span>
+                <span class="url"><span class="host">{r.host}</span><span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
                 <span><span class="pill {statusClass(r)}">{statusText(r)}</span></span>
                 <span class="r">{r.durationMs ?? ''} ms</span>
                 <span class="r">{size(r.bytesIn)}</span>
@@ -94,10 +134,10 @@
 
 <style>
   .list { overflow-x: auto; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; }
-  .inner { min-width: 560px; display: flex; flex-direction: column; }
+  .inner { min-width: 680px; display: flex; flex-direction: column; }
   .row {
     display: grid;
-    grid-template-columns: 52px minmax(0, 1fr) 64px 72px 72px;
+    grid-template-columns: 150px 52px minmax(0, 1fr) 64px 80px 72px;
     gap: 8px;
     align-items: center;
     padding: 0 12px;
@@ -115,7 +155,38 @@
   .item { border-bottom: 1px solid var(--ink-100); color: var(--fg-1); cursor: pointer; }
   .item:hover { background: var(--ink-050); }
   .item.selected { background: var(--accent-soft); }
-  .op { color: var(--brand-blue); font-weight: 500; }
+  .ts { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+  /* Host and path are told apart by colour and weight: host is the blue, quieter part,
+     path is the dark part QA usually reads. */
+  .host { color: var(--brand-blue); }
+  .path { color: var(--fg-1); font-weight: 500; }
+  .op {
+    margin-left: 8px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--ink-100);
+    color: var(--fg-2);
+    font-family: var(--font);
+    font-weight: 600;
+  }
+  .sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    margin-left: -6px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--brand-blue);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .sort:hover { background: var(--accent-soft); }
+  .sort svg.flip { transform: rotate(180deg); }
+  .sort-label { font-weight: 500; color: var(--fg-3); }
   .sep {
     height: 32px;
     display: flex;

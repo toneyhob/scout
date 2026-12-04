@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { curl, maskHeaders, prettyBody, size, statusText, time } from '../lib/format'
+  import { curl, highlightBody, maskHeaders, size, statusText, time } from '../lib/format'
   import type { Detail } from '../lib/types'
 
   let { id, mask = $bindable(), onclose }: { id: number; mask: boolean; onclose: () => void } = $props()
@@ -29,6 +29,12 @@
     }
   })
 
+  /** Splits a URL into scheme+host and the rest, so the title can colour them like the list. */
+  function splitUrl(url: string): { origin: string; rest: string } {
+    const m = /^([a-z]+:\/\/[^/?#]+)(.*)$/i.exec(url)
+    return m ? { origin: m[1], rest: m[2] } : { origin: '', rest: url }
+  }
+
   async function copyCurl() {
     if (!detail) return
     await navigator.clipboard.writeText(curl(detail, mask))
@@ -41,7 +47,8 @@
   <div class="top">
     <span class="mono title">
       {#if detail}
-        {detail.row.method} {detail.row.url}{#if detail.row.op}<span class="op"> · {detail.row.op}</span>{/if} → {statusText(detail.row)}
+        {@const u = splitUrl(detail.row.url ?? '')}
+        {detail.row.method} <span class="origin">{u.origin}</span><span class="path">{u.rest}</span>{#if detail.row.op}<span class="op"> · {detail.row.op}</span>{/if} → {statusText(detail.row)}
       {:else}
         &nbsp;
       {/if}
@@ -91,7 +98,7 @@
       {/if}
       <h3>Body</h3>
       {#if detail.reqBody}
-        <pre>{prettyBody(detail.reqBody)}</pre>
+        <pre class="code">{@html highlightBody(detail.reqBody)}</pre>
       {:else}
         <p class="pad muted small">{r.bytesOut ? `ไม่ได้เก็บ body (${size(r.bytesOut)}) — SCOUT เก็บเฉพาะ JSON` : 'request นี้ไม่มี body'}</p>
       {/if}
@@ -100,7 +107,7 @@
         <p class="pad"><span class="note warn block">body ใหญ่ {size(r.bytesIn)} — แสดงเฉพาะ 1 MB แรก</span></p>
       {/if}
       {#if detail.respBody}
-        <pre>{prettyBody(detail.respBody)}</pre>
+        <pre class="code">{@html highlightBody(detail.respBody)}</pre>
       {:else}
         <p class="pad muted small">
           {r.bytesIn ? `ไม่ได้เก็บ body (${r.mime ?? 'ไม่ทราบชนิด'}, ${size(r.bytesIn)}) — SCOUT เก็บเฉพาะ JSON ไม่เก็บรูปและวิดีโอ` : 'response นี้ไม่มี body'}
@@ -114,13 +121,16 @@
   .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; display: flex; flex-direction: column; min-width: 0; }
   .top { padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--ink-200); }
   .title { flex: 1 1 260px; word-break: break-all; }
-  .op { color: var(--brand-blue); font-weight: 500; }
+  .origin { color: var(--brand-blue); }
+  .path { font-weight: 500; }
+  .op { color: var(--fg-2); font-weight: 600; }
   .tabs { display: flex; padding: 8px 12px 0; }
   .pad { padding: 12px; margin: 0; }
   h3 { margin: 4px 12px 0; font-size: 12px; font-weight: 600; color: var(--fg-3); }
-  .kv { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); gap: 4px 16px; }
-  .kv > span { word-break: break-all; min-width: 0; }
-  .k { color: var(--fg-3); }
+  /* Keys are blue and medium weight, values dark; a hairline under each pair keeps long values readable. */
+  .kv { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); column-gap: 20px; }
+  .kv > span { word-break: break-all; min-width: 0; padding: 5px 0; border-bottom: 1px solid var(--ink-100); color: var(--fg-1); }
+  .kv > .k { color: var(--brand-blue); font-weight: 500; }
   .errtext { color: var(--err-fg); }
   .block { display: block; }
   pre {
@@ -135,4 +145,9 @@
     max-height: 560px;
     overflow: auto;
   }
+  /* JSON colours from highlightBody: keys blue like header keys, strings green, numbers and literals brown. */
+  .code :global(.j-key) { color: var(--brand-blue); font-weight: 500; }
+  .code :global(.j-str) { color: var(--ok-fg); }
+  .code :global(.j-lit) { color: var(--warn-fg); }
+  .code { color: var(--fg-2); }
 </style>
