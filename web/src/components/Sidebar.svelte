@@ -2,8 +2,8 @@
   import { session as s } from '../lib/session.svelte'
 
   // Booted simulators are the ones QA works on, so they get buttons; the rest stay in a list.
-  const booted = $derived(s.tvSims.filter((x) => x.state === 'Booted').reverse())
-  const others = $derived(s.tvSims.filter((x) => x.state !== 'Booted'))
+  const booted = $derived(s.supportedSims.filter((x) => x.state === 'Booted').reverse())
+  const others = $derived(s.supportedSims.filter((x) => x.state !== 'Booted'))
   const runtimes = $derived([...new Set(others.map((x) => x.runtime))].sort().reverse())
   const selectedIsOther = $derived(!!s.sim && s.sim.state !== 'Booted')
 </script>
@@ -48,10 +48,10 @@
           {/each}
         </optgroup>
       {/if}
-      {#if s.builds.length}
+      {#if s.simBuilds.length}
         <optgroup label="ติดตั้งจาก build ในเครื่อง">
-          {#each s.builds as b (b.path)}
-            <option value={`build:${b.path}`}>{b.configuration.replace('-appletvsimulator', '')} {b.version} ({b.build})</option>
+          {#each s.simBuilds as b (b.path)}
+            <option value={`build:${b.path}`}>{b.configuration.replace(/-(appletv|iphone)simulator$/, '')} {b.version} ({b.build})</option>
           {/each}
         </optgroup>
       {/if}
@@ -70,7 +70,11 @@
 
   <section class="card">
     <h2>ใช้งานแอปใน Simulator.app</h2>
-    <p class="small muted">ยังไม่มี live mirror — ใช้หน้าต่าง Simulator.app ตรงๆ ปุ่มลูกศรบนคีย์บอร์ด = รีโมท, Enter = เลือก, Esc = ย้อนกลับ</p>
+    {#if s.platform === 'iOS'}
+      <p class="small muted">ยังไม่มี live mirror — ใช้หน้าต่าง Simulator.app ตรงๆ คลิก = แตะ, ลาก = ปัด, ⌘⇧H = Home</p>
+    {:else}
+      <p class="small muted">ยังไม่มี live mirror — ใช้หน้าต่าง Simulator.app ตรงๆ ปุ่มลูกศรบนคีย์บอร์ด = รีโมท, Enter = เลือก, Esc = ย้อนกลับ</p>
+    {/if}
   </section>
 </aside>
 

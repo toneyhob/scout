@@ -6,7 +6,8 @@ import Shared
 struct ServerOptions {
     var port: Int = 7420
     var webDir: String = "web/dist"
-    var probePath: String = "build/ScoutProbe.dylib"
+    /// Holds tvos/ScoutProbe.dylib and ios/ScoutProbe.dylib (scripts/build-probe.sh).
+    var probeDir: String = "build"
     var buildRoots: [String] = []
     var logPath: String?
 }
@@ -46,7 +47,12 @@ enum Server {
     static func run(_ opt: ServerOptions) async throws {
         let hub = Hub(logPath: opt.logPath)
         let firebaseLog = FirebaseLog(hub: hub)
-        let probePath = URL(fileURLWithPath: opt.probePath).standardizedFileURL.path
+        let probeDir = URL(fileURLWithPath: opt.probeDir).standardizedFileURL
+        /// The probe built for the simulator's platform; a dylib loads only on its own platform.
+        @Sendable func probePath(runtime: String) -> String? {
+            let platform = runtime.hasPrefix("tvOS") ? "tvos" : runtime.hasPrefix("iOS") ? "ios" : nil
+            return platform.map { probeDir.appendingPathComponent("\($0)/ScoutProbe.dylib").path }
+        }
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
 
@@ -86,8 +92,14 @@ enum Server {
         api.get("builds") { _, _ in Items(items: Simctl.findBuilds(in: opt.buildRoots)) }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            guard FileManager.default.fileExists(atPath: probePath) else {
-                throw HTTPError(.internalServerError, message: "ไม่พบ ScoutProbe.dylib ที่ \(probePath)")
+            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+            }
+            guard let probe = probePath(runtime: sim.runtime) else {
+                throw HTTPError(.badRequest, message: "SCOUT รองรับเฉพาะ tvOS และ iOS Simulator (เครื่องนี้เป็น \(sim.runtime))")
+            }
+            guard FileManager.default.fileExists(atPath: probe) else {
+                throw HTTPError(.internalServerError, message: "ไม่พบ ScoutProbe.dylib ที่ \(probe) — รัน scripts/build-probe.sh")
             }
             var bundleId = r.bundleId
             try await Simctl.boot(r.udid)
@@ -110,7 +122,7 @@ enum Server {
             // so an unticked launch turns it off explicitly.
             args.append(r.firebaseDebug ?? false ? "-FIRAnalyticsDebugEnabled" : "-FIRDebugDisabled")
             let out = try await Simctl.simctl(args, env: [
-                "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probePath,
+                "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probe,
                 "SIMCTL_CHILD_SCOUT_HOST_PORT": String(opt.port),
             ])
             // "com.example.app: 1234"
@@ -164,7 +176,7 @@ enum Server {
             server: .http1WebSocketUpgrade(webSocketRouter: router, configuration: .init(maxFrameSize: 64 << 20)),
             configuration: .init(address: .hostname("127.0.0.1", port: opt.port))
         )
-        print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probe: \(probePath))")
+        print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
         try await app.runService()
         await firebaseLog.stopAll()
     }

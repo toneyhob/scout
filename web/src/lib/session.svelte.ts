@@ -1,3 +1,4 @@
+import { untrack } from 'svelte'
 import { api } from './api'
 import { net } from './net.svelte'
 import type { AppBuild, AppStatus, InstalledApp, Simulator } from './types'
@@ -10,7 +11,8 @@ class Session {
   builds = $state<AppBuild[]>([])
   udid = $state(localStorage.getItem('scout.udid') ?? '')
   /** "app:<bundleId>" for an installed app, "build:<path>" to install a build first. */
-  choice = $state(localStorage.getItem('scout.bundleId') ? `app:${localStorage.getItem('scout.bundleId')}` : '')
+  /** Set from the app remembered for the simulator's platform once the simulator list is in. */
+  choice = $state('')
   clearOnLaunch = $state(localStorage.getItem('scout.clearOnLaunch') !== '0')
   firebaseDebug = $state(localStorage.getItem('scout.firebaseDebug') === '1')
   sidebarOpen = $state(localStorage.getItem('scout.sidebarOpen') !== '0')
@@ -18,9 +20,13 @@ class Session {
   busy = $state(false)
   error = $state('')
 
-  tvSims = $derived(this.sims.filter((s) => s.runtime.startsWith('tvOS')))
+  /** Simulators SCOUT has a probe for (scripts/build-probe.sh builds tvOS and iOS). */
+  supportedSims = $derived(this.sims.filter((s) => platformOf(s.runtime) != null))
   sim = $derived(this.sims.find((s) => s.udid === this.udid))
-  build = $derived(this.choice.startsWith('build:') ? this.builds.find((b) => `build:${b.path}` === this.choice) : undefined)
+  platform = $derived(this.sim ? platformOf(this.sim.runtime) : null)
+  /** Local builds that install on the selected simulator (an Apple TV build will not install on an iPhone). */
+  simBuilds = $derived(this.builds.filter((b) => b.configuration.endsWith(this.platform === 'iOS' ? '-iphonesimulator' : '-appletvsimulator')))
+  build = $derived(this.choice.startsWith('build:') ? this.simBuilds.find((b) => `build:${b.path}` === this.choice) : undefined)
   bundleId = $derived(this.choice.startsWith('app:') ? this.choice.slice(4) : (this.build?.bundleId ?? ''))
   app = $derived(this.apps.find((a) => a.bundleId === this.bundleId))
   probe = $derived(net.probes.find((p) => p.udid === this.udid && p.bundleId === this.bundleId))
@@ -40,7 +46,15 @@ class Session {
   constructor() {
     $effect.root(() => {
       $effect(() => localStorage.setItem('scout.udid', this.udid))
-      $effect(() => localStorage.setItem('scout.bundleId', this.bundleId))
+      // Each platform remembers its own app: a tvOS app is not installed on an iPhone simulator.
+      $effect(() => {
+        const p = this.platform
+        if (!p) return
+        // scout.bundleId: the single key used before iOS support.
+        const saved = localStorage.getItem(`scout.bundleId.${p}`) ?? (p === 'tvOS' ? localStorage.getItem('scout.bundleId') : null)
+        untrack(() => { this.choice = saved ? `app:${saved}` : '' })
+      })
+      $effect(() => { if (this.platform) localStorage.setItem(`scout.bundleId.${this.platform}`, this.bundleId) })
       $effect(() => localStorage.setItem('scout.clearOnLaunch', this.clearOnLaunch ? '1' : '0'))
       $effect(() => localStorage.setItem('scout.firebaseDebug', this.firebaseDebug ? '1' : '0'))
       $effect(() => localStorage.setItem('scout.sidebarOpen', this.sidebarOpen ? '1' : '0'))
@@ -60,8 +74,8 @@ class Session {
       this.sims = await api.simulators()
       if (!this.sims.some((s) => s.udid === this.udid)) {
         // Prefer a booted simulator on the newest runtime.
-        const tv = this.tvSims.slice().reverse()
-        this.udid = (tv.find((s) => s.state === 'Booted') ?? tv[0])?.udid ?? ''
+        const list = this.supportedSims.slice().reverse()
+        this.udid = (list.find((s) => s.state === 'Booted') ?? list[0])?.udid ?? ''
       }
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e)
@@ -111,3 +125,8 @@ class Session {
 }
 
 export const session = new Session()
+
+/** "tvOS 27.0" → "tvOS"; null for runtimes SCOUT has no probe for (watchOS, visionOS). */
+export function platformOf(runtime: string): 'tvOS' | 'iOS' | null {
+  return runtime.startsWith('tvOS ') ? 'tvOS' : runtime.startsWith('iOS ') ? 'iOS' : null
+}

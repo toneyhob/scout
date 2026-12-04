@@ -29,7 +29,7 @@
     <span class="conn" role="status" title={s.probe ? `pid ${s.probe.pid}` : undefined}>
       <span class="dot {s.state}" aria-hidden="true"></span>
       {label}
-      {#if s.probe}<span class="meta">· {s.probe.appVersion} ({s.probe.appBuild}) · tvOS {s.probe.osVersion}</span>{/if}
+      {#if s.probe}<span class="meta">· {s.probe.appVersion} ({s.probe.appBuild}) · {s.platform ?? ''} {s.probe.osVersion}</span>{/if}
     </span>
     {#if !s.sidebarOpen && s.sim}
       <!-- the sidebar is hidden, so say which simulator and app the launch button acts on -->

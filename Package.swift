@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Scout",
-    platforms: [.macOS(.v14), .tvOS(.v17)],
+    platforms: [.macOS(.v14), .tvOS(.v17), .iOS(.v17)],
     products: [
         // Injected into the app under test via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES.
         .library(name: "ScoutProbe", type: .dynamic, targets: ["Probe"]),

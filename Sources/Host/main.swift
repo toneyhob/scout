@@ -1,7 +1,7 @@
 import Foundation
 import Shared
 
-// scout-host serve [--port 7420] [--web web/dist] [--probe build/ScoutProbe.dylib]
+// scout-host serve [--port 7420] [--web web/dist] [--probe-dir build]
 //                  [--builds <dir>]... [--log file.jsonl]
 // scout-host snapcheck <udid> [--runs 3] [--out dir]
 // scout-host diff <a.png> <b.png>
@@ -23,7 +23,7 @@ case "serve":
     var opt = ServerOptions()
     opt.port = Int(option("--port") ?? "") ?? 7420
     opt.webDir = option("--web") ?? opt.webDir
-    opt.probePath = option("--probe") ?? opt.probePath
+    opt.probeDir = option("--probe-dir") ?? opt.probeDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
     try await Server.run(opt)

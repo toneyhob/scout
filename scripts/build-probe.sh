@@ -1,13 +1,17 @@
 #!/bin/sh
-# Builds ScoutProbe.dylib for the tvOS Simulator (arm64) and scout-host for macOS.
+# Builds ScoutProbe.dylib for the tvOS and iOS Simulators (arm64) and scout-host for macOS.
+# One dylib per platform: a binary carries one platform, so tvOS and iOS cannot share one.
 set -eu
 cd "$(dirname "$0")/.."
-SDK=$(xcrun --sdk appletvsimulator --show-sdk-path)
-swift build -c debug --product ScoutProbe \
-  --triple arm64-apple-tvos17.0-simulator --sdk "$SDK" \
-  --scratch-path .build/tvos-sim
+build_probe() { # <sdk> <triple> <out dir>
+  swift build -c debug --product ScoutProbe \
+    --triple "$2" --sdk "$(xcrun --sdk "$1" --show-sdk-path)" \
+    --scratch-path ".build/$3-sim"
+  mkdir -p "build/$3"
+  cp ".build/$3-sim/debug/libScoutProbe.dylib" "build/$3/ScoutProbe.dylib"
+  codesign --force --sign - "build/$3/ScoutProbe.dylib"
+}
+build_probe appletvsimulator arm64-apple-tvos17.0-simulator tvos
+build_probe iphonesimulator arm64-apple-ios17.0-simulator ios
 swift build -c debug --product scout-host
-mkdir -p build
-cp .build/tvos-sim/debug/libScoutProbe.dylib build/ScoutProbe.dylib
-codesign --force --sign - build/ScoutProbe.dylib
-echo "built build/ScoutProbe.dylib and $(swift build --show-bin-path)/scout-host"
+echo "built build/tvos/ScoutProbe.dylib, build/ios/ScoutProbe.dylib and $(swift build --show-bin-path)/scout-host"
