@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 
-// `npm run dev` proxies the API to a running `scout-host serve` (port 7420).
+// `npm run dev` proxies the API to a running `scout run` (port 7420).
 export default defineConfig({
   plugins: [svelte()],
   server: {

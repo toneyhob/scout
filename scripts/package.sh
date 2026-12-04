@@ -1,0 +1,67 @@
+#!/bin/sh
+# Builds the npm package (release, Apple silicon) into dist/npm and packs it to dist/*.tgz:
+#   bin/scout                                  the CLI and Host
+#   share/scout/probes/{tvos,ios}/ScoutProbe.dylib
+#   share/scout/web                            the built Web UI
+# The CLI finds share/scout next to its own binary, so `npx <name> run` works from any folder.
+# usage: [SCOUT_NPM_NAME=@scope/scout] scripts/package.sh
+set -eu
+cd "$(dirname "$0")/.."
+NAME=${SCOUT_NPM_NAME:-@toneyhob/scout}
+VERSION=$(sed -n 's/^let version = "\([^"]*\)".*/\1/p' Sources/Host/main.swift)
+OUT=dist/npm
+rm -rf "$OUT"
+mkdir -p "$OUT/bin" "$OUT/share/scout/probes"
+
+probe() { # <sdk> <triple> <platform dir>
+  swift build -c release --product ScoutProbe \
+    --triple "$2" --sdk "$(xcrun --sdk "$1" --show-sdk-path)" \
+    --scratch-path ".build/$3-sim"
+  mkdir -p "$OUT/share/scout/probes/$3"
+  cp ".build/$3-sim/release/libScoutProbe.dylib" "$OUT/share/scout/probes/$3/ScoutProbe.dylib"
+  codesign --force --sign - "$OUT/share/scout/probes/$3/ScoutProbe.dylib"
+}
+probe appletvsimulator arm64-apple-tvos17.0-simulator tvos
+probe iphonesimulator arm64-apple-ios17.0-simulator ios
+
+swift build -c release --product scout --arch arm64
+cp "$(swift build -c release --arch arm64 --show-bin-path)/scout" "$OUT/bin/scout"
+# Swift's back-deployment shim is found through @rpath (/usr/lib/swift on recent macOS,
+# else the Xcode toolchain). Ship it next to the binary (@loader_path) so neither is needed.
+SPAN=$(ls "$(xcode-select -p)"/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-*/macosx/libswiftCompatibilitySpan.dylib | tail -1)
+cp "$SPAN" "$OUT/bin/"
+codesign --force --sign - "$OUT/bin/scout" "$OUT/bin/libswiftCompatibilitySpan.dylib"
+
+(cd web && npm ci && npm run build)
+cp -R web/dist "$OUT/share/scout/web"
+
+cat > "$OUT/package.json" <<JSON
+{
+  "name": "$NAME",
+  "version": "$VERSION",
+  "description": "Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.",
+  "keywords": ["ios", "tvos", "simulator", "network", "firebase", "qa", "inspector"],
+  "bin": { "scout": "bin/scout" },
+  "files": ["bin", "share"],
+  "os": ["darwin"],
+  "cpu": ["arm64"],
+  "license": "UNLICENSED"
+}
+JSON
+
+cat > "$OUT/README.md" <<MD
+# SCOUT
+
+Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.
+
+\`\`\`bash
+npx $NAME run          # or: npm i -g $NAME && scout run
+\`\`\`
+
+Then open http://127.0.0.1:7420, pick a simulator and an app, and launch it through SCOUT.
+
+Requires a Mac with Apple silicon and Xcode with the tvOS or iOS Simulator. Run \`scout help\` for all commands.
+MD
+
+npm pack "./$OUT" --pack-destination dist >/dev/null
+echo "packed dist/$(ls -t dist | grep '\.tgz$' | head -1) ($NAME $VERSION)"

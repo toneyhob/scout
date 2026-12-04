@@ -35,7 +35,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 ## How it works
 
 ```
-App in Simulator + ScoutProbe.dylib  ──WebSocket──▶  scout-host (127.0.0.1:7420)  ◀──WebSocket/REST──  Web UI
+App in Simulator + ScoutProbe.dylib  ──WebSocket──▶  scout (127.0.0.1:7420)      ◀──WebSocket/REST──  Web UI
   hooks: URLSession, FIRAnalytics,                    stores rows and events,
          UIViewController                             runs simctl and log stream
 ```
@@ -44,19 +44,106 @@ App in Simulator + ScoutProbe.dylib  ──WebSocket──▶  scout-host (127.0
 - **Host** (`Sources/Host`): a Hummingbird server that listens on `127.0.0.1` only. It receives data from the probe, pushes it to the web UI and drives `simctl`.
 - **Web UI** (`web/`): Svelte 5 and Vite.
 
-## Getting started
+## Installation
 
-Requires macOS on Apple silicon, Xcode with the tvOS and iOS Simulator SDKs, Swift 6 and Node 22 or later.
+### Requirements
+
+| Requirement | Check with |
+|---|---|
+| A Mac with Apple silicon | `uname -m` prints `arm64` |
+| Xcode with at least one tvOS or iOS Simulator runtime | `xcrun simctl list runtimes` lists a `tvOS` or `iOS` runtime |
+| Node.js 18 or later (for `npx` / `npm`) | `node -v` |
+
+### Install
+
+Run it once without installing anything:
 
 ```bash
-scripts/build-probe.sh                            # probes for tvOS and iOS, and scout-host
-cd web && npm install && npm run build && cd ..   # web UI → web/dist
-.build/debug/scout-host serve --builds /path/to/YourApp/DerivedData
+npx @toneyhob/scout run
 ```
 
-Open http://127.0.0.1:7420, pick a Simulator and an app, and press **เปิดแอปผ่าน SCOUT** (launch through SCOUT). Then use the app in Simulator.app as usual. The web UI is in Thai.
+Or install it globally, then use the `scout` command from any folder:
 
-`serve` options and more details are in [docs/running.md](docs/running.md).
+```bash
+npm install -g @toneyhob/scout
+scout --version
+```
+
+### Update and uninstall
+
+```bash
+npm install -g @toneyhob/scout@latest   # update
+npm uninstall -g @toneyhob/scout        # uninstall
+```
+
+`npx @toneyhob/scout@latest run` always runs the newest version.
+
+## Quick start
+
+1. Start SCOUT:
+   ```bash
+   scout run
+   ```
+2. Open http://127.0.0.1:7420.
+3. Pick a simulator and an app: an app already installed in the simulator, or a build found in DerivedData.
+4. Tick "เปิด Firebase DebugView" (Turn on Firebase DebugView) if you also want the SDK's automatic events.
+5. Press **เปิดแอปผ่าน SCOUT** (Launch through SCOUT). SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
+6. Use the app in Simulator.app as usual. Requests and events appear live in the Network and Firebase Events tabs.
+7. Stop SCOUT with Ctrl-C.
+
+The web UI is in Thai. Apps must be launched through SCOUT; an app opened from the Simulator's home screen runs without the probe.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `scout run [options]` | Starts SCOUT (Host and Web UI) at http://127.0.0.1:7420. `scout serve` is the same command |
+| `scout snapcheck <udid> [--runs 3] [--out build/snap]` | Takes `runs + 1` screenshots of the current screen and compares each with the first, to see whether the screen is stable enough for snapshot tests |
+| `scout diff <a.png> <b.png>` | Compares two screenshots and prints how much differs |
+| `scout stats <file.jsonl> [--from ts] [--to ts]` | Summarises network traffic from a log recorded with `scout run --log`, optionally between two Unix timestamps |
+| `scout --version` | Prints the version |
+| `scout help` | Prints the usage |
+
+### `scout run` options
+
+| Option | Default | Purpose |
+|---|---|---|
+| `--port <n>` | `7420` | Port for the Web UI, REST and WebSocket. SCOUT listens on 127.0.0.1 only |
+| `--builds <dir>` | none (`~/Library/Developer/Xcode/DerivedData` is always searched) | Extra folder to search for simulator `.app` builds. Can be given more than once |
+| `--log <file.jsonl>` | off | Records every message from the probe as JSONL, for `scout stats` |
+| `--web <dir>` | the installed Web UI | Serve the Web UI from another folder (development) |
+| `--probe-dir <dir>` | the installed probes | Folder with `tvos/ScoutProbe.dylib` and `ios/ScoutProbe.dylib` (development) |
+
+Examples:
+
+```bash
+scout run --builds ~/work/MyApp/DerivedData                 # also list builds from your project's DerivedData
+scout run --port 7421                                       # if 7420 is taken
+scout run --log session.jsonl && scout stats session.jsonl  # record a session, then summarise it
+xcrun simctl list devices booted                            # find a simulator's udid for snapcheck
+```
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| The simulator list is empty | Install a tvOS or iOS Simulator runtime in Xcode (Settings → Components) |
+| `scout run` fails because the port is in use | Another SCOUT is running, or use `--port` with another port |
+| The app runs but the header says "แอปยังไม่เชื่อมต่อ" (App not connected yet) | The app was opened outside SCOUT. Press "เปิดแอปใหม่ผ่าน SCOUT" (Relaunch through SCOUT) |
+| Some requests are missing | Requests through `URLSession.shared` or a non-URLSession library are not captured (see below) |
+| `session_start` / `user_engagement` don't appear | Tick "เปิด Firebase DebugView" before launching the app |
+| A local build is not in the app list | It is built for the other platform, or it is outside DerivedData: add its folder with `--builds` |
+
+## Build from source
+
+Requires Swift 6 and Node 22 or later as well.
+
+```bash
+scripts/build-probe.sh                            # probes for tvOS and iOS, and the scout CLI (debug)
+cd web && npm install && npm run build && cd ..   # web UI → web/dist
+.build/debug/scout run --builds /path/to/YourApp/DerivedData
+scripts/package.sh                                # release build of the npm package → dist/*.tgz
+```
 
 ## Using it with your app
 
@@ -65,23 +152,15 @@ Open http://127.0.0.1:7420, pick a Simulator and an app, and press **เปิ�
 - The Firebase tab works when the app uses Firebase Analytics. Without it, the tab stays empty.
 - Screen names in the separators come from Firebase `screen_view`. If the app doesn't send one, the view controller's class or route name is shown instead.
 
-## Command line tools
-
-```bash
-scout-host snapcheck <udid> [--runs 3]   # take repeated screenshots to see if the screen is stable enough to compare
-scout-host diff a.png b.png              # compare two images
-scout-host stats file.jsonl              # summarise a file recorded with serve --log
-```
-
 ## Project layout
 
 | Folder | Contents |
 |---|---|
 | `Sources/Probe` | The dylib injected into the app: network, Firebase and screen hooks |
-| `Sources/Host` | `scout-host`: server, stores, `simctl`, Firebase debug log |
+| `Sources/Host` | The `scout` CLI and Host: server, stores, `simctl`, Firebase debug log |
 | `Sources/Shared` | Message format between the probe and the Host |
 | `web/` | Web UI (Svelte 5) |
-| `scripts/` | Build the probes; launch an app from the command line |
+| `scripts/` | Build the probes, build the npm package, launch an app from the command line |
 | `docs/` | How to run, known limits, and the spec |
 
 ## Status

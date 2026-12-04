@@ -1,11 +1,19 @@
 import Foundation
 import Shared
 
-// scout-host serve [--port 7420] [--web web/dist] [--probe-dir build]
-//                  [--builds <dir>]... [--log file.jsonl]
-// scout-host snapcheck <udid> [--runs 3] [--out dir]
-// scout-host diff <a.png> <b.png>
-// scout-host stats <file.jsonl> [--from ts] [--to ts]
+let version = "0.1.0"  // scripts/package.sh copies this into the npm package
+
+let usage = """
+scout \(version): network and Firebase inspector for tvOS / iOS Simulator apps
+
+usage:
+  scout run [--port 7420] [--builds <dir>]... [--log file.jsonl] [--web <dir>] [--probe-dir <dir>]
+            start SCOUT, then open http://127.0.0.1:7420 (serve is the same command)
+  scout snapcheck <udid> [--runs 3] [--out dir]
+  scout diff <a.png> <b.png>
+  scout stats <file.jsonl> [--from ts] [--to ts]
+  scout --version
+"""
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = Array(CommandLine.arguments.dropFirst())
 
@@ -18,12 +26,21 @@ func options(_ name: String) -> [String] {
     args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
 }
 
+/// The installed layout (npm package): bin/scout next to share/scout/{web,probes}.
+/// Not found when running from a checkout, where web/dist and build/ are used instead.
+func installedShare() -> URL? {
+    guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
+    let share = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("share/scout")
+    return FileManager.default.fileExists(atPath: share.path) ? share : nil
+}
+
 switch args.first {
-case "serve":
+case "run", "serve":
     var opt = ServerOptions()
+    let share = installedShare()
     opt.port = Int(option("--port") ?? "") ?? 7420
-    opt.webDir = option("--web") ?? opt.webDir
-    opt.probeDir = option("--probe-dir") ?? opt.probeDir
+    opt.webDir = option("--web") ?? share?.appendingPathComponent("web").path ?? opt.webDir
+    opt.probeDir = option("--probe-dir") ?? share?.appendingPathComponent("probes").path ?? opt.probeDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
     try await Server.run(opt)
@@ -34,7 +51,11 @@ case "diff" where args.count >= 3:
     print(r.summary)
 case "stats" where args.count >= 2:
     try Stats.run(path: args[1], from: Double(option("--from") ?? ""), to: Double(option("--to") ?? ""))
+case "--version", "version":
+    print(version)
+case "help", "--help", "-h":
+    print(usage)
 default:
-    print("usage: scout-host serve|snapcheck|diff|stats ...")
+    print(usage)
     exit(2)
 }

@@ -7,7 +7,7 @@ let package = Package(
     products: [
         // Injected into the app under test via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES.
         .library(name: "ScoutProbe", type: .dynamic, targets: ["Probe"]),
-        .executable(name: "scout-host", targets: ["Host"]),
+        .executable(name: "scout", targets: ["Host"]),
     ],
     dependencies: [
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.0.0"),

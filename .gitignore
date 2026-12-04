@@ -3,3 +3,4 @@ build/
 .swiftpm/
 *.png
 !docs/**/*.png
+/dist/
