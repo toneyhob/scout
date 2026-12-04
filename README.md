@@ -56,7 +56,7 @@ cd web && npm install && npm run build && cd ..   # web UI → web/dist
 
 Open http://127.0.0.1:7420, pick a Simulator and an app, and press **เปิดแอปผ่าน SCOUT** (launch through SCOUT). Then use the app in Simulator.app as usual. The web UI is in Thai.
 
-`serve` options and more details are in [docs/running.md](docs/running.md) (Thai).
+`serve` options and more details are in [docs/running.md](docs/running.md).
 
 ## Using it with your app
 
@@ -89,8 +89,6 @@ scout-host stats file.jsonl              # summarise a file recorded with serve 
 Phase 1, the network inspector and Firebase events, is working. The Snapshots tab is not done yet.
 
 ## Docs
-
-The docs are in Thai.
 
 - [docs/running.md](docs/running.md): how to run, options and known limits
 - [docs/handoff.md](docs/handoff.md): the full spec and plan
