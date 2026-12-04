@@ -49,7 +49,7 @@ final class Transport {
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        let url = URL(string: "ws://127.0.0.1:\(port)/probe")!
+        let url = URL(string: "ws://127.0.0.1:\(port)/ws/probe")!
         let c = NWConnection(to: .url(url), using: params)
         c.stateUpdateHandler = { [weak self, weak c] state in
             guard let self, let c else { return }

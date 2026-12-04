@@ -1,0 +1,56 @@
+import type { Detail, Row } from './types'
+
+export const SENSITIVE = new Set([
+  'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-access-token',
+])
+
+export function maskHeaders(h: Record<string, string>, mask: boolean): [string, string][] {
+  return Object.entries(h)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => [k, mask && SENSITIVE.has(k.toLowerCase()) ? '•••• (ซ่อนไว้)' : v])
+}
+
+export function time(ts: number): string {
+  const d = new Date(ts * 1000)
+  const p = (n: number, w = 2) => String(n).padStart(w, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`
+}
+
+export function size(bytes?: number): string {
+  if (bytes == null) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+}
+
+/** "cancelled" is the app abandoning a request, not a failure QA needs to chase. */
+export function isError(r: Row): boolean {
+  if (r.kind !== 'net') return false
+  if (r.error) return r.error !== 'cancelled'
+  return (r.status ?? 0) >= 400
+}
+
+export function statusText(r: Row): string {
+  if (r.status != null) return String(r.status)
+  if (r.error === 'cancelled') return 'ยกเลิก'
+  return r.error ? 'ERR' : '…'
+}
+
+export function prettyBody(body?: string): string {
+  if (!body) return ''
+  try {
+    return JSON.stringify(JSON.parse(body), null, 2)
+  } catch {
+    return body
+  }
+}
+
+const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+
+export function curl(d: Detail, mask: boolean): string {
+  const r = d.row
+  const parts = [`curl -X ${r.method ?? 'GET'} ${shellQuote(r.url ?? '')}`]
+  for (const [k, v] of maskHeaders(d.reqHeaders, mask)) parts.push(`-H ${shellQuote(`${k}: ${v}`)}`)
+  if (d.reqBody) parts.push(`--data-raw ${shellQuote(d.reqBody)}`)
+  return parts.join(' \\\n  ')
+}

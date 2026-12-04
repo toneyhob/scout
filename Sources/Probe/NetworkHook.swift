@@ -132,6 +132,9 @@ final class ScoutURLProtocol: URLProtocol {
             "bytesOut": requestBody?.count ?? 0,
             // Identifies the client library (Alamofire, Apollo, Kingfisher set their own UA).
             "userAgent": request.value(forHTTPHeaderField: "User-Agent"),
+            // Raw headers; the Host/Web mask Authorization and cookies by default.
+            "reqHeaders": request.allHTTPHeaderFields,
+            "respHeaders": response?.allHeaderFields,
             "error": error.map { ($0 as NSError).localizedDescription },
         ]
         if let body = requestBody, Self.isTextual(reqType) {

@@ -1,0 +1,84 @@
+/* System fonts: SCOUT runs only on macOS next to Simulator, so SF Pro / SF Mono
+   match the platform and cost no download. Theme follows the OS setting.
+   One accent (systemBlue, as in macOS controls); red/amber/green mark status only. */
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --panel: #f5f5f7;
+  --line: #d9d9de;
+  --row-alt: #fafafb;
+  --hover: #eef3fd;
+  --selected: #d6e4fb;
+  --text: #1d1d1f;
+  --muted: #6e6e73;
+  --accent: #0a66d8;
+  --ok: #1f8a3b;
+  --warn: #a15c00;
+  --err: #c9251a;
+  --font: -apple-system, BlinkMacSystemFont, 'Sukhumvit Set', 'Thonburi', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --radius: 5px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e;
+    --panel: #242426;
+    --line: #3a3a3d;
+    --row-alt: #202022;
+    --hover: #2a3240;
+    --selected: #24406b;
+    --text: #ececee;
+    --muted: #9c9ca3;
+    --accent: #4c9bff;
+    --ok: #4cc26a;
+    --warn: #e2a33b;
+    --err: #ff6b5f;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app { height: 100%; margin: 0; }
+
+body {
+  font: 13px/1.4 var(--font);
+  color: var(--text);
+  background: var(--bg);
+}
+
+button, select, input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: var(--radius);
+  padding: 3px 10px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+
+select, input[type='search'], input[type='text'] {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 3px 6px;
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.mono { font-family: var(--mono); font-size: 12px; }
+.muted { color: var(--muted); }
+.err { color: var(--err); }
+.warn { color: var(--warn); }
+.ok { color: var(--ok); }

@@ -1,7 +1,8 @@
 import Foundation
 import Shared
 
-// scout-host serve [--port 7420] [--log file.jsonl]
+// scout-host serve [--port 7420] [--web web/dist] [--probe build/ScoutProbe.dylib]
+//                  [--builds <dir>]... [--log file.jsonl]
 // scout-host snapcheck <udid> [--runs 3] [--out dir]
 // scout-host diff <a.png> <b.png>
 // scout-host stats <file.jsonl> [--from ts] [--to ts]
@@ -13,12 +14,19 @@ func option(_ name: String) -> String? {
     return args[i + 1]
 }
 
+func options(_ name: String) -> [String] {
+    args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
+}
+
 switch args.first {
 case "serve":
-    let port = UInt16(option("--port") ?? "") ?? 7420
-    let server = try ProbeServer(port: port, logPath: option("--log"))
-    server.start()
-    dispatchMain()
+    var opt = ServerOptions()
+    opt.port = Int(option("--port") ?? "") ?? 7420
+    opt.webDir = option("--web") ?? opt.webDir
+    opt.probePath = option("--probe") ?? opt.probePath
+    opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
+    opt.logPath = option("--log")
+    try await Server.run(opt)
 case "snapcheck" where args.count >= 2:
     try Snapshot.check(udid: args[1], runs: Int(option("--runs") ?? "") ?? 3, outDir: option("--out") ?? "build/snap")
 case "diff" where args.count >= 3:
