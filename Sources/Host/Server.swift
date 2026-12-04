@@ -106,7 +106,9 @@ enum Server {
             }
             _ = try? await Simctl.simctl(["terminate", r.udid, bundleId])
             var args = ["launch", r.udid, bundleId]
-            if r.firebaseDebug ?? false { args.append("-FIRAnalyticsDebugEnabled") }
+            // Debug mode sticks across launches until the app is started with -FIRDebugDisabled,
+            // so an unticked launch turns it off explicitly.
+            args.append(r.firebaseDebug ?? false ? "-FIRAnalyticsDebugEnabled" : "-FIRDebugDisabled")
             let out = try await Simctl.simctl(args, env: [
                 "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probePath,
                 "SIMCTL_CHILD_SCOUT_HOST_PORT": String(opt.port),
