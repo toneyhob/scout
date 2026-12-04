@@ -2,7 +2,8 @@ export type Category = 'api' | 'image' | 'analytics' | 'ads' | 'media' | 'other'
 
 export interface Row {
   id: number
-  kind: 'net' | 'screen'
+  /** screen: Firebase screen_view · nav: a view controller started to appear (viewWillAppear) */
+  kind: 'net' | 'screen' | 'nav'
   udid: string
   bundleId?: string
   ts: number
@@ -20,6 +21,10 @@ export interface Row {
   cat?: Category
   truncated?: boolean
   screen?: string
+  /** View controller instance of a nav row; the same value means the same screen came back. */
+  vc?: string
+  /** UI only: second line of a separator. */
+  hint?: string
 }
 
 export interface Detail {

@@ -110,7 +110,7 @@
           {#each slice as r, i (r.id)}
             {#if r.kind === 'screen'}
               <div class="sep" style:top="{(start + i) * ROW_H}px">
-                <span class="rule short"></span>หน้า {r.screen}<span class="rule"></span>
+                <span class="rule short"></span>หน้า {r.screen}{#if r.hint}<span class="hint">{r.hint}</span>{/if}<span class="rule"></span>
               </div>
             {:else}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -199,6 +199,7 @@
     font-weight: 600;
     color: var(--brand-blue);
   }
+  .hint { font-weight: 400; color: var(--fg-3); font-family: var(--mono); }
   .rule { flex: 1; border-top: 1px solid #b9c4f2; }
   .rule.short { flex: 0 0 12px; }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }

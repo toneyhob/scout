@@ -78,25 +78,58 @@
     return true
   }
 
-  /** Filtered rows with screen separators (F-NET-13). Each separator heads the requests
-      made on that screen; it is kept only when one of them is visible, or when it is the
-      current screen. Newest-first reverses the groups and the rows inside them, so the
-      separator still sits on top of its own requests. */
+  /** Filtered rows with screen separators (F-NET-13).
+      A group starts when a screen starts to appear (viewWillAppear, "nav" rows), because the
+      app's screen_view comes later, after the screen has already fired its first requests, or
+      never when the name has not changed. The group takes its name from the screen_view that
+      follows it; a screen coming back (same view controller) keeps the name it had. A screen_view
+      with no new screen (a panel inside the same screen) still starts a group of its own.
+      Groups whose requests are all filtered out are dropped, except the current screen.
+      Newest-first reverses the groups and the rows inside them, so the separator still sits on
+      top of its own requests. */
   const visible = $derived.by(() => {
-    const groups: { screen: Row | null; rows: Row[] }[] = [{ screen: null, rows: [] }]
+    type Group = { anchor: Row | null; name?: string; route?: string; rows: Row[] }
+    const groups: Group[] = [{ anchor: null, rows: [] }]
+    const names = new Map<string, string>()
     // Rows arrive when the response finishes; order them by when the request was fired,
     // so a slow call sits where the app made it, under the screen it was made on.
     const byStart = base.slice().sort((a, b) => a.ts - b.ts)
     for (const r of byStart) {
-      if (r.kind === 'screen') groups.push({ screen: r, rows: [] })
-      else if (matches(r)) groups[groups.length - 1].rows.push(r)
+      const last = groups[groups.length - 1]
+      if (r.kind === 'nav') {
+        groups.push({ anchor: r, route: r.screen, name: r.vc ? names.get(r.vc) : undefined, rows: [] })
+      } else if (r.kind === 'screen') {
+        if (last.anchor?.kind === 'nav' && last.name == null) {
+          last.name = r.screen
+          if (last.anchor.vc && r.screen) names.set(last.anchor.vc, r.screen)
+        } else {
+          groups.push({ anchor: r, name: r.screen, rows: [] })
+        }
+      } else if (matches(r)) {
+        last.rows.push(r)
+      }
     }
-    const last = groups[groups.length - 1]
-    const kept = groups.filter((g) => g.rows.length || (g === last && g.screen))
+    const current = groups[groups.length - 1]
+    const kept: Group[] = []
+    for (const g of groups) {
+      if (!(g.rows.length || (g === current && g.anchor))) continue
+      // Returning to a screen fires viewWillAppear on the container and the content a few ms
+      // apart; two neighbouring groups with the same name are one screen.
+      const prev = kept[kept.length - 1]
+      if (prev?.anchor && g.name != null && prev.name === g.name) prev.rows.push(...g.rows)
+      else kept.push(g)
+    }
     if (newestFirst) kept.reverse()
     const out: Row[] = []
     for (const g of kept) {
-      if (g.screen) out.push(g.screen)
+      if (g.anchor) {
+        out.push({
+          ...g.anchor,
+          kind: 'screen',
+          screen: g.name ?? 'ใหม่',
+          hint: g.name ? undefined : `${g.route ?? ''} · แอปยังไม่ส่ง screen_view`,
+        })
+      }
       out.push(...(newestFirst ? g.rows.slice().reverse() : g.rows))
     }
     return out
@@ -211,7 +244,7 @@
 </div>
 
 <p class="small muted foot">
-  ค่าเริ่มต้นแสดงเฉพาะ API · เก็บ body เฉพาะ JSON ไม่เกิน 1 MB ต่อ request · เส้นคั่นหน้าจอมาจาก screen_view ของ Firebase ·
+  ค่าเริ่มต้นแสดงเฉพาะ API · เก็บ body เฉพาะ JSON ไม่เกิน 1 MB ต่อ request · เส้นคั่นเริ่มตอนหน้าเริ่มแสดง (viewWillAppear) และใช้ชื่อจาก screen_view ของ Firebase ·
   ดักผ่าน URLProtocol จึงไม่เห็น WebSocket และ segment ของวิดีโอที่ AVPlayer โหลดเอง
 </p>
 

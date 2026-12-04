@@ -23,6 +23,7 @@ final class Probe {
 
         hookStatus.merge(NetworkHook.install()) { $1 }
         hookStatus.merge(FirebaseHook.install()) { $1 }
+        hookStatus.merge(ScreenHook.install()) { $1 }
         log("hooks: \(hookStatus)")
 
         transport.onConnect = { [unowned self] in self.helloMessage() }

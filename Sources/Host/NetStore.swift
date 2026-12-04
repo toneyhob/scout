@@ -5,7 +5,7 @@ import Shared
 /// screen rows are separators built from Firebase `screen_view` (F-NET-13).
 struct Row: Codable, Sendable {
     var id: Int
-    var kind: String            // "net" | "screen"
+    var kind: String            // "net" | "screen" (Firebase screen_view) | "nav" (viewWillAppear)
     var udid: String
     var bundleId: String?
     var ts: Double
@@ -23,6 +23,7 @@ struct Row: Codable, Sendable {
     var cat: String?            // api | image | analytics | ads | media | other (F-NET-11)
     var truncated: Bool?
     var screen: String?
+    var vc: String?             // view controller instance of a "nav" row
 }
 
 /// Full record, sent to the Web only when QA opens a row (F-NET-10).

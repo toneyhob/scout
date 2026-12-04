@@ -103,6 +103,13 @@ actor Hub {
             addEvent(AnaEvent(id: ana.makeId(), udid: m.udid, bundleId: bundleId, ts: m.ts, kind: "event",
                               name: d["name"]?.string, params: d["params"].flatMap { if case .null = $0 { nil } else { $0 } },
                               source: "hook"))
+        case "ui.willAppear":
+            // A screen started to appear: the boundary for the Network separators (F-NET-13).
+            // The Web names it from the screen_view that follows, if the app sends one.
+            let row = Row(id: store.makeId(), kind: "nav", udid: m.udid, bundleId: probes[conn]?.bundleId,
+                          ts: m.ts, screen: d["route"]?.string ?? d["cls"]?.string, vc: d["vc"]?.string)
+            store.append(row)
+            enqueue(row)
         case "analytics.reset":
             addEvent(AnaEvent(id: ana.makeId(), udid: m.udid, bundleId: probes[conn]?.bundleId, ts: m.ts,
                               kind: "reset", source: "hook"))
