@@ -48,6 +48,9 @@ class Session {
       $effect(() => { this.udid; this.bundleId; this.refreshStatus() })
     })
     setInterval(() => this.refreshStatus(), 2000)
+    // Simulators are booted and shut down outside SCOUT too (Simulator.app, Xcode), so keep the list current.
+    setInterval(() => { if (!document.hidden) this.loadSims() }, 5000)
+    window.addEventListener('focus', () => this.loadSims())
     this.loadSims()
     api.builds().then((b) => (this.builds = b)).catch(() => {})
   }
