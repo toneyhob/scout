@@ -2,6 +2,7 @@
   import { net } from './lib/net.svelte'
   import { session as s } from './lib/session.svelte'
   import Header from './components/Header.svelte'
+  import FirebaseView from './components/FirebaseView.svelte'
   import NetworkView from './components/NetworkView.svelte'
   import Sidebar from './components/Sidebar.svelte'
   import { cubicOut } from 'svelte/easing'
@@ -15,6 +16,9 @@
     duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220,
     easing: cubicOut,
   })
+
+  let tab = $state(localStorage.getItem('scout.tab') === 'firebase' ? 'firebase' : 'network')
+  $effect(() => localStorage.setItem('scout.tab', tab))
 
   net.connect()
 </script>
@@ -39,19 +43,23 @@
 
     <section class="card inspector">
       <nav class="seg tabs" aria-label="Inspector">
-        <button aria-pressed="true">Network</button>
-        <button disabled title="อยู่ในแผน Phase 1 — ยังไม่ได้ทำ">Firebase Events · เร็วๆ นี้</button>
+        <button aria-pressed={tab === 'network'} onclick={() => (tab = 'network')}>Network</button>
+        <button aria-pressed={tab === 'firebase'} onclick={() => (tab = 'firebase')}>Firebase Events</button>
         <button disabled title="อยู่ในแผน Phase 1 — ยังไม่ได้ทำ">Snapshots · เร็วๆ นี้</button>
       </nav>
 
       <div class="body">
         {#if s.state === 'running'}
           <div class="note warn lost">
-            <span><strong>แอปยังไม่เชื่อมต่อ</strong> — แอปถูกเปิดโดยไม่ผ่าน SCOUT ข้อมูล Network จะไม่ขึ้น</span>
+            <span><strong>แอปยังไม่เชื่อมต่อ</strong> — แอปถูกเปิดโดยไม่ผ่าน SCOUT ข้อมูล Network และ Firebase จะไม่ขึ้น</span>
             <button class="btn relaunch" onclick={() => s.launch()} disabled={s.busy}>{s.busy ? 'กำลังเปิด…' : 'เปิดแอปใหม่ผ่าน SCOUT'}</button>
           </div>
         {/if}
-        <NetworkView udid={s.udid} bundleId={s.bundleId} />
+        {#if tab === 'network'}
+          <NetworkView udid={s.udid} bundleId={s.bundleId} />
+        {:else}
+          <FirebaseView udid={s.udid} bundleId={s.bundleId} />
+        {/if}
       </div>
     </section>
   </div>

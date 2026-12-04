@@ -21,18 +21,22 @@ struct UIEvent: Encodable {
     var rows: [Row]? = nil
     var probes: [ProbeInfo]? = nil
     var udid: String? = nil
+    var events: [AnaEvent]? = nil
+    var states: [AnaState]? = nil
 }
 
-/// Central state: connected Probes, the network ring buffer and Web clients.
-/// Rows are pushed to the Web in batches every 100 ms.
+/// Central state: connected Probes, the network ring buffer, the Firebase timeline and Web clients.
+/// Rows and events are pushed to the Web in batches every 100 ms.
 actor Hub {
     private var probes: [Int: ProbeInfo] = [:]
     /// Dropped-row counts per app run (udid|bundleId|pid), kept across reconnects.
     private var droppedByRun: [String: Int] = [:]
     private var store = NetStore()
+    private var ana = AnaStore()
     private var clients: [Int: AsyncStream<String>.Continuation] = [:]
     private var nextConn = 1
     private var pending: [Row] = []
+    private var pendingEvents: [AnaEvent] = []
     private var flushScheduled = false
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -86,13 +90,30 @@ actor Hub {
             droppedByRun[Self.runKey(info)] = info.dropped
             print("[host] probe dropped \(info.dropped) rows so far \(info.bundleId) \(info.udid)")
             broadcastProbes()
-        case "analytics.event" where d["name"]?.string == "screen_view":
-            let params = d["params"]
-            let name = params?["screen_name"]?.string ?? params?["screen_class"]?.string ?? "screen_view"
-            let row = Row(id: store.makeId(), kind: "screen", udid: m.udid, bundleId: probes[conn]?.bundleId,
-                          ts: m.ts, screen: name)
-            store.append(row)
-            enqueue(row)
+        case "analytics.event":
+            let bundleId = probes[conn]?.bundleId
+            if d["name"]?.string == "screen_view" {
+                let params = d["params"]
+                let name = params?["screen_name"]?.string ?? params?["screen_class"]?.string ?? "screen_view"
+                let row = Row(id: store.makeId(), kind: "screen", udid: m.udid, bundleId: bundleId,
+                              ts: m.ts, screen: name)
+                store.append(row)
+                enqueue(row)
+            }
+            addEvent(AnaEvent(id: ana.makeId(), udid: m.udid, bundleId: bundleId, ts: m.ts, kind: "event",
+                              name: d["name"]?.string, params: d["params"].flatMap { if case .null = $0 { nil } else { $0 } },
+                              source: "hook"))
+        case "analytics.reset":
+            addEvent(AnaEvent(id: ana.makeId(), udid: m.udid, bundleId: probes[conn]?.bundleId, ts: m.ts,
+                              kind: "reset", source: "hook"))
+        case "analytics.userId":
+            updateState(conn, m) { $0.userId = d["value"]?.string }
+        case "analytics.userProperty":
+            guard let name = d["name"]?.string else { break }
+            // A nil value removes the property, as in the SDK.
+            updateState(conn, m) { $0.userProps[name] = d["value"]?.string }
+        case "analytics.defaultParams":
+            updateState(conn, m) { s in s.defaultParams = d["params"].flatMap { if case .null = $0 { nil } else { $0 } } }
         default:
             break
         }
@@ -121,6 +142,23 @@ actor Hub {
         enqueue(row)
     }
 
+    /// An automatic event read from the SDK's debug log (see FirebaseLog).
+    func addDebugLogEvent(udid: String, bundleId: String, ts: Double, name: String, params: JSONValue) {
+        addEvent(AnaEvent(id: ana.makeId(), udid: udid, bundleId: bundleId, ts: ts, kind: "event",
+                          name: name, params: params, source: "debug-log"))
+    }
+
+    private func addEvent(_ e: AnaEvent) {
+        ana.append(e)
+        pendingEvents.append(e)
+        scheduleFlush()
+    }
+
+    private func updateState(_ conn: Int, _ m: ScoutMessage, _ change: (inout AnaState) -> Void) {
+        let s = ana.update(udid: m.udid, bundleId: probes[conn]?.bundleId ?? "?", ts: m.ts, change)
+        broadcast(UIEvent(t: "anaState", states: [s]))
+    }
+
     // MARK: Web side
 
     func addClient() -> (Int, AsyncStream<String>) {
@@ -128,7 +166,8 @@ actor Hub {
         let id = nextConn
         nextConn += 1
         clients[id] = cont
-        cont.yield(encode(UIEvent(t: "snapshot", rows: store.rows, probes: Array(probes.values))))
+        cont.yield(encode(UIEvent(t: "snapshot", rows: store.rows, probes: Array(probes.values),
+                                  events: ana.events, states: Array(ana.states.values))))
         return (id, stream)
     }
 
@@ -150,6 +189,13 @@ actor Hub {
         broadcastProbes()
     }
 
+    /// Empties the Firebase timeline; user ID and properties stay, as they do in the SDK.
+    func clearAnalytics(udid: String?) {
+        ana.clear(udid: udid)
+        pendingEvents.removeAll { udid == nil || $0.udid == udid }
+        broadcast(UIEvent(t: "anaCleared", udid: udid))
+    }
+
     func isConnected(udid: String, bundleId: String?) -> ProbeInfo? {
         probes.values.first { $0.udid == udid && (bundleId == nil || $0.bundleId == bundleId) }
     }
@@ -158,6 +204,10 @@ actor Hub {
 
     private func enqueue(_ row: Row) {
         pending.append(row)
+        scheduleFlush()
+    }
+
+    private func scheduleFlush() {
         guard !flushScheduled else { return }
         flushScheduled = true
         Task {
@@ -168,9 +218,14 @@ actor Hub {
 
     private func flush() {
         flushScheduled = false
-        guard !pending.isEmpty else { return }
-        broadcast(UIEvent(t: "rows", rows: pending))
-        pending.removeAll(keepingCapacity: true)
+        if !pending.isEmpty {
+            broadcast(UIEvent(t: "rows", rows: pending))
+            pending.removeAll(keepingCapacity: true)
+        }
+        if !pendingEvents.isEmpty {
+            broadcast(UIEvent(t: "events", events: pendingEvents))
+            pendingEvents.removeAll(keepingCapacity: true)
+        }
     }
 
     private static func runKey(_ p: ProbeInfo) -> String { "\(p.udid)|\(p.bundleId)|\(p.pid)" }

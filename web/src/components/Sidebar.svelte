@@ -62,8 +62,8 @@
     {#if s.build}
       <div class="small muted id">จะติดตั้งจาก {s.build.path}</div>
     {/if}
-    <label class="check"><input type="checkbox" bind:checked={s.clearOnLaunch} /> ล้างรายการ Network เมื่อเปิดใหม่</label>
-    <label class="check" title="เปิด -FIRAnalyticsDebugEnabled ให้ event ขึ้นใน Firebase DebugView ด้วย">
+    <label class="check"><input type="checkbox" bind:checked={s.clearOnLaunch} /> ล้างรายการ Network และ Firebase เมื่อเปิดใหม่</label>
+    <label class="check" title="เปิดแอปด้วย -FIRAnalyticsDebugEnabled: event ขึ้นใน Firebase DebugView จริง และ SCOUT เห็น event อัตโนมัติ (session_start, user_engagement) ด้วย">
       <input type="checkbox" bind:checked={s.firebaseDebug} /> เปิด Firebase DebugView
     </label>
   </section>

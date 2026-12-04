@@ -30,6 +30,7 @@ export const api = {
     request<{ bundleId: string; pid?: number }>('/api/launch', post(body)),
   detail: (id: number) => request<Detail>(`/api/net/${id}`),
   clear: (udid?: string) => request<void>('/api/net/clear', post({ udid })),
+  clearAnalytics: (udid?: string) => request<void>('/api/analytics/clear', post({ udid })),
   har: async (ids: number[], mask: boolean) => {
     const res = await fetch('/api/har', post({ ids, mask }))
     if (!res.ok) throw new Error(await res.text())

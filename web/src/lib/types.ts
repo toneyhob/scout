@@ -73,3 +73,26 @@ export interface AppStatus {
   pid?: number
   probeConnected: boolean
 }
+
+/** One row of the Firebase timeline (Goal 2). */
+export interface AnaEvent {
+  id: number
+  udid: string
+  bundleId?: string
+  ts: number
+  kind: 'event' | 'reset'
+  name?: string
+  params?: Record<string, unknown>
+  /** hook: the app called logEvent · debug-log: an automatic event from the SDK's debug log. */
+  source: 'hook' | 'debug-log'
+}
+
+/** What the app last set on the SDK for one simulator + app. */
+export interface AnaState {
+  udid: string
+  bundleId: string
+  userId?: string
+  userProps: Record<string, string>
+  defaultParams?: Record<string, unknown>
+  updatedAt: number
+}

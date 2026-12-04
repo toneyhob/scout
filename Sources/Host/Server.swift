@@ -45,6 +45,7 @@ extension Detail: ResponseEncodable {}
 enum Server {
     static func run(_ opt: ServerOptions) async throws {
         let hub = Hub(logPath: opt.logPath)
+        let firebaseLog = FirebaseLog(hub: hub)
         let probePath = URL(fileURLWithPath: opt.probePath).standardizedFileURL.path
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
@@ -99,7 +100,10 @@ enum Server {
                 bundleId = info.bundleId
             }
             guard let bundleId else { throw HTTPError(.badRequest, message: "ต้องระบุแอป") }
-            if r.clear ?? false { await hub.clear(udid: r.udid) }
+            if r.clear ?? false {
+                await hub.clear(udid: r.udid)
+                await hub.clearAnalytics(udid: r.udid)
+            }
             _ = try? await Simctl.simctl(["terminate", r.udid, bundleId])
             var args = ["launch", r.udid, bundleId]
             if r.firebaseDebug ?? false { args.append("-FIRAnalyticsDebugEnabled") }
@@ -109,6 +113,13 @@ enum Server {
             ])
             // "com.example.app: 1234"
             let pid = out.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            // Automatic Firebase events (session_start, user_engagement) never pass the hook;
+            // with debug mode on, the SDK logs them, so read that log for this run.
+            if r.firebaseDebug ?? false, let pid {
+                await firebaseLog.start(udid: r.udid, bundleId: bundleId, pid: pid)
+            } else {
+                await firebaseLog.stop(udid: r.udid)
+            }
             return LaunchResult(bundleId: bundleId, pid: pid)
         }
         api.post("terminate") { req, ctx in
@@ -129,6 +140,12 @@ enum Server {
             await hub.clear(udid: r.udid)
             return HTTPResponse.Status.noContent
         }
+        // MARK: Firebase events (Goal 2)
+        api.post("analytics/clear") { req, ctx in
+            let r = try await req.decode(as: ClearRequest.self, context: ctx)
+            await hub.clearAnalytics(udid: r.udid)
+            return HTTPResponse.Status.noContent
+        }
         api.post("har") { req, ctx in
             let r = try await req.decode(as: HARRequest.self, context: ctx)
             let har = HAR.build(await hub.details(r.ids), mask: r.mask ?? true)
@@ -147,6 +164,7 @@ enum Server {
         )
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probe: \(probePath))")
         try await app.runService()
+        await firebaseLog.stopAll()
     }
 }
 

@@ -1,4 +1,5 @@
-import type { ProbeInfo, Row } from './types'
+import { ana } from './ana.svelte'
+import type { AnaEvent, AnaState, ProbeInfo, Row } from './types'
 
 export const CAPACITY = 1000
 /** Same ceilings as NetStore.categoryCaps on the Host: bulk traffic (video segments,
@@ -45,13 +46,14 @@ class NetState {
     }
   }
 
-  private handle(msg: { t: string; rows?: Row[]; probes?: ProbeInfo[]; udid?: string }) {
+  private handle(msg: { t: string; rows?: Row[]; probes?: ProbeInfo[]; udid?: string; events?: AnaEvent[]; states?: AnaState[] }) {
     switch (msg.t) {
       case 'snapshot':
         this.rows = msg.rows ?? []
         this.recount()
         this.probes = msg.probes ?? []
         this.version++
+        ana.snapshot(msg.events ?? [], msg.states ?? [])
         break
       case 'rows':
         if (this.paused) {
@@ -60,6 +62,15 @@ class NetState {
         } else {
           this.enqueue(msg.rows ?? [])
         }
+        break
+      case 'events':
+        ana.add(msg.events ?? [])
+        break
+      case 'anaState':
+        ana.setStates(msg.states ?? [])
+        break
+      case 'anaCleared':
+        ana.cleared(msg.udid)
         break
       case 'probes':
         this.probes = msg.probes ?? []
