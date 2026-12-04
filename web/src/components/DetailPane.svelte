@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { curl, highlightBody, maskHeaders, size, statusText, time } from '../lib/format'
+  import { curl, duration, highlightBody, maskHeaders, size, statusText, time } from '../lib/format'
   import type { Detail } from '../lib/types'
 
   let { id, mask = $bindable(), onclose }: { id: number; mask: boolean; onclose: () => void } = $props()
@@ -76,7 +76,7 @@
     {@const r = detail.row}
     {#if tab === 'headers'}
       <div class="kv mono pad">
-        <span class="k">Status</span><span>{r.status ?? r.error ?? '—'} · {r.durationMs} ms · รับ {size(r.bytesIn)} · ส่ง {size(r.bytesOut)}</span>
+        <span class="k">Status</span><span>{r.status ?? r.error ?? '—'} · {duration(r.durationMs)} · รับ {size(r.bytesIn)} · ส่ง {size(r.bytesOut)}</span>
         <span class="k">เวลา</span><span>{time(r.ts)}</span>
         {#if r.op}<span class="k">GraphQL</span><span>{r.op}</span>{/if}
         {#if r.error}<span class="k">Error</span><span class="errtext">{r.error}</span>{/if}

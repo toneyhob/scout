@@ -23,6 +23,12 @@ export function size(bytes?: number): string {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
+/** 90 ms · 1.54 s — seconds (2 decimals) from 1000 ms up, so long calls stand out. */
+export function duration(ms?: number): string {
+  if (ms == null) return ''
+  return Math.round(ms) >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`
+}
+
 /** "cancelled" is the app abandoning a request, not a failure QA needs to chase. */
 export function isError(r: Row): boolean {
   if (r.kind !== 'net') return false

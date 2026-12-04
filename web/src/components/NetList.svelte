@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { isError, size, statusText, time } from '../lib/format'
+  import { duration, isError, size, statusText, time } from '../lib/format'
   import type { Row } from '../lib/types'
 
   let { rows, selectedId = $bindable(), newestFirst = $bindable(), compact, empty }:
@@ -121,7 +121,7 @@
                 <span>{r.method}</span>
                 <span class="url"><span class="host">{r.host}</span><span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
                 <span><span class="pill {statusClass(r)}">{statusText(r)}</span></span>
-                <span class="r">{r.durationMs ?? ''} ms</span>
+                <span class="r">{duration(r.durationMs)}</span>
                 <span class="r">{size(r.bytesIn)}</span>
               </div>
             {/if}
