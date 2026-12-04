@@ -1,14 +1,13 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { isError } from '../lib/format'
-  import { net } from '../lib/net.svelte'
+  import { CAPACITY, CATEGORY_CAPS, net } from '../lib/net.svelte'
   import type { Category, Row } from '../lib/types'
   import DetailPane from './DetailPane.svelte'
   import NetList from './NetList.svelte'
 
   let { udid, bundleId }: { udid: string; bundleId: string } = $props()
 
-  const CAPACITY = 1000
   const TABS: { id: Category | 'all'; label: string }[] = [
     { id: 'all', label: 'ทั้งหมด' },
     { id: 'api', label: 'API' },
@@ -48,6 +47,7 @@
     net.version
     return net.rows.filter((r) => r.udid === udid && (!bundleId || r.bundleId === bundleId))
   })
+  const probe = $derived(net.probes.find((p) => p.udid === udid && p.bundleId === bundleId))
   const netRows = $derived(base.filter((r) => r.kind === 'net'))
   const shown = $derived(hostFilter == null ? netRows : netRows.filter((r) => r.host === hostFilter))
 
@@ -192,8 +192,16 @@
     <NetList rows={visible} bind:selectedId bind:newestFirst compact={selectedId != null} empty={emptyText} />
 
     <span class="small muted">
-      แสดง {visibleCount.toLocaleString()} จาก {netRows.length.toLocaleString()} รายการ (เก็บล่าสุด {CAPACITY.toLocaleString()})
+      แสดง {visibleCount.toLocaleString()} จาก {netRows.length.toLocaleString()} รายการ
+      <span title={`เก็บล่าสุด ${CAPACITY.toLocaleString()} รายการ โดยวิดีโอ รูป และ Analytics เก็บได้อย่างละ ${CATEGORY_CAPS.media} โฆษณา ${CATEGORY_CAPS.ads} เพื่อไม่ให้ดัน API หลุด`}>
+        (เก็บล่าสุด {CAPACITY.toLocaleString()})
+      </span>
       {#if hostFilter}· เฉพาะ <span class="mono">{hostFilter}</span>{/if}
+      {#if probe?.dropped}
+        · <span class="dropped" title="Probe ส่งข้อมูลไม่ทันจนต้องทิ้งรายการเก่า (เช่น ตอนแอปยิง request ถี่มาก หรือ SCOUT Host ไม่ได้รัน)">
+          แอปส่งไม่ทัน ข้ามไป {probe.dropped.toLocaleString()} รายการ
+        </span>
+      {/if}
     </span>
 
     {#if selectedId != null}
@@ -249,5 +257,6 @@
   .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .grow { flex: 1 1 200px; }
   .foot { margin: 0; }
+  .dropped { color: var(--warn-fg); font-weight: 600; }
   @media (max-width: 760px) { .hosts { max-width: none; max-height: 200px; } }
 </style>

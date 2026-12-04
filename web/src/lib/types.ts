@@ -40,6 +40,8 @@ export interface ProbeInfo {
   pid: number
   connectedAt: number
   hooks: Record<string, string>
+  /** Rows the probe threw away because it could not send fast enough (F-NET-08). */
+  dropped: number
 }
 
 export interface Simulator {

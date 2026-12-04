@@ -1,6 +1,9 @@
 import type { ProbeInfo, Row } from './types'
 
-const CAPACITY = 1000
+export const CAPACITY = 1000
+/** Same ceilings as NetStore.categoryCaps on the Host: bulk traffic (video segments,
+    posters, SDK batches) may not push API rows out. Both sides must evict the same rows. */
+export const CATEGORY_CAPS: Record<string, number> = { media: 200, image: 200, analytics: 200, ads: 100 }
 
 /**
  * Live connection to the Host. Rows live in a plain array (not reactive) so
@@ -17,6 +20,7 @@ class NetState {
   held = $state(0)
 
   private incoming: Row[] = []
+  private catCounts = new Map<string, number>()
   private heldRows: Row[] = []
   private frame = 0
   private ws?: WebSocket
@@ -45,6 +49,7 @@ class NetState {
     switch (msg.t) {
       case 'snapshot':
         this.rows = msg.rows ?? []
+        this.recount()
         this.probes = msg.probes ?? []
         this.version++
         break
@@ -61,6 +66,7 @@ class NetState {
         break
       case 'cleared':
         this.rows = msg.udid ? this.rows.filter((r) => r.udid !== msg.udid) : []
+        this.recount()
         this.heldRows = []
         this.held = 0
         this.version++
@@ -68,14 +74,38 @@ class NetState {
     }
   }
 
+  /** Mirrors NetStore.append on the Host. */
+  private add(r: Row) {
+    this.rows.push(r)
+    if (r.cat) {
+      const n = (this.catCounts.get(r.cat) ?? 0) + 1
+      this.catCounts.set(r.cat, n)
+      const cap = CATEGORY_CAPS[r.cat]
+      if (cap != null && n > cap) {
+        const i = this.rows.findIndex((x) => x.cat === r.cat)
+        this.removeAt(i)
+      }
+    }
+    while (this.rows.length > CAPACITY) this.removeAt(0)
+  }
+
+  private removeAt(i: number) {
+    const [r] = this.rows.splice(i, 1)
+    if (r?.cat) this.catCounts.set(r.cat, (this.catCounts.get(r.cat) ?? 1) - 1)
+  }
+
+  private recount() {
+    this.catCounts.clear()
+    for (const r of this.rows) if (r.cat) this.catCounts.set(r.cat, (this.catCounts.get(r.cat) ?? 0) + 1)
+  }
+
   private enqueue(rows: Row[]) {
     this.incoming.push(...rows)
     if (this.frame) return
     this.frame = requestAnimationFrame(() => {
       this.frame = 0
-      this.rows.push(...this.incoming)
+      for (const r of this.incoming) this.add(r)
       this.incoming = []
-      if (this.rows.length > CAPACITY) this.rows.splice(0, this.rows.length - CAPACITY)
       this.version++
     })
   }

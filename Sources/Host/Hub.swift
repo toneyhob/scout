@@ -11,6 +11,8 @@ struct ProbeInfo: Codable, Sendable {
     var pid: Int
     var connectedAt: Double
     var hooks: [String: String]
+    /// Rows the probe threw away because it could not send fast enough (F-NET-08).
+    var dropped: Int = 0
 }
 
 /// Host → Web push message. Only row metadata is pushed; details are fetched on demand.
@@ -25,6 +27,8 @@ struct UIEvent: Encodable {
 /// Rows are pushed to the Web in batches every 100 ms.
 actor Hub {
     private var probes: [Int: ProbeInfo] = [:]
+    /// Dropped-row counts per app run (udid|bundleId|pid), kept across reconnects.
+    private var droppedByRun: [String: Int] = [:]
     private var store = NetStore()
     private var clients: [Int: AsyncStream<String>.Continuation] = [:]
     private var nextConn = 1
@@ -63,15 +67,25 @@ actor Hub {
         switch m.type {
         case "hello":
             let hooks = d["hooks"]?.stringMap ?? [:]
-            probes[conn] = ProbeInfo(
+            var info = ProbeInfo(
                 conn: conn, udid: m.udid, bundleId: d["bundleId"]?.string ?? "?",
                 appVersion: d["appVersion"]?.string ?? "", appBuild: d["appBuild"]?.string ?? "",
                 osVersion: d["osVersion"]?.string ?? "", pid: Int(d["pid"]?.number ?? 0),
                 connectedAt: m.ts, hooks: hooks)
+            // A reconnect of the same app run keeps its count.
+            info.dropped = droppedByRun[Self.runKey(info)] ?? 0
+            probes[conn] = info
             print("[host] probe hello \(probes[conn]!.bundleId) \(m.udid) pid \(probes[conn]!.pid)")
             broadcastProbes()
         case "net.response":
             addNet(m, bundleId: probes[conn]?.bundleId)
+        case "probe.dropped":
+            guard var info = probes[conn] else { break }
+            info.dropped += Int(d["count"]?.number ?? 0)
+            probes[conn] = info
+            droppedByRun[Self.runKey(info)] = info.dropped
+            print("[host] probe dropped \(info.dropped) rows so far \(info.bundleId) \(info.udid)")
+            broadcastProbes()
         case "analytics.event" where d["name"]?.string == "screen_view":
             let params = d["params"]
             let name = params?["screen_name"]?.string ?? params?["screen_class"]?.string ?? "screen_view"
@@ -129,7 +143,11 @@ actor Hub {
     func clear(udid: String?) {
         store.clear(udid: udid)
         pending.removeAll { udid == nil || $0.udid == udid }
+        // Clearing the list starts the skipped count over too.
+        for (k, p) in probes where udid == nil || p.udid == udid { probes[k]?.dropped = 0 }
+        droppedByRun = droppedByRun.filter { k, _ in udid != nil && !k.hasPrefix("\(udid!)|") }
         broadcast(UIEvent(t: "cleared", udid: udid))
+        broadcastProbes()
     }
 
     func isConnected(udid: String, bundleId: String?) -> ProbeInfo? {
@@ -154,6 +172,8 @@ actor Hub {
         broadcast(UIEvent(t: "rows", rows: pending))
         pending.removeAll(keepingCapacity: true)
     }
+
+    private static func runKey(_ p: ProbeInfo) -> String { "\(p.udid)|\(p.bundleId)|\(p.pid)" }
 
     private func broadcastProbes() {
         broadcast(UIEvent(t: "probes", probes: Array(probes.values)))

@@ -101,8 +101,10 @@ final class Transport {
 
     private func flush() {
         guard ready, let conn, !pending.isEmpty else { return }
+        // Appended, not prepended: right after a reconnect `hello` must arrive first so the
+        // Host knows which app the count belongs to.
         if dropped > 0, let note = try? encoder.encode(ScoutMessage(udid: Probe.shared.udid, type: "probe.dropped", data: .object(["count": .number(Double(dropped))]))) {
-            pending.insert(note, at: 0)
+            pending.append(note)
             dropped = 0
         }
         let batch = pending

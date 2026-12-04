@@ -37,10 +37,19 @@ struct Detail: Codable, Sendable {
 /// Ring buffer of rows (F-NET-09): keeps the newest `capacity` rows; when the
 /// total body size exceeds `bodyBudget`, bodies of the oldest rows are dropped
 /// first while their rows and headers stay.
+///
+/// Bulk categories also have their own ceiling (`categoryCaps`): a playing video
+/// fetches a segment every few seconds and a shelf loads posters by the dozen, and
+/// without a ceiling they push the API rows QA is looking for out of the buffer.
+/// With these caps API / other rows always keep at least 300 of the 1,000 slots.
+/// The Web UI applies the same rule to its copy (web/src/lib/net.svelte.ts).
 struct NetStore {
+    static let categoryCaps = ["media": 200, "image": 200, "analytics": 200, "ads": 100]
+
     let capacity: Int
     let bodyBudget: Int
     private(set) var rows: [Row] = []
+    private var catCounts: [String: Int] = [:]
     private var details: [Int: Detail] = [:]
     private var bodyBytes = 0
     private var nextId = 1
@@ -57,26 +66,36 @@ struct NetStore {
 
     mutating func append(_ row: Row, detail: Detail? = nil) {
         rows.append(row)
+        if let cat = row.cat { catCounts[cat, default: 0] += 1 }
         if let detail {
             details[row.id] = detail
             bodyBytes += Self.bodySize(detail)
         }
-        if rows.count > capacity {
-            let evicted = rows.prefix(rows.count - capacity)
-            for r in evicted { drop(r.id) }
-            rows.removeFirst(evicted.count)
+        if let cat = row.cat, let cap = Self.categoryCaps[cat], catCounts[cat, default: 0] > cap,
+           let oldest = rows.firstIndex(where: { $0.cat == cat }) {
+            remove(at: oldest)
         }
+        while rows.count > capacity { remove(at: 0) }
         trimBodies()
+    }
+
+    private mutating func remove(at index: Int) {
+        let r = rows.remove(at: index)
+        if let cat = r.cat { catCounts[cat, default: 1] -= 1 }
+        drop(r.id)
     }
 
     func detail(_ id: Int) -> Detail? { details[id] }
 
     mutating func clear(udid: String?) {
         guard let udid else {
-            rows.removeAll(); details.removeAll(); bodyBytes = 0
+            rows.removeAll(); details.removeAll(); catCounts.removeAll(); bodyBytes = 0
             return
         }
-        for r in rows where r.udid == udid { drop(r.id) }
+        for r in rows where r.udid == udid {
+            drop(r.id)
+            if let cat = r.cat { catCounts[cat, default: 1] -= 1 }
+        }
         rows.removeAll { $0.udid == udid }
     }
 
