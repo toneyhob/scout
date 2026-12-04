@@ -216,7 +216,7 @@
   .name:hover:not([aria-pressed='true']) { background: var(--ink-050); }
   .name[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); font-weight: 600; }
   .label { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .user h3 { margin: 4px 6px 2px; font-size: 12px; font-weight: 600; color: var(--fg-3); }
+  .user h3 { margin: 4px 6px 2px; font-size: 13.5px; font-weight: 700; color: var(--fg-2); }
   .val { margin: 0 6px 8px; word-break: break-all; }
   /* The column is narrow: key above value, so values keep the full width. */
   .user .kv { margin: 0 6px 8px; grid-template-columns: minmax(0, 1fr); }
