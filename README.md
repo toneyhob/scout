@@ -5,34 +5,34 @@
 <h1 align="center">SCOUT</h1>
 
 <p align="center">Scenario Capture, Observation &amp; UI Testing<br>
-ดู network request และ Firebase event ของแอปบน tvOS / iOS Simulator แบบสด โดยไม่ต้องแก้โค้ดแอป</p>
+Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.</p>
 
 ---
 
-SCOUT เป็นเครื่องมือ QA ที่รันบนเครื่อง Mac ของเราเอง เปิดแอปใน Simulator ผ่าน SCOUT แล้วดูผลบนหน้าเว็บที่ `http://127.0.0.1:7420` ได้ทันที ไม่ต้องตั้ง proxy ไม่ต้องติดตั้ง certificate และไม่ต้องเพิ่ม SDK ลงในแอป
+SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator through SCOUT and follow what it does at `http://127.0.0.1:7420`. No proxy to set up, no certificate to install, no SDK to add to the app.
 
-## ทำอะไรได้บ้าง
+## What it does
 
 **Network**
-- ดู request ทุกตัวของแอปแบบสด แยกหมวด API / รูปภาพ / Analytics / โฆษณา / วิดีโอ / อื่นๆ
-- กรองตาม host, method, status หรือค้นจาก path และชื่อ GraphQL operation
-- ดู header และ body (JSON / GraphQL ไม่เกิน 1 MB ต่อ request) โดยซ่อน Authorization และ Cookie เป็นค่าเริ่มต้น
-- Copy as cURL และ Export HAR ไปเปิดใน Proxyman หรือ Charles ได้
-- เส้นคั่นตามหน้าจอ: request แต่ละตัวอยู่ใต้หน้าที่เรียกมัน (นับจาก `viewWillAppear` และตั้งชื่อจาก Firebase `screen_view`)
-- หยุดชั่วคราว และดูเฉพาะ request ที่ error
+- Every request the app makes, live, grouped into API, images, analytics, ads, video and other
+- Filter by host, method or status, or search paths and GraphQL operation names
+- Headers and bodies (JSON and GraphQL, up to 1 MB per request), with Authorization and Cookie hidden by default
+- Copy as cURL, and Export HAR to open in Proxyman or Charles
+- Screen separators: each request sits under the screen that made it (the boundary comes from `viewWillAppear`, the name from Firebase `screen_view`)
+- Pause, and show errors only
 
 **Firebase Events**
-- timeline ของ event ที่แอปเรียก `logEvent` พร้อม params
-- event อัตโนมัติของ SDK (`session_start`, `user_engagement`, `first_open`) เมื่อเปิดแอปแบบ Firebase DebugView
-- User ID, user properties และ default params ล่าสุดที่แอปตั้ง
-- เส้นคั่นเมื่อแอปเรียก `resetAnalyticsData` (เช่น ออกจากระบบ)
-- กรองตามชื่อ event ค้นหา และ Export JSON
+- A timeline of the events the app logs with `logEvent`, with their parameters
+- The SDK's automatic events (`session_start`, `user_engagement`, `first_open`) when the app is launched with Firebase DebugView on
+- The latest User ID, user properties and default parameters the app set
+- A separator wherever the app calls `resetAnalyticsData` (for example on logout)
+- Filter by event name, search, and Export JSON
 
-**จัดการ Simulator**
-- เลือก Simulator (tvOS หรือ iOS) และแอปที่ติดตั้งอยู่ หรือ build จาก DerivedData แล้วกดเปิดผ่าน SCOUT ทีเดียว
-- เลือกได้ว่าจะล้างรายการเดิมเมื่อเปิดใหม่หรือไม่ และจะเปิด Firebase DebugView หรือไม่
+**Simulators**
+- Pick a Simulator (tvOS or iOS) and an installed app, or a build from DerivedData, and launch it through SCOUT in one step
+- Choose whether to clear the lists on relaunch and whether to turn on Firebase DebugView
 
-## ทำงานอย่างไร
+## How it works
 
 ```
 App in Simulator + ScoutProbe.dylib  ──WebSocket──▶  scout-host (127.0.0.1:7420)  ◀──WebSocket/REST──  Web UI
@@ -40,56 +40,58 @@ App in Simulator + ScoutProbe.dylib  ──WebSocket──▶  scout-host (127.0
          UIViewController                             runs simctl and log stream
 ```
 
-- **Probe** (`Sources/Probe`) เป็น dylib ที่ Host ใส่เข้าไปตอนเปิดแอปด้วย `DYLD_INSERT_LIBRARIES` แล้ว hook แบบอ่านอย่างเดียว แอปได้ response เหมือนเดิมทุก byte
-- **Host** (`Sources/Host`) เป็น server ด้วย Hummingbird ที่ฟังเฉพาะ `127.0.0.1` รับข้อมูลจาก probe ส่งต่อให้หน้าเว็บ และสั่ง `simctl`
-- **Web UI** (`web/`) เป็น Svelte 5 + Vite
+- **Probe** (`Sources/Probe`): a dylib the Host injects at launch with `DYLD_INSERT_LIBRARIES`. Its hooks only observe: the app gets the same response, byte for byte.
+- **Host** (`Sources/Host`): a Hummingbird server that listens on `127.0.0.1` only. It receives data from the probe, pushes it to the web UI and drives `simctl`.
+- **Web UI** (`web/`): Svelte 5 and Vite.
 
-## เริ่มใช้งาน
+## Getting started
 
-ต้องมี macOS บน Apple silicon, Xcode (tvOS และ iOS Simulator SDK), Swift 6 และ Node 22 ขึ้นไป
+Requires macOS on Apple silicon, Xcode with the tvOS and iOS Simulator SDKs, Swift 6 and Node 22 or later.
 
 ```bash
-scripts/build-probe.sh                            # probe สำหรับ tvOS และ iOS + scout-host
-cd web && npm install && npm run build && cd ..   # หน้าเว็บ → web/dist
+scripts/build-probe.sh                            # probes for tvOS and iOS, and scout-host
+cd web && npm install && npm run build && cd ..   # web UI → web/dist
 .build/debug/scout-host serve --builds /path/to/YourApp/DerivedData
 ```
 
-เปิด http://127.0.0.1:7420 เลือก Simulator กับแอป แล้วกด **เปิดแอปผ่าน SCOUT** จากนั้นใช้งานแอปใน Simulator.app ตามปกติ
+Open http://127.0.0.1:7420, pick a Simulator and an app, and press **เปิดแอปผ่าน SCOUT** (launch through SCOUT). Then use the app in Simulator.app as usual. The web UI is in Thai.
 
-ตัวเลือกของ `serve` และรายละเอียดอื่นอยู่ใน [docs/running.md](docs/running.md)
+`serve` options and more details are in [docs/running.md](docs/running.md) (Thai).
 
-## ใช้กับแอปของเรา
+## Using it with your app
 
-- แอปต้อง build สำหรับ Simulator (arm64) ใช้กับเครื่องจริงไม่ได้ เพราะเครื่องจริงไม่อนุญาตให้ใส่ dylib แบบนี้
-- request ต้องผ่าน URLSession ที่สร้างจาก `.default` หรือ `.ephemeral` (Alamofire, Moya, Apollo, Kingfisher ใช้แบบนี้) request ผ่าน `URLSession.shared` จะไม่ขึ้น
-- แท็บ Firebase ใช้ได้เมื่อแอปใช้ Firebase Analytics ถ้าไม่ได้ใช้ แท็บนี้จะว่างเฉยๆ
-- ชื่อหน้าในเส้นคั่นมาจาก `screen_view` ของ Firebase ถ้าแอปไม่ส่ง จะแสดงชื่อ view controller หรือ route แทน
+- The app must be built for the Simulator (arm64). Real devices are not supported: they don't allow a dylib to be injected this way.
+- Requests must go through a URLSession made from `.default` or `.ephemeral` configuration (Alamofire, Moya, Apollo and Kingfisher do). Requests through `URLSession.shared` don't show up.
+- The Firebase tab works when the app uses Firebase Analytics. Without it, the tab stays empty.
+- Screen names in the separators come from Firebase `screen_view`. If the app doesn't send one, the view controller's class or route name is shown instead.
 
-## เครื่องมือบรรทัดคำสั่ง
+## Command line tools
 
 ```bash
-scout-host snapcheck <udid> [--runs 3]   # ถ่าย screenshot ซ้ำเพื่อดูว่าภาพนิ่งพอเทียบได้ไหม
-scout-host diff a.png b.png              # เทียบภาพสองภาพ
-scout-host stats file.jsonl              # สรุปจากไฟล์ที่บันทึกด้วย serve --log
+scout-host snapcheck <udid> [--runs 3]   # take repeated screenshots to see if the screen is stable enough to compare
+scout-host diff a.png b.png              # compare two images
+scout-host stats file.jsonl              # summarise a file recorded with serve --log
 ```
 
-## โครงสร้างโปรเจค
+## Project layout
 
-| โฟลเดอร์ | เนื้อหา |
+| Folder | Contents |
 |---|---|
-| `Sources/Probe` | dylib ที่ใส่เข้าแอป: hook network, Firebase และหน้าจอ |
-| `Sources/Host` | `scout-host`: server, การเก็บรายการ, `simctl`, Firebase debug log |
-| `Sources/Shared` | รูปแบบ message ระหว่าง probe กับ Host |
-| `web/` | หน้าเว็บ (Svelte 5) |
-| `scripts/` | build probe และเปิดแอปจากบรรทัดคำสั่ง |
-| `docs/` | วิธีรัน ข้อจำกัด และ spec |
+| `Sources/Probe` | The dylib injected into the app: network, Firebase and screen hooks |
+| `Sources/Host` | `scout-host`: server, stores, `simctl`, Firebase debug log |
+| `Sources/Shared` | Message format between the probe and the Host |
+| `web/` | Web UI (Svelte 5) |
+| `scripts/` | Build the probes; launch an app from the command line |
+| `docs/` | How to run, known limits, and the spec |
 
-## สถานะ
+## Status
 
-Phase 1: Network inspector และ Firebase Events ใช้งานได้แล้ว ส่วนแท็บ Snapshots ยังไม่เสร็จ
+Phase 1, the network inspector and Firebase events, is working. The Snapshots tab is not done yet.
 
-## เอกสาร
+## Docs
 
-- [docs/running.md](docs/running.md): วิธีรัน ตัวเลือก และข้อจำกัดที่รู้แล้ว
-- [docs/handoff.md](docs/handoff.md): spec และแผนงานทั้งหมด
-- [docs/phase0-results.md](docs/phase0-results.md): ผลการทดลองช่วงแรก
+The docs are in Thai.
+
+- [docs/running.md](docs/running.md): how to run, options and known limits
+- [docs/handoff.md](docs/handoff.md): the full spec and plan
+- [docs/phase0-results.md](docs/phase0-results.md): results of the early experiments
