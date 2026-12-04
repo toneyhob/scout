@@ -1,0 +1,56 @@
+import Foundation
+import Shared
+
+@_cdecl("scout_probe_start")
+public func scoutProbeStart() {
+    Probe.shared.start()
+}
+
+final class Probe {
+    static let shared = Probe()
+    static let version = "0.0.1-poc"
+
+    let env = ProcessInfo.processInfo.environment
+    lazy var udid = env["SIMULATOR_UDID"] ?? "unknown"
+    lazy var transport = Transport(port: UInt16(env["SCOUT_HOST_PORT"] ?? "") ?? 7420)
+    private(set) var hookStatus: [String: String] = [:]
+    private var started = false
+
+    func start() {
+        guard !started, env["SCOUT_PROBE_DISABLE"] != "1" else { return }
+        started = true
+        log("loaded into \(Bundle.main.bundleIdentifier ?? "?") pid \(getpid())")
+
+        hookStatus.merge(NetworkHook.install()) { $1 }
+        hookStatus.merge(FirebaseHook.install()) { $1 }
+        log("hooks: \(hookStatus)")
+
+        transport.onConnect = { [unowned self] in self.helloMessage() }
+        transport.start()
+    }
+
+    func emit(_ type: String, _ data: [String: Any?]) {
+        transport.send(ScoutMessage(udid: udid, type: type, data: JSONValue(any: data.compactMapValues { $0 })))
+    }
+
+    private func helloMessage() -> ScoutMessage {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let data: [String: Any] = [
+            "bundleId": Bundle.main.bundleIdentifier ?? "",
+            "appVersion": info["CFBundleShortVersionString"] ?? "",
+            "appBuild": info["CFBundleVersion"] ?? "",
+            "osVersion": "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+            "runtime": env["SIMULATOR_RUNTIME_VERSION"] ?? "",
+            "device": env["SIMULATOR_MODEL_IDENTIFIER"] ?? "",
+            "pid": Int(getpid()),
+            "probeVersion": Probe.version,
+            "hooks": hookStatus,
+        ]
+        return ScoutMessage(udid: udid, type: "hello", data: JSONValue(any: data))
+    }
+}
+
+func log(_ s: String) {
+    NSLog("[ScoutProbe] %@", s)
+}

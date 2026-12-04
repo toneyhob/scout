@@ -1,0 +1,96 @@
+import Foundation
+import Network
+import Shared
+
+/// Outgoing WebSocket to the Host. Uses Network.framework (not URLSession) so it
+/// is not affected by our own URLSession hooks or the app's ATS settings.
+/// Messages are queued off the main thread and flushed every 200 ms; while
+/// disconnected the queue is capped and the oldest entries are dropped (F-NET-08).
+final class Transport {
+    var onConnect: (() -> ScoutMessage)?
+
+    private let port: UInt16
+    private let queue = DispatchQueue(label: "scout.probe.transport", qos: .utility)
+    private let encoder = JSONEncoder()
+    private var conn: NWConnection?
+    private var ready = false
+    private var pending: [Data] = []
+    private var dropped = 0
+    private let cap = 2000
+    private var timer: DispatchSourceTimer?
+
+    init(port: UInt16) { self.port = port }
+
+    func start() {
+        queue.async {
+            self.connect()
+            let t = DispatchSource.makeTimerSource(queue: self.queue)
+            t.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(200))
+            t.setEventHandler { [weak self] in self?.flush() }
+            t.resume()
+            self.timer = t
+        }
+    }
+
+    func send(_ message: ScoutMessage) {
+        queue.async {
+            guard let data = try? self.encoder.encode(message) else { return }
+            self.pending.append(data)
+            if self.pending.count > self.cap {
+                let over = self.pending.count - self.cap
+                self.pending.removeFirst(over)
+                self.dropped += over
+            }
+        }
+    }
+
+    private func connect() {
+        let params = NWParameters.tcp
+        let ws = NWProtocolWebSocket.Options()
+        ws.autoReplyPing = true
+        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
+        let url = URL(string: "ws://127.0.0.1:\(port)/probe")!
+        let c = NWConnection(to: .url(url), using: params)
+        c.stateUpdateHandler = { [weak self, weak c] state in
+            guard let self, let c else { return }
+            switch state {
+            case .ready:
+                self.ready = true
+                if let hello = self.onConnect?(), let data = try? self.encoder.encode(hello) {
+                    self.pending.insert(data, at: 0)
+                }
+                self.flush()
+            case .failed, .waiting:
+                self.reconnect(c)
+            case .cancelled:
+                self.ready = false
+            default:
+                break
+            }
+        }
+        conn = c
+        c.start(queue: queue)
+    }
+
+    private func reconnect(_ c: NWConnection) {
+        ready = false
+        c.stateUpdateHandler = nil
+        c.cancel()
+        queue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.connect() }
+    }
+
+    private func flush() {
+        guard ready, let conn, !pending.isEmpty else { return }
+        if dropped > 0, let note = try? encoder.encode(ScoutMessage(udid: Probe.shared.udid, type: "probe.dropped", data: .object(["count": .number(Double(dropped))]))) {
+            pending.insert(note, at: 0)
+            dropped = 0
+        }
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+        for data in batch {
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let ctx = NWConnection.ContentContext(identifier: "scout", metadata: [meta])
+            conn.send(content: data, contentContext: ctx, isComplete: true, completion: .idempotent)
+        }
+    }
+}
