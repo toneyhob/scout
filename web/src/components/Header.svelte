@@ -19,11 +19,7 @@
         {#if s.sidebarOpen}<rect x="2.5" y="3.5" width="3.5" height="11" rx="1" fill="currentColor" opacity="0.55" />{/if}
       </svg>
     </button>
-    <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-      <rect width="28" height="28" rx="8" fill="#1737C8" />
-      <circle cx="13" cy="13" r="6" stroke="#FFFFFF" stroke-width="2" fill="none" />
-      <path d="M17.5 17.5 L22 22" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" />
-    </svg>
+    <img src="/logo.svg" width="28" height="28" alt="" />
     <span class="name">SCOUT</span>
     <span class="tagline">Scenario Capture, Observation &amp; UI Testing</span>
     <span class="conn" role="status" title={s.probe ? `pid ${s.probe.pid}` : undefined}>
