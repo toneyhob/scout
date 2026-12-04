@@ -97,7 +97,11 @@
     for (const r of byStart) {
       const last = groups[groups.length - 1]
       if (r.kind === 'nav') {
-        groups.push({ anchor: r, route: r.screen, name: r.vc ? names.get(r.vc) : undefined, rows: [] })
+        const group = { anchor: r, route: r.screen, name: r.vc ? names.get(r.vc) : undefined }
+        // A container and its content appear a few ms apart (navigation stack, then the tab
+        // inside it); they are one screen change, and the content is the screen.
+        if (last.anchor?.kind === 'nav' && r.ts - last.anchor.ts < 0.05) Object.assign(last, group)
+        else groups.push({ ...group, rows: [] })
       } else if (r.kind === 'screen') {
         if (last.anchor?.kind === 'nav' && last.name == null) {
           last.name = r.screen

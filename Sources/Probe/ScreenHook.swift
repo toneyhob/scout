@@ -1,6 +1,8 @@
 import Foundation
 import ObjectiveC
 
+private var instanceIdKey: UInt8 = 0
+
 /// Read-only hook on -[UIViewController viewWillAppear:]: reports when a screen starts to
 /// appear. Firebase screen_view arrives later, or not at all when the screen name does not
 /// change, so this marks where a screen's own requests begin (F-NET-13). Measured on the
@@ -17,15 +19,26 @@ enum ScreenHook {
                 // SwiftUI apps push generic hosting controllers whose ObjC names start with "_Tt",
                 // so only UIKit's prefixes are skipped.
                 if !objcName.hasPrefix("UI"), !objcName.hasPrefix("_UI") {
-                    // The instance address lets SCOUT recognise a screen coming back (pop).
-                    let vc = String(UInt(bitPattern: Unmanaged.passUnretained(me).toOpaque()), radix: 16)
-                    Probe.shared.emit("ui.willAppear", ["cls": shortName(me), "route": route(of: me), "vc": vc])
+                    Probe.shared.emit("ui.willAppear", ["cls": shortName(me), "route": route(of: me), "vc": instanceId(me)])
                 }
                 original(me, sel, animated)
             }
             return imp_implementationWithBlock(block)
         }
         return ["UIViewController.viewWillAppear:": status]
+    }
+
+    /// An id that stays with one view controller, so SCOUT can recognise a screen coming
+    /// back (pop). Kept as an associated object: it dies with the controller, so a new
+    /// controller at a reused address gets a new number (the address alone was reused).
+    private static var nextId = 0
+    private static func instanceId(_ vc: AnyObject) -> String {
+        if let id = objc_getAssociatedObject(vc, &instanceIdKey) as? String { return id }
+        nextId += 1
+        // The pid keeps numbers from different launches of the app apart.
+        let id = "\(getpid())-\(nextId)"
+        objc_setAssociatedObject(vc, &instanceIdKey, id, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return id
     }
 
     /// "UIHostingController<ModifiedContent<…>>" → "UIHostingController".
