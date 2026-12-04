@@ -113,6 +113,12 @@ actor Hub {
         case "analytics.reset":
             addEvent(AnaEvent(id: ana.makeId(), udid: m.udid, bundleId: probes[conn]?.bundleId, ts: m.ts,
                               kind: "reset", source: "hook"))
+            // The SDK drops the user ID and user properties on reset; default event
+            // parameters are kept in memory by the app and stay.
+            updateState(conn, m) { s in
+                s.userId = nil
+                s.userProps = [:]
+            }
         case "analytics.userId":
             updateState(conn, m) { $0.userId = d["value"]?.string }
         case "analytics.userProperty":
