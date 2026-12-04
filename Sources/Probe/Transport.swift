@@ -56,6 +56,7 @@ final class Transport {
             switch state {
             case .ready:
                 self.ready = true
+                self.receive(on: c)
                 if let hello = self.onConnect?(), let data = try? self.encoder.encode(hello) {
                     self.pending.insert(data, at: 0)
                 }
@@ -72,7 +73,26 @@ final class Transport {
         c.start(queue: queue)
     }
 
+    /// Keeps reading the socket. Without a pending receive, Network.framework never processes
+    /// the Host's pings (autoReplyPing only answers what it reads), so the Host closes the
+    /// connection as dead about every 90 s. Reading also reveals a close or error at once
+    /// instead of at the next failed send.
+    private func receive(on c: NWConnection) {
+        c.receiveMessage { [weak self, weak c] _, context, _, error in
+            guard let self, let c, c === self.conn else { return }
+            let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if error != nil || meta?.opcode == .close {
+                self.reconnect(c)
+            } else {
+                self.receive(on: c)
+            }
+        }
+    }
+
     private func reconnect(_ c: NWConnection) {
+        // The state handler and the receive loop can both report the same failure.
+        guard conn === c else { return }
+        conn = nil
         ready = false
         c.stateUpdateHandler = nil
         c.cancel()
