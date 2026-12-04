@@ -8,16 +8,17 @@
 
   let { udid, bundleId }: { udid: string; bundleId: string } = $props()
 
+  const CAPACITY = 1000
   const TABS: { id: Category | 'all'; label: string }[] = [
     { id: 'api', label: 'API' },
     { id: 'image', label: 'รูปภาพ' },
-    { id: 'analytics', label: 'Analytics / SDK' },
+    { id: 'analytics', label: 'Analytics' },
     { id: 'ads', label: 'โฆษณา' },
     { id: 'media', label: 'วิดีโอ' },
     { id: 'other', label: 'อื่นๆ' },
     { id: 'all', label: 'ทั้งหมด' },
   ]
-  const METHODS = ['ทั้งหมด', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+  const METHODS = ['ทุก method', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE']
   const STATUSES = [
     { id: 'all', label: 'ทุก status' },
     { id: '2', label: '2xx' },
@@ -28,12 +29,13 @@
 
   let tab = $state<Category | 'all'>('api')   // F-NET-11: API only by default
   let search = $state('')
-  let method = $state('ทั้งหมด')
+  let method = $state(METHODS[0])
   let statusFilter = $state('all')
   let errorsOnly = $state(false)
   let selectedId = $state<number | null>(null)
   let mask = $state(true)
   let hidden = $state<Set<string>>(new Set())
+  let exportError = $state('')
 
   // Hidden hosts are remembered per bundle ID (F-NET-12).
   const hiddenKey = $derived(`scout.hiddenHosts.${bundleId}`)
@@ -72,7 +74,7 @@
     if (errorsOnly) {
       if (!isError(r)) return false
     } else if (tab !== 'all' && r.cat !== tab) return false
-    if (method !== 'ทั้งหมด' && r.method !== method) return false
+    if (method !== METHODS[0] && r.method !== method) return false
     if (statusFilter !== 'all' && String(r.status ?? '')[0] !== statusFilter) return false
     if (search) {
       const q = search.toLowerCase()
@@ -98,6 +100,14 @@
     if (pendingScreen) out.push(pendingScreen)
     return out
   })
+  const visibleCount = $derived(visible.filter((r) => r.kind === 'net').length)
+
+  const emptyText = $derived(
+    !udid || !bundleId ? 'เลือก simulator และแอปทางซ้าย แล้วกด "เปิดแอปผ่าน SCOUT"'
+      : netRows.length === 0 ? 'ยังไม่มี request — เปิดแอปผ่าน SCOUT แล้วใช้งานแอปใน Simulator'
+      : errorsOnly ? 'ไม่มี request ที่ error'
+      : 'ไม่มี request ที่ตรงกับตัวกรอง — ลองแท็บ "ทั้งหมด" หรือล้างคำค้นหา',
+  )
 
   async function clear() {
     selectedId = null
@@ -105,110 +115,133 @@
   }
 
   async function exportHar() {
-    const ids = visible.filter((r) => r.kind === 'net').map((r) => r.id)
-    const blob = await api.har(ids, mask)
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `scout-${bundleId || 'app'}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.har`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    exportError = ''
+    try {
+      const ids = visible.filter((r) => r.kind === 'net').map((r) => r.id)
+      const blob = await api.har(ids, mask)
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `scout-${bundleId || 'app'}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.har`
+      a.click()
+      URL.revokeObjectURL(a.href)
+    } catch (e) {
+      exportError = `Export HAR ไม่สำเร็จ: ${e instanceof Error ? e.message : e}`
+    }
   }
 </script>
 
 <div class="toolbar">
-  <div class="tabs" role="tablist">
+  <div class="seg" role="group" aria-label="ประเภท request">
     {#each TABS as t}
-      <button role="tab" aria-selected={!errorsOnly && tab === t.id} class:active={!errorsOnly && tab === t.id}
-              onclick={() => { tab = t.id; errorsOnly = false }}>
-        {t.label} <span class="count">{counts[t.id] ?? 0}</span>
+      <button aria-pressed={!errorsOnly && tab === t.id} onclick={() => { tab = t.id; errorsOnly = false }}>
+        {t.label} <span class="n">{counts[t.id] ?? 0}</span>
       </button>
     {/each}
   </div>
-  <button class="errors" class:active={errorsOnly} class:has={errorCount > 0} onclick={() => (errorsOnly = !errorsOnly)}
+  <button class="btn errors" class:has={errorCount > 0} aria-pressed={errorsOnly} onclick={() => (errorsOnly = !errorsOnly)}
           title="แสดงเฉพาะ request ที่ error (4xx, 5xx, เชื่อมต่อไม่ได้)">
-    Error {errorCount}
+    Errors {errorCount}
   </button>
-  <input type="search" placeholder="ค้นหา URL, operationName, status" bind:value={search} />
-  <select bind:value={method} aria-label="Method">
-    {#each METHODS as m}<option>{m}</option>{/each}
-  </select>
-  <select bind:value={statusFilter} aria-label="Status">
-    {#each STATUSES as s}<option value={s.id}>{s.label}</option>{/each}
-  </select>
   <span class="spacer"></span>
-  <button onclick={() => net.setPaused(!net.paused)}>
-    {net.paused ? `เล่นต่อ${net.held ? ` (+${net.held})` : ''}` : 'หยุดชั่วคราว'}
+  <button class="btn" onclick={() => net.setPaused(!net.paused)}>
+    {net.paused ? `ดำเนินต่อ (${net.held})` : 'หยุดชั่วคราว'}
   </button>
-  <button onclick={clear}>ล้าง</button>
-  <button onclick={exportHar} disabled={!visible.length} title="Export รายการตามตัวกรองปัจจุบัน">Export HAR</button>
+  <button class="btn" onclick={clear} disabled={!netRows.length}>ล้าง</button>
+  <button class="btn" onclick={exportHar} disabled={!visibleCount} title="Export รายการตามตัวกรองปัจจุบัน">Export HAR ({visibleCount})</button>
 </div>
 
-<div class="main" class:with-detail={selectedId != null}>
-  <aside class="hosts" aria-label="Hosts">
-    <div class="hosts-head muted">Host · กดเพื่อซ่อน</div>
-    {#each hosts as [host, n]}
-      <label class="host" class:hidden={hidden.has(host)} title={host}>
-        <input type="checkbox" checked={!hidden.has(host)} onchange={() => toggleHost(host)} />
-        <span class="name">{host}</span>
-        <span class="count">{n}</span>
-      </label>
+{#if net.paused}
+  <div class="note warn">หยุดชั่วคราว — รายการไม่เลื่อน มี request ใหม่รออยู่ {net.held} รายการ กด "ดำเนินต่อ" เพื่อแสดง</div>
+{/if}
+{#if exportError}
+  <div class="note err">{exportError}</div>
+{/if}
+
+<div class="split">
+  <div class="hosts" aria-label="Hosts">
+    <span class="small muted hosts-head">Hosts · กดเพื่อซ่อน/แสดง</span>
+    {#each hosts as [host, n] (host)}
+      <button class="host mono" aria-pressed={!hidden.has(host)} onclick={() => toggleHost(host)} title={host}>
+        <span class="host-name">{host}</span>
+        <span class="muted">{n}</span>
+      </button>
     {:else}
-      <p class="muted empty-hosts">ยังไม่มี request</p>
+      <span class="small muted hosts-head">ยังไม่มี request</span>
     {/each}
-  </aside>
+  </div>
 
-  <NetList rows={visible} bind:selectedId
-           empty={netRows.length === 0
-             ? (udid && bundleId ? 'ยังไม่มี request — เปิดแอปผ่าน SCOUT แล้วใช้งานแอปใน Simulator' : 'เลือก simulator และแอปด้านบน')
-             : 'ไม่มีรายการที่ตรงกับตัวกรอง — ลองแท็บ "ทั้งหมด" หรือล้างคำค้นหา'} />
+  <div class="main">
+    <div class="filters">
+      <label for="q" class="small muted">ค้นหา</label>
+      <input id="q" class="field grow" type="search" placeholder="path, host, operation, status" bind:value={search} />
+      <select class="field" bind:value={method} aria-label="Method">
+        {#each METHODS as m}<option>{m}</option>{/each}
+      </select>
+      <select class="field" bind:value={statusFilter} aria-label="Status">
+        {#each STATUSES as st}<option value={st.id}>{st.label}</option>{/each}
+      </select>
+    </div>
 
-  {#if selectedId != null}
-    <DetailPane id={selectedId} bind:mask onclose={() => (selectedId = null)} />
-  {/if}
+    <NetList rows={visible} bind:selectedId compact={selectedId != null} empty={emptyText} />
+
+    <span class="small muted">
+      แสดง {visibleCount.toLocaleString()} จาก {netRows.length.toLocaleString()} รายการ (เก็บล่าสุด {CAPACITY.toLocaleString()})
+      {#if hidden.size}· ซ่อน {hidden.size} host{/if}
+    </span>
+
+    {#if selectedId != null}
+      <DetailPane id={selectedId} bind:mask onclose={() => (selectedId = null)} />
+    {/if}
+  </div>
 </div>
+
+<p class="small muted foot">
+  ค่าเริ่มต้นแสดงเฉพาะ API · เก็บ body เฉพาะ JSON ไม่เกิน 1 MB ต่อ request · เส้นคั่นหน้าจอมาจาก screen_view ของ Firebase ·
+  ดักผ่าน URLProtocol จึงไม่เห็น WebSocket และ segment ของวิดีโอที่ AVPlayer โหลดเอง
+</p>
 
 <style>
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--line);
-    flex-wrap: wrap;
-  }
-  .tabs { display: flex; gap: 2px; }
-  .tabs button { border-color: transparent; background: transparent; }
-  .tabs button.active { background: var(--selected); }
-  .count { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 2px; }
-  .errors.has { color: var(--err); border-color: var(--err); }
-  .errors.active { background: var(--err); color: #fff; }
-  input[type='search'] { width: 260px; }
-  .spacer { flex: 1; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .spacer { flex-grow: 1; }
+  .errors { font-weight: 600; }
+  .errors.has { border-color: var(--err-line); background: var(--err-bg); color: var(--err-fg); }
+  .errors[aria-pressed='true'] { border-color: var(--err-fg); background: var(--err-fg); color: #fff; }
 
-  .main {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: 220px minmax(0, 1fr);
-  }
-  .main.with-detail { grid-template-columns: 220px minmax(0, 1fr) minmax(360px, 42%); }
-
+  .split { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
   .hosts {
-    border-right: 1px solid var(--line);
-    overflow: auto;
-    padding: 4px 0;
-    background: var(--panel);
+    flex: 1 1 190px;
+    max-width: 280px;
+    min-width: 0;
+    max-height: 640px;
+    overflow-y: auto;
+    border: 1px solid var(--ink-200);
+    border-radius: var(--radius-lg);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
-  .hosts-head { padding: 4px 10px; font-size: 12px; }
+  .hosts-head { padding: 4px 6px; }
   .host {
     display: flex;
-    gap: 6px;
+    gap: 8px;
     align-items: center;
-    padding: 2px 10px;
+    min-height: 36px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    text-align: left;
     cursor: pointer;
   }
-  .host:hover { background: var(--hover); }
-  .host .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
-  .host.hidden .name { color: var(--muted); text-decoration: line-through; }
-  .empty-hosts { padding: 0 10px; }
+  .host:hover { background: var(--ink-050); }
+  .host-name { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .host[aria-pressed='false'] { color: var(--ink-400); }
+  .host[aria-pressed='false'] .host-name { text-decoration: line-through; }
+
+  .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .grow { flex: 1 1 200px; }
+  .foot { margin: 0; }
+  @media (max-width: 760px) { .hosts { max-width: none; max-height: 200px; } }
 </style>

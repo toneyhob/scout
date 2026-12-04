@@ -3,15 +3,15 @@
   import { isError, size, statusText, time } from '../lib/format'
   import type { Row } from '../lib/types'
 
-  let { rows, selectedId = $bindable(), empty }: { rows: Row[]; selectedId: number | null; empty: string } = $props()
+  let { rows, selectedId = $bindable(), compact, empty }: { rows: Row[]; selectedId: number | null; compact: boolean; empty: string } = $props()
 
-  // Fixed row height keeps virtualisation trivial: only the ~40 visible rows are in the DOM.
-  const ROW_H = 24
+  // Fixed row height keeps virtualisation trivial: only the visible rows are in the DOM.
+  const ROW_H = 32
   const OVERSCAN = 10
 
   let viewport: HTMLDivElement
   let scrollTop = $state(0)
-  let height = $state(600)
+  let height = $state(420)
   /** Stick to the newest request while QA is at the bottom, like Proxyman. */
   let follow = true
 
@@ -33,6 +33,13 @@
     })
   })
 
+  function statusClass(r: Row): string {
+    if (r.error === 'cancelled' || (r.status == null && !r.error)) return 'muted'
+    if (isError(r)) return 'err'
+    if ((r.status ?? 0) >= 300) return 'warn'
+    return 'ok'
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     e.preventDefault()
@@ -48,87 +55,80 @@
 </script>
 
 <div class="list">
-  <div class="head row">
-    <span>เวลา</span><span>Status</span><span>Method</span><span>URL</span><span class="r">เวลาที่ใช้</span><span class="r">ขนาด</span>
-  </div>
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div class="viewport" bind:this={viewport} bind:clientHeight={height} {onscroll} {onkeydown} tabindex="0"
-       role="grid" aria-rowcount={rows.length}>
-    {#if rows.length === 0}
-      <p class="empty muted">{empty}</p>
-    {:else}
-      <div style:height="{rows.length * ROW_H}px" class="spacer">
-        {#each slice as r, i (r.id)}
-          {#if r.kind === 'screen'}
-            <div class="screen" style:top="{(start + i) * ROW_H}px">หน้าจอ: {r.screen}</div>
-          {:else}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <div class="row item" class:selected={r.id === selectedId} class:alt={(start + i) % 2 === 1}
-                 style:top="{(start + i) * ROW_H}px" role="row" tabindex="-1" aria-selected={r.id === selectedId}
-                 onclick={() => (selectedId = r.id)}>
-              <span class="mono muted">{time(r.ts)}</span>
-              <span class="mono" class:err={isError(r)} class:warn={(r.status ?? 0) >= 300 && (r.status ?? 0) < 400}
-                    class:muted={r.error === 'cancelled'}>{statusText(r)}</span>
-              <span class="mono">{r.method}</span>
-              <span class="url mono">
-                {#if r.op}<span class="op">{r.op}</span>{/if}
-                <span class="host">{r.host}</span><span>{r.path}</span>
-              </span>
-              <span class="mono r muted">{r.durationMs ?? ''} ms</span>
-              <span class="mono r muted">{size(r.bytesIn)}</span>
-            </div>
-          {/if}
-        {/each}
-      </div>
-    {/if}
+  <div class="inner">
+    <div class="row head">
+      <span>Method</span><span>Host · Path</span><span>Status</span><span class="r">Time</span><span class="r">Size</span>
+    </div>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div class="viewport" class:compact bind:this={viewport} bind:clientHeight={height} {onscroll} {onkeydown} tabindex="0"
+         role="grid" aria-rowcount={rows.length} aria-label="รายการ request — ใช้ลูกศรขึ้นลงเพื่อเลือก">
+      {#if rows.length === 0}
+        <p class="empty muted">{empty}</p>
+      {:else}
+        <div style:height="{rows.length * ROW_H}px" class="spacer">
+          {#each slice as r, i (r.id)}
+            {#if r.kind === 'screen'}
+              <div class="sep" style:top="{(start + i) * ROW_H}px">
+                <span class="rule short"></span>หน้า {r.screen}<span class="rule"></span>
+              </div>
+            {:else}
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <div class="row item mono" class:selected={r.id === selectedId} style:top="{(start + i) * ROW_H}px"
+                   role="row" tabindex="-1" aria-selected={r.id === selectedId} title={time(r.ts)}
+                   onclick={() => (selectedId = r.id)}>
+                <span>{r.method}</span>
+                <span class="url">
+                  <span class="muted">{r.host}</span>{r.path}{#if r.op}<span class="op"> · {r.op}</span>{/if}
+                </span>
+                <span><span class="pill {statusClass(r)}">{statusText(r)}</span></span>
+                <span class="r">{r.durationMs ?? ''} ms</span>
+                <span class="r">{size(r.bytesIn)}</span>
+              </div>
+            {/if}
+          {/each}
+        </div>
+      {/if}
+    </div>
   </div>
 </div>
 
 <style>
-  .list {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-  }
+  .list { overflow-x: auto; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; }
+  .inner { min-width: 560px; display: flex; flex-direction: column; }
   .row {
     display: grid;
-    grid-template-columns: 96px 52px 58px minmax(0, 1fr) 76px 76px;
+    grid-template-columns: 52px minmax(0, 1fr) 64px 72px 72px;
     gap: 8px;
     align-items: center;
-    padding: 0 10px;
-    height: 24px;
+    padding: 0 12px;
+    height: 32px;
     white-space: nowrap;
   }
   .row > span { overflow: hidden; text-overflow: ellipsis; }
-  .head {
-    border-bottom: 1px solid var(--line);
-    color: var(--muted);
-    font-size: 12px;
-    background: var(--panel);
-  }
+  .head { background: var(--ink-050); font-size: 12px; font-weight: 600; color: var(--fg-3); border-bottom: 1px solid var(--ink-200); }
   .r { text-align: right; }
-  .viewport { flex: 1; overflow: auto; position: relative; }
+  .viewport { position: relative; overflow-y: auto; height: clamp(320px, calc(100vh - 400px), 720px); }
+  .viewport.compact { height: 320px; }
   .viewport:focus-visible { outline-offset: -2px; }
   .spacer { position: relative; }
-  .item, .screen { position: absolute; left: 0; right: 0; }
-  .item { cursor: default; }
-  .item.alt { background: var(--row-alt); }
-  .item:hover { background: var(--hover); }
-  .item.selected { background: var(--selected); }
-  .screen {
-    height: 24px;
-    line-height: 24px;
-    padding: 0 10px;
+  .item, .sep { position: absolute; left: 0; right: 0; }
+  .item { border-bottom: 1px solid var(--ink-100); color: var(--fg-1); cursor: pointer; }
+  .item:hover { background: var(--ink-050); }
+  .item.selected { background: var(--accent-soft); }
+  .op { color: var(--brand-blue); font-weight: 500; }
+  .sep {
+    height: 32px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    background: var(--accent-tint);
+    border-bottom: 1px solid var(--ink-200);
     font-size: 12px;
-    color: var(--accent);
-    border-top: 1px solid var(--accent);
-  }
-  .host { color: var(--muted); }
-  .op {
-    font-family: var(--font);
     font-weight: 600;
-    margin-right: 6px;
+    color: var(--brand-blue);
   }
-  .empty { padding: 24px; text-align: center; }
+  .rule { flex: 1; border-top: 1px solid #b9c4f2; }
+  .rule.short { flex: 0 0 12px; }
+  .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
 </style>

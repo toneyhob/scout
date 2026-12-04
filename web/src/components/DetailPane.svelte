@@ -1,13 +1,13 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { curl, maskHeaders, prettyBody, size, time } from '../lib/format'
+  import { curl, maskHeaders, prettyBody, size, statusText, time } from '../lib/format'
   import type { Detail } from '../lib/types'
 
   let { id, mask = $bindable(), onclose }: { id: number; mask: boolean; onclose: () => void } = $props()
 
   let detail = $state<Detail | null>(null)
   let error = $state('')
-  let tab = $state<'request' | 'response'>('response')
+  let tab = $state<'headers' | 'request' | 'response'>('headers')
   let copied = $state(false)
 
   // Bodies are fetched only when a row is opened (F-NET-10).
@@ -39,101 +39,100 @@
 
 <section class="detail" aria-label="รายละเอียด request">
   <div class="top">
-    <div class="tabs" role="tablist">
-      <button role="tab" class:active={tab === 'request'} aria-selected={tab === 'request'} onclick={() => (tab = 'request')}>Request</button>
-      <button role="tab" class:active={tab === 'response'} aria-selected={tab === 'response'} onclick={() => (tab = 'response')}>Response</button>
+    <span class="mono title">
+      {#if detail}
+        {detail.row.method} {detail.row.url}{#if detail.row.op}<span class="op"> · {detail.row.op}</span>{/if} → {statusText(detail.row)}
+      {:else}
+        &nbsp;
+      {/if}
+    </span>
+    <button class="btn sm" onclick={() => (mask = !mask)} title="Authorization / Cookie ถูกซ่อนเป็นค่าเริ่มต้น ทั้งบนจอ, cURL และ HAR">
+      {mask ? 'แสดง token' : 'ซ่อน token'}
+    </button>
+    <button class="btn sm primary" onclick={copyCurl} disabled={!detail}>{copied ? 'คัดลอกแล้ว' : 'Copy as cURL'}</button>
+    <button class="btn sm" onclick={onclose} aria-label="ปิดรายละเอียด">ปิด</button>
+  </div>
+
+  <div class="tabs">
+    <div class="seg" role="group" aria-label="ส่วนของ request">
+      <button aria-pressed={tab === 'headers'} onclick={() => (tab = 'headers')}>Headers</button>
+      <button aria-pressed={tab === 'request'} onclick={() => (tab = 'request')}>Request</button>
+      <button aria-pressed={tab === 'response'} onclick={() => (tab = 'response')}>Response</button>
     </div>
-    <label class="mask" title="Authorization / Cookie ถูกซ่อนเป็นค่าเริ่มต้น ทั้งบนจอ, cURL และ HAR">
-      <input type="checkbox" checked={!mask} onchange={() => (mask = !mask)} /> แสดง token / cookie
-    </label>
-    <button onclick={copyCurl} disabled={!detail}>{copied ? 'คัดลอกแล้ว' : 'Copy as cURL'}</button>
-    <button onclick={onclose} aria-label="ปิดรายละเอียด">ปิด</button>
   </div>
 
   {#if error}
-    <p class="pad err">{error}</p>
+    <p class="pad note err">โหลดรายละเอียดไม่ได้: {error}</p>
   {:else if !detail}
-    <p class="pad muted">กำลังโหลด…</p>
+    <p class="pad muted small">กำลังโหลดรายละเอียด…</p>
   {:else}
     {@const r = detail.row}
-    <div class="scroll">
-      <div class="summary pad">
-        <div class="mono url">{r.method} {r.url}</div>
-        <div class="muted">
-          {r.status ?? r.error ?? ''} · {r.durationMs} ms · รับ {size(r.bytesIn)} · ส่ง {size(r.bytesOut)} · {time(r.ts)}
-          {#if r.op}· GraphQL <strong>{r.op}</strong>{/if}
-        </div>
-        {#if r.error}<div class="err">{r.error}</div>{/if}
+    {#if tab === 'headers'}
+      <div class="kv mono pad">
+        <span class="k">Status</span><span>{r.status ?? r.error ?? '—'} · {r.durationMs} ms · รับ {size(r.bytesIn)} · ส่ง {size(r.bytesOut)}</span>
+        <span class="k">เวลา</span><span>{time(r.ts)}</span>
+        {#if r.op}<span class="k">GraphQL</span><span>{r.op}</span>{/if}
+        {#if r.error}<span class="k">Error</span><span class="errtext">{r.error}</span>{/if}
       </div>
-
-      {#if tab === 'request'}
-        {#if query.length}
-          <h3>Query</h3>
-          <table><tbody>{#each query as [k, v]}<tr><th>{k}</th><td class="mono">{v}</td></tr>{/each}</tbody></table>
-        {/if}
-        <h3>Headers</h3>
-        <table><tbody>
-          {#each maskHeaders(detail.reqHeaders, mask) as [k, v]}<tr><th>{k}</th><td class="mono">{v}</td></tr>{/each}
-        </tbody></table>
-        <h3>Body</h3>
-        {#if detail.reqBody}
-          <pre>{prettyBody(detail.reqBody)}</pre>
-        {:else}
-          <p class="pad muted">{r.bytesOut ? `ไม่ได้เก็บ body (${size(r.bytesOut)}) — เก็บเฉพาะ JSON` : 'ไม่มี body'}</p>
-        {/if}
-      {:else}
-        <h3>Headers</h3>
-        <table><tbody>
-          {#each maskHeaders(detail.respHeaders, mask) as [k, v]}<tr><th>{k}</th><td class="mono">{v}</td></tr>{/each}
-        </tbody></table>
-        <h3>Body {#if r.truncated}<span class="warn">— ตัดไว้ที่ 1 MB จาก {size(r.bytesIn)}</span>{/if}</h3>
-        {#if detail.respBody}
-          <pre>{prettyBody(detail.respBody)}</pre>
-        {:else}
-          <p class="pad muted">
-            {r.bytesIn ? `ไม่ได้เก็บ body (${r.mime ?? 'ไม่ทราบชนิด'}, ${size(r.bytesIn)}) — เก็บเฉพาะ JSON และไม่เก็บรูป/วิดีโอ` : 'ไม่มี body'}
-          </p>
-        {/if}
+      <h3>Request headers</h3>
+      <div class="kv mono pad">
+        {#each maskHeaders(detail.reqHeaders, mask) as [k, v]}<span class="k">{k}</span><span>{v}</span>{:else}<span class="muted">ไม่มี</span>{/each}
+      </div>
+      <h3>Response headers</h3>
+      <div class="kv mono pad">
+        {#each maskHeaders(detail.respHeaders, mask) as [k, v]}<span class="k">{k}</span><span>{v}</span>{:else}<span class="muted">ไม่มี</span>{/each}
+      </div>
+    {:else if tab === 'request'}
+      {#if query.length}
+        <h3>Query</h3>
+        <div class="kv mono pad">
+          {#each query as [k, v]}<span class="k">{k}</span><span>{v}</span>{/each}
+        </div>
       {/if}
-    </div>
+      <h3>Body</h3>
+      {#if detail.reqBody}
+        <pre>{prettyBody(detail.reqBody)}</pre>
+      {:else}
+        <p class="pad muted small">{r.bytesOut ? `ไม่ได้เก็บ body (${size(r.bytesOut)}) — SCOUT เก็บเฉพาะ JSON` : 'request นี้ไม่มี body'}</p>
+      {/if}
+    {:else}
+      {#if r.truncated}
+        <p class="pad"><span class="note warn block">body ใหญ่ {size(r.bytesIn)} — แสดงเฉพาะ 1 MB แรก</span></p>
+      {/if}
+      {#if detail.respBody}
+        <pre>{prettyBody(detail.respBody)}</pre>
+      {:else}
+        <p class="pad muted small">
+          {r.bytesIn ? `ไม่ได้เก็บ body (${r.mime ?? 'ไม่ทราบชนิด'}, ${size(r.bytesIn)}) — SCOUT เก็บเฉพาะ JSON ไม่เก็บรูปและวิดีโอ` : 'response นี้ไม่มี body'}
+        </p>
+      {/if}
+    {/if}
   {/if}
 </section>
 
 <style>
-  .detail {
-    border-left: 1px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-  }
-  .top {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--line);
-    background: var(--panel);
-  }
-  .tabs { display: flex; gap: 2px; margin-right: auto; }
-  .tabs button { border-color: transparent; background: transparent; }
-  .tabs button.active { background: var(--selected); }
-  .mask { display: flex; gap: 4px; align-items: center; }
-  .scroll { overflow: auto; flex: 1; }
-  .pad { padding: 8px 12px; margin: 0; }
-  .summary { border-bottom: 1px solid var(--line); }
-  .url { word-break: break-all; margin-bottom: 2px; }
-  h3 { font-size: 12px; margin: 12px 12px 4px; color: var(--muted); font-weight: 600; }
-  table { border-collapse: collapse; margin: 0 12px; width: calc(100% - 24px); }
-  th { text-align: left; font-weight: 500; vertical-align: top; padding: 2px 12px 2px 0; white-space: nowrap; width: 1%; }
-  td { word-break: break-all; padding: 2px 0; }
+  .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; display: flex; flex-direction: column; min-width: 0; }
+  .top { padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--ink-200); }
+  .title { flex: 1 1 260px; word-break: break-all; }
+  .op { color: var(--brand-blue); font-weight: 500; }
+  .tabs { display: flex; padding: 8px 12px 0; }
+  .pad { padding: 12px; margin: 0; }
+  h3 { margin: 4px 12px 0; font-size: 12px; font-weight: 600; color: var(--fg-3); }
+  .kv { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); gap: 4px 16px; }
+  .kv > span { word-break: break-all; min-width: 0; }
+  .k { color: var(--fg-3); }
+  .errtext { color: var(--err-fg); }
+  .block { display: block; }
   pre {
-    font: 12px/1.45 var(--mono);
-    margin: 0 12px 12px;
-    padding: 8px;
-    background: var(--panel);
-    border-radius: var(--radius);
+    margin: 12px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--ink-050);
+    font: 12px/1.5 var(--mono);
+    color: var(--fg-1);
     white-space: pre-wrap;
     word-break: break-all;
+    max-height: 560px;
+    overflow: auto;
   }
 </style>

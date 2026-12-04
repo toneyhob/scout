@@ -1,84 +1,130 @@
-/* System fonts: SCOUT runs only on macOS next to Simulator, so SF Pro / SF Mono
-   match the platform and cost no download. Theme follows the OS setting.
-   One accent (systemBlue, as in macOS controls); red/amber/green mark status only. */
+/* SCOUT design tokens, as used by the SCOUT demo (Phase 1).
+   Light only: the CI guide defines a light UI with night-blue as the one dark surface (the top bar).
+   Brand blue is the single accent: primary action, selected state, screen separators.
+   Red / amber / green appear only where they mark a real status. */
 :root {
-  color-scheme: light dark;
-  --bg: #ffffff;
-  --panel: #f5f5f7;
-  --line: #d9d9de;
-  --row-alt: #fafafb;
-  --hover: #eef3fd;
-  --selected: #d6e4fb;
-  --text: #1d1d1f;
-  --muted: #6e6e73;
-  --accent: #0a66d8;
-  --ok: #1f8a3b;
-  --warn: #a15c00;
-  --err: #c9251a;
-  --font: -apple-system, BlinkMacSystemFont, 'Sukhumvit Set', 'Thonburi', sans-serif;
-  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
-  --radius: 5px;
-}
+  color-scheme: light;
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1c1c1e;
-    --panel: #242426;
-    --line: #3a3a3d;
-    --row-alt: #202022;
-    --hover: #2a3240;
-    --selected: #24406b;
-    --text: #ececee;
-    --muted: #9c9ca3;
-    --accent: #4c9bff;
-    --ok: #4cc26a;
-    --warn: #e2a33b;
-    --err: #ff6b5f;
-  }
+  --brand-blue: #1737c8;
+  --brand-blue-hover: #1229a8;
+  --sky-blue: #0090ff;
+  --night-blue: #00103c;
+  --air: #9be8be;
+
+  --ink-700: #1b2a5c;
+  --ink-500: #4a5680;
+  --ink-400: #8a92b2;
+  --ink-300: #c6cbdc;
+  --ink-200: #e3e6f0;
+  --ink-100: #f2f4fa;
+  --ink-050: #f8f9fc;
+
+  --fg-1: var(--night-blue);
+  --fg-2: var(--ink-700);
+  --fg-3: var(--ink-500);
+  --accent-soft: #e6eafb;
+  --accent-tint: #f3f5fd;
+
+  --ok-bg: #ddf7e9;
+  --ok-fg: #0b5b36;
+  --err-bg: #fdecec;
+  --err-fg: #b42328;
+  --err-line: #f5c2c4;
+  --warn-bg: #fff4e5;
+  --warn-fg: #7a4a00;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-card: 16px;
+  --seg-on-shadow: 0 1px 2px rgba(0, 16, 60, 0.08);
+
+  --font: 'General Sans', 'IBM Plex Sans Thai', ui-sans-serif, system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 * { box-sizing: border-box; }
 
-html, body, #app { height: 100%; margin: 0; }
+html, body, #app { margin: 0; min-height: 100%; }
 
 body {
-  font: 13px/1.4 var(--font);
-  color: var(--text);
-  background: var(--bg);
+  font: 14px/1.5 var(--font);
+  color: var(--fg-1);
+  background: var(--ink-050);
+  -webkit-font-smoothing: antialiased;
 }
 
-button, select, input {
-  font: inherit;
-  color: inherit;
-}
+button, select, input { font: inherit; color: inherit; }
 
-button {
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: var(--radius);
-  padding: 3px 10px;
+h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-3); }
+
+/* Controls: 40px targets, 10px radius, as in the demo. */
+.btn {
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--ink-300);
+  border-radius: var(--radius-lg);
+  background: #fff;
+  color: var(--fg-1);
+  font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
 }
-button:hover:not(:disabled) { background: var(--hover); }
-button:disabled { opacity: 0.5; cursor: default; }
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-button.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
+.btn:hover:not(:disabled) { background: var(--ink-050); border-color: var(--ink-400); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn.sm { height: 36px; padding: 0 12px; font-size: 12px; border-radius: var(--radius-md); }
+.btn.primary { border: 0; background: var(--brand-blue); color: #fff; font-weight: 500; }
+.btn.primary:hover:not(:disabled) { background: var(--brand-blue-hover); }
 
-select, input[type='search'], input[type='text'] {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg);
-  padding: 3px 6px;
+.field {
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--ink-300);
+  border-radius: var(--radius-lg);
+  background: #fff;
+  font-size: 14px;
+  min-width: 0;
+}
+.field:hover { border-color: var(--ink-400); }
+
+/* Segmented control: grey track, white selected segment. */
+.seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--ink-100); border-radius: var(--radius-lg); }
+.seg > button {
+  height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.seg > button:hover:not([aria-pressed='true']):not(:disabled) { background: rgba(255, 255, 255, 0.6); }
+.seg > button[aria-pressed='true'] { background: #fff; color: var(--brand-blue); font-weight: 600; box-shadow: var(--seg-on-shadow); }
+.seg > button:disabled { color: var(--ink-400); cursor: default; }
+.seg .n { opacity: 0.7; font-variant-numeric: tabular-nums; margin-left: 2px; }
+
+.card {
+  background: #fff;
+  border: 1px solid var(--ink-200);
+  border-radius: var(--radius-card);
 }
 
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.note { padding: 10px 12px; border-radius: var(--radius-lg); font-size: 13px; }
+.note.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.note.info { background: var(--accent-soft); color: var(--night-blue); }
+.note.err { background: var(--err-bg); color: var(--err-fg); }
+
+.pill { display: inline-block; padding: 1px 6px; border-radius: var(--radius-sm); font-variant-numeric: tabular-nums; }
+.pill.ok { background: var(--ok-bg); color: var(--ok-fg); }
+.pill.err { background: var(--err-bg); color: var(--err-fg); }
+.pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
+.pill.muted { background: var(--ink-100); color: var(--fg-3); }
 
 .mono { font-family: var(--mono); font-size: 12px; }
-.muted { color: var(--muted); }
-.err { color: var(--err); }
-.warn { color: var(--warn); }
-.ok { color: var(--ok); }
+.muted { color: var(--fg-3); }
+.small { font-size: 12px; }
+
+:focus-visible { outline: 2px solid var(--sky-blue); outline-offset: 2px; }
