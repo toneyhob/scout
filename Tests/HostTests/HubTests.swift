@@ -135,7 +135,24 @@ final class HubTests: XCTestCase {
         let a = await hub.stepActivity(udid: "U", from: 2, to: 3)
         XCTAssertEqual(a.requests.count, 1)
         XCTAssertEqual(a.requests.first?.path, "/graphql")
-        XCTAssertEqual(a.events, ["play"])
+        XCTAssertEqual(a.events, [RunEvent(name: "play")])
+    }
+
+    func testStepActivityEventParams() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        await msg(hub, conn, "analytics.event", ts: 2, #"{"name":"select_content","params":{"id":7,"kind":"movie"}}"#)
+        let a = await hub.stepActivity(udid: "U", from: 1, to: 3)
+        XCTAssertEqual(a.events, [RunEvent(name: "select_content", params: ["id": "7", "kind": "movie"])])
+    }
+
+    func testParamTextFormats() {
+        XCTAssertEqual(Hub.paramText(.number(1.0)), "1")
+        XCTAssertEqual(Hub.paramText(.number(1.5)), "1.5")
+        XCTAssertEqual(Hub.paramText(.bool(true)), "true")
+        XCTAssertEqual(Hub.paramText(.null), "null")
+        XCTAssertEqual(Hub.paramText(.string("abc")), "abc")
+        XCTAssertEqual(Hub.paramText(.array([.number(1), .number(2)])), "[1,2]")
     }
 
     func testHelloReplayFlag() async {

@@ -30,13 +30,13 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     private var _focusTime: Double?
     /// Returned in order; the last one repeats.
     private var _snapshots: [AXSnapshot?] = []
-    private var _activity: (requests: [RunRequest], events: [String]) = ([], [])
+    private var _activity: (requests: [RunRequest], events: [RunEvent]) = ([], [])
     private var _snapshotCalls = 0
 
     func set(inFlight: Int) { lock.withLock { _inFlight = inFlight } }
     func set(focusTime: Double?) { lock.withLock { _focusTime = focusTime } }
     func set(snapshots: [AXSnapshot?]) { lock.withLock { _snapshots = snapshots } }
-    func set(activity: (requests: [RunRequest], events: [String])) { lock.withLock { _activity = activity } }
+    func set(activity: (requests: [RunRequest], events: [RunEvent])) { lock.withLock { _activity = activity } }
     var snapshotCalls: Int { lock.withLock { _snapshotCalls } }
 
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
@@ -48,7 +48,7 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
             return _snapshots.count > 1 ? _snapshots.removeFirst() : _snapshots[0]
         }
     }
-    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [String]) {
+    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent]) {
         lock.withLock { _activity }
     }
 }
@@ -157,7 +157,7 @@ final class RunnerTests: XCTestCase {
         AXSnapshot(nodes: [AXNode(label: label, value: nil, identifier: nil, traits: 0, frame: focus)], focus: focus)
     }
 
-    private func play(_ test: UITestCase, driver: FakeDriver, launcher: FakeLauncher = FakeLauncher(),
+    private func play(_ test: UITestCase, driver: ReplayDriver, launcher: FakeLauncher = FakeLauncher(),
                       isStopped: @escaping @Sendable () async -> Bool = { false }) async -> TestRun {
         let runner = Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
         let u = updates!
@@ -320,13 +320,97 @@ final class RunnerTests: XCTestCase {
     func testStepActivityIsStored() async throws {
         let test = try makeTest([step("a", .select)])
         let req = RunRequest(method: "GET", host: "api.example.com", path: "/home", status: 200, durationMs: 120)
-        signals.set(activity: ([req], ["screen_view"]))
+        signals.set(activity: ([req], [RunEvent(name: "screen_view")]))
         let run = await play(test, driver: FakeDriver())
 
         XCTAssertEqual(run.steps[0].requests, [req])
         XCTAssertEqual(run.steps[0].events, ["screen_view"])
         XCTAssertNotNil(run.steps[0].durationMs)
         XCTAssertNotNil(run.steps[0].startedAt)
+    }
+
+    // MARK: Checks and screenshots
+
+    private func textCheck(_ text: String) -> Check {
+        Check(id: "c-00000001", kind: .textIs, element: StepTarget(label: "x", frame: focus), text: text)
+    }
+
+    func testFailedCheckFailsStepAndSkipsRest() async throws {
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")]), step("b", .down)])
+        signals.set(snapshots: [snapshot("Play")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [false])
+        XCTAssertEqual(run.steps[0].checks[0].actual, "\"Play\"")
+        XCTAssertEqual(run.steps[0].error, "check ไม่ผ่าน")
+        XCTAssertEqual(run.status, .failed)
+    }
+
+    func testCheckWaitsForSlowScreen() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")])], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Play"), snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [true])
+        XCTAssertEqual(signals.snapshotCalls, 3)
+    }
+
+    func testNoApiErrorsUsesFinalWindow() async throws {
+        let check = Check(id: "c-00000002", kind: .noApiErrors)
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [check])])
+        signals.set(activity: ([RunRequest(method: "POST", host: "api.x.com", path: "/graphql", status: 500)], []))
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .failed)
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [false])
+        XCTAssertEqual(run.steps[0].checks.first?.checkId, "c-00000002")
+    }
+
+    private final class LoggingDriver: ReplayDriver {
+        let log: StepLog
+        init(_ log: StepLog) { self.log = log }
+        func press(_ key: RemoteKey) async throws -> Int { log.add("press \(key.rawValue)"); return 1 }
+    }
+
+    private final class LoggingShots: Screenshotter, @unchecked Sendable {
+        let log: StepLog
+        init(_ log: StepLog) { self.log = log }
+        func capture(udid: String, to url: URL) async throws {
+            log.add("shot \(url.deletingPathExtension().lastPathComponent)")
+            try Data([1]).write(to: url)
+        }
+    }
+
+    func testScreenshotWaitsForNextFocus() async throws {
+        let log = StepLog()
+        shots = nil
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: LoggingShots(log), now: testClock)
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Play"), snapshot("Watch Now")])
+        let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
+                                    driver: LoggingDriver(log), isStopped: { false }, onUpdate: { _ in })
+
+        XCTAssertEqual(log.all, ["press down", "shot a", "press select", "shot b"])
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+    }
+
+    func testFocusFailureCopiesScreenshotToBothSteps() async throws {
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Play")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed])
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+        for id in ["a", "b"] {
+            let img = try store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: id)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: img.path))
+        }
     }
 
     // MARK: Queue

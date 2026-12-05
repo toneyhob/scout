@@ -50,7 +50,7 @@ protocol ReplaySignals: Sendable {
     func inFlight(udid: String, ignoring: [String]) async -> Int
     func lastFocusChange(udid: String) async -> Double?
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
-    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [String])
+    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
 }
 
 extension Hub: ReplaySignals {
@@ -174,36 +174,116 @@ actor Runner {
         _ = await wait(udid: udid, after: now(), timeout: s.launchTimeout, settings: s)
         update { $0.phase = .playing }
 
-        for (i, step) in test.steps.enumerated() {
+        let status = await playSteps(test.steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
+                                     isStopped: isStopped, onUpdate: onUpdate)
+        return finish(&run, status, onUpdate: onUpdate)
+    }
+
+    /// Plays `steps` into `run.steps` (same order). Returns `.passed` when every step passed; after a failure or a stop
+    /// the remaining steps are marked skipped. Does not save or finish the run.
+    private func playSteps(_ steps: [Step], test: UITestCase, run: inout TestRun, udid: String, settings s: TestSettings,
+                           driver: ReplayDriver, isStopped: @Sendable () async -> Bool,
+                           onUpdate: @Sendable (TestRun) -> Void) async -> RunStatus {
+        /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
+        /// the screen the test expects next. Holds that step's index until then.
+        var deferred: Int?
+        for (i, step) in steps.enumerated() {
             let stepStart = now()
             if await isStopped() {
+                if let d = deferred { run.steps[d].screenshot = await captureStep(run, test, steps[d].id) }
                 skip(&run, from: i, onUpdate: onUpdate)
-                return finish(&run, .stopped, onUpdate: onUpdate)
+                return .stopped
             }
-            run.steps[i].startedAt = stepStart
-            await perform(step, into: &run.steps[i], test: test, udid: udid, settings: s, driver: driver)
+            var result = run.steps[i]
+            result.startedAt = stepStart
+            await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver, focusReady: {
+                if let d = deferred {
+                    run.steps[d].screenshot = await captureStep(run, test, steps[d].id)
+                    deferred = nil
+                }
+            })
+            // Press to settled: the checks and the screenshot do not count.
+            result.durationMs = Int(((now() - stepStart) * 1000).rounded())
 
-            if let url = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: step.id) {
-                run.steps[i].screenshot = await capture(udid: udid, to: url)
+            var checked: (requests: [RunRequest], events: [RunEvent])?
+            if result.error == nil, !step.checks.isEmpty {
+                let done = await runChecks(step.checks, test: test, udid: udid, since: stepStart, settings: s)
+                result.checks = done.results
+                checked = done.activity
+                if done.results.contains(where: { !$0.passed }) { result.error = "check ไม่ผ่าน" }
             }
-            let activity = await signals.stepActivity(udid: udid, from: stepStart, to: now())
-            run.steps[i].requests = activity.requests
-            run.steps[i].events = activity.events
-            run.steps[i].durationMs = Int(((now() - stepStart) * 1000).rounded())
-            run.steps[i].status = run.steps[i].error == nil ? .passed : .failed
+            let final: (requests: [RunRequest], events: [RunEvent])
+            if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: stepStart, to: now()) }
+            result.requests = final.requests
+            result.events = final.events.map(\.name)
+            result.status = result.error == nil ? .passed : .failed
+
+            if result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
+                deferred = i
+            } else {
+                result.screenshot = await captureStep(run, test, step.id)
+                if let d = deferred {
+                    // The next step's focus check failed: both steps show the screen it failed on.
+                    run.steps[d].screenshot = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
+                    deferred = nil
+                }
+            }
+            run.steps[i] = result
             onUpdate(run)
 
-            if run.steps[i].status == .failed {
+            if result.status == .failed {
                 skip(&run, from: i + 1, onUpdate: onUpdate)
-                return finish(&run, .failed, onUpdate: onUpdate)
+                return .failed
             }
         }
-        return finish(&run, .passed, onUpdate: onUpdate)
+        return .passed
+    }
+
+    private func captureStep(_ run: TestRun, _ test: UITestCase, _ stepId: String) async -> Bool {
+        guard let url = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId)
+        else { return false }
+        return await capture(udid: run.udid, to: url)
+    }
+
+    private func copyImage(_ run: TestRun, _ test: UITestCase, from: String, to: String) -> Bool {
+        guard let src = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: from),
+              let dst = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: to)
+        else { return false }
+        try? FileManager.default.removeItem(at: dst)
+        return (try? FileManager.default.copyItem(at: src, to: dst)) != nil
+    }
+
+    /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
+    /// `noApiErrors` once over the final window. Results come in the order of `checks`.
+    private func runChecks(_ checks: [Check], test: UITestCase, udid: String, since: Double,
+                           settings s: TestSettings) async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent])) {
+        let deadline = now() + s.focusRecheck
+        var results = [CheckResult?](repeating: nil, count: checks.count)
+        var activity = (requests: [RunRequest](), events: [RunEvent]())
+        let polled = checks.indices.filter { checks[$0].kind != .noApiErrors }
+        if !polled.isEmpty {
+            while true {
+                let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
+                activity = await signals.stepActivity(udid: udid, from: since, to: now())
+                for j in polled {
+                    results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events)
+                }
+                if polled.allSatisfy({ results[$0]?.passed == true }) || now() >= deadline { break }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        } else {
+            activity = await signals.stepActivity(udid: udid, from: since, to: now())
+        }
+        for j in checks.indices where checks[j].kind == .noApiErrors {
+            results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events)
+        }
+        return (results.compactMap { $0 }, activity)
     }
 
     /// Focus check, select gap, press and wait. A failure is left in `result.error`.
+    /// `focusReady` runs once the recorded focus is confirmed, before the press.
     private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
-                         settings s: TestSettings, driver: ReplayDriver) async {
+                         settings s: TestSettings, driver: ReplayDriver, focusReady: () async -> Void) async {
         guard case .press(let key) = step.action else { return }
 
         if let target = step.target {
@@ -213,7 +293,7 @@ actor Runner {
             while true {
                 snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 actual = snap.flatMap { sn in sn.focus.map { AXMatch.target(forFocus: $0, in: sn.nodes) } }
-                if let actual, target.sameElement(as: actual) { break }
+                if let actual, target.sameElement(as: actual) { await focusReady(); break }
                 if now() >= deadline {
                     result.error = snap == nil ? "อ่านหน้าจอไม่ได้" : "โฟกัสไม่ได้อยู่ที่ที่บันทึกไว้"
                     result.expected = target.describe

@@ -292,19 +292,35 @@ actor Hub {
         axWaiters.removeValue(forKey: reqId)?.resume(returning: nil)
     }
 
-    /// API and other requests, and Firebase event names, with `from <= ts < to`.
-    func stepActivity(udid: String, from: Double, to: Double) -> (requests: [RunRequest], events: [String]) {
+    /// API and other requests, and Firebase events, with `from <= ts < to`.
+    func stepActivity(udid: String, from: Double, to: Double) -> (requests: [RunRequest], events: [RunEvent]) {
         let requests = store.rows.compactMap { r -> RunRequest? in
             guard r.kind == "net", r.udid == udid, r.ts >= from, r.ts < to, r.cat == "api" || r.cat == "other"
             else { return nil }
             return RunRequest(method: r.method, host: r.host, path: r.path, status: r.status,
                               op: r.op, error: r.error, durationMs: r.durationMs)
         }
-        let events = ana.events.compactMap { e -> String? in
-            guard e.udid == udid, e.kind == "event", e.ts >= from, e.ts < to else { return nil }
-            return e.name
+        let events = ana.events.compactMap { e -> RunEvent? in
+            guard e.udid == udid, e.kind == "event", e.ts >= from, e.ts < to, let name = e.name else { return nil }
+            var params: [String: String] = [:]
+            if case .object(let o)? = e.params { params = o.mapValues(Self.paramText) }
+            return RunEvent(name: name, params: params)
         }
         return (requests, events)
+    }
+
+    /// A Firebase param as text, the way checks compare it: whole numbers without `.0`, arrays and objects as JSON.
+    static func paramText(_ v: JSONValue) -> String {
+        switch v {
+        case .string(let s): return s
+        case .number(let n): return String(format: "%g", n)
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return "null"
+        case .array, .object:
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return (try? enc.encode(v)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        }
     }
 
     func replayProbe(udid: String, bundleId: String) -> ProbeInfo? {
