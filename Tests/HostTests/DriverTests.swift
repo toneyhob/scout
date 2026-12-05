@@ -16,6 +16,8 @@ private final class FakeProcess: DriverProcess, @unchecked Sendable {
     var terminated: Bool { lock.withLock { isTerminated } }
     var exited: Bool { get async { lock.withLock { isExited } } }
     func terminate() { lock.withLock { isTerminated = true; isExited = true } }
+    /// xcodebuild finishing on its own after the test returns.
+    func exitNaturally() { lock.withLock { isExited = true } }
     func logTail() -> String { tail }
 }
 
@@ -57,7 +59,7 @@ final class DriverTests: XCTestCase {
         try? fm.removeItem(at: root)
     }
 
-    private func makeDriver(_ process: FakeProcess) async throws -> (Driver, FakeSpawner) {
+    private func makeDriver(_ process: FakeProcess, exitWait: Duration = .seconds(5)) async throws -> (Driver, FakeSpawner) {
         let builder = DriverBuilder(sourceDir: root.appendingPathComponent("driver"),
                                     cacheRoot: root.appendingPathComponent("cache"),
                                     developerDir: "/Developer", runner: VersionRunner())
@@ -66,7 +68,7 @@ final class DriverTests: XCTestCase {
         try fm.createDirectory(at: cached, withIntermediateDirectories: true)
         try Data().write(to: cached.appendingPathComponent(".complete"))
         let spawner = FakeSpawner(process)
-        return (Driver(builder: builder, spawner: spawner, port: 7420), spawner)
+        return (Driver(builder: builder, spawner: spawner, port: 7420, exitWait: exitWait), spawner)
     }
 
     private func start(_ driver: Driver, timeout: Duration = .seconds(5)) async throws {
@@ -177,22 +179,43 @@ final class DriverTests: XCTestCase {
         } catch DriverError.noReply {}
     }
 
-    func testStopSendsByeAndTerminates() async throws {
-        let process = FakeProcess()
-        let (driver, spawner) = try await makeDriver(process)
-        let stream = try await startConnected(driver, spawner)
-        let reader = Task { () -> [String] in
+    /// Plays the runner after start: on `bye` it closes the link and, if asked, xcodebuild exits by itself.
+    private func answerBye(_ driver: Driver, _ stream: AsyncStream<String>, _ process: FakeProcess,
+                           exits: Bool) -> Task<[String], Never> {
+        Task {
             var frames: [String] = []
             for await text in stream {
                 frames.append(text)
-                if self.json(text)["cmd"] as? String == "bye" { await driver.disconnected() }
+                if self.json(text)["cmd"] as? String == "bye" {
+                    await driver.disconnected()
+                    if exits { process.exitNaturally() }
+                }
             }
             return frames
         }
+    }
+
+    func testStopSendsByeAndTerminates() async throws {
+        let process = FakeProcess()
+        let (driver, spawner) = try await makeDriver(process, exitWait: .milliseconds(100))
+        let stream = try await startConnected(driver, spawner)
+        let reader = answerBye(driver, stream, process, exits: false)
         await driver.stop()
         let frames = await reader.value
         XCTAssertEqual(frames.map { json($0)["cmd"] as? String }, ["bye"])
         XCTAssertTrue(process.terminated)
         await driver.stop()
+    }
+
+    func testStopLetsXcodebuildExitByItself() async throws {
+        let process = FakeProcess()
+        let (driver, spawner) = try await makeDriver(process)
+        let stream = try await startConnected(driver, spawner)
+        let reader = answerBye(driver, stream, process, exits: true)
+        await driver.stop()
+        _ = await reader.value
+        XCTAssertFalse(process.terminated)
+        await driver.stop()
+        XCTAssertFalse(process.terminated)
     }
 }

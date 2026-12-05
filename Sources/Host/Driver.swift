@@ -85,14 +85,17 @@ actor Driver {
     private var builder: DriverBuilder
     private let spawner: DriverSpawner
     private let port: Int
+    private let exitWait: Duration
     private var session: Session?
 
     /// A builder with an empty `developerDir` resolves it from `xcode-select -p` at the first start,
-    /// so the Host still launches on a Mac without Xcode.
-    init(builder: DriverBuilder, spawner: DriverSpawner, port: Int) {
+    /// so the Host still launches on a Mac without Xcode. `exitWait` is how long `stop` lets xcodebuild
+    /// finish by itself after the link closes.
+    init(builder: DriverBuilder, spawner: DriverSpawner, port: Int, exitWait: Duration = .seconds(30)) {
         self.builder = builder
         self.spawner = spawner
         self.port = port
+        self.exitWait = exitWait
     }
 
     func start(udid: String, bundleId: String, platform: DriverPlatform, targetApp: String,
@@ -154,7 +157,8 @@ actor Driver {
         }
     }
 
-    /// Sends `bye`, gives the runner 5 s to close the link, then terminates xcodebuild.
+    /// Sends `bye`, gives the runner 5 s to close the link and xcodebuild `exitWait` to finish, then
+    /// terminates it. Interrupting xcodebuild during test teardown shuts the simulator down.
     func stop() async {
         guard let s = session, !s.stopping else { return }
         s.stopping = true
@@ -166,7 +170,13 @@ actor Driver {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
-        s.process.terminate()
+        if s.closed {
+            let deadline = ContinuousClock.now + exitWait
+            while ContinuousClock.now < deadline, !(await s.process.exited) {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        if !(await s.process.exited) { s.process.terminate() }
         end(s)
     }
 
