@@ -1,4 +1,4 @@
-import type { Detail, Row, RunStatus, Step, StepStatus } from './types'
+import type { Check, Detail, Row, RunStatus, Step, StepStatus, StepTarget } from './types'
 
 export const SENSITIVE = new Set([
   'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-access-token',
@@ -114,3 +114,30 @@ export function stepStatus(s: { status: StepStatus; settled: boolean }): { text:
 }
 
 export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })
+
+/** Same text as StepTarget.describe on the Host. */
+function describeTarget(t?: StepTarget): string {
+  if (!t) return ''
+  if (t.label) return `"${t.label}"`
+  if (t.identifier) return `#${t.identifier}`
+  return `(${Math.round(t.frame.x)}, ${Math.round(t.frame.y)})`
+}
+
+/** `name`, plus ` (k=v, …)` with params sorted by key; same as CheckEval.eventText on the Host. */
+export function eventText(name: string, params: Record<string, string> = {}): string {
+  const keys = Object.keys(params).sort()
+  return keys.length ? `${name} (${keys.map((k) => `${k}=${params[k]}`).join(', ')})` : name
+}
+
+/** Same Thai text as Check.describe on the Host. */
+export function describeCheck(c: Check): string {
+  switch (c.kind) {
+    case 'textIs': return `ข้อความเป็น "${c.text ?? ''}"`
+    case 'textContains': return `ข้อความมีคำว่า "${c.text ?? ''}"`
+    case 'visible': return `เห็น ${describeTarget(c.element)}`
+    case 'focusIs': return `โฟกัสอยู่ที่ ${describeTarget(c.element)}`
+    case 'apiCalled': return `เรียก API ${c.api ?? ''}`
+    case 'noApiErrors': return 'ไม่มี API error'
+    case 'eventSent': return `ส่ง event ${eventText(c.event ?? '', c.params)}`
+  }
+}

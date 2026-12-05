@@ -1,8 +1,8 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { describeStep, duration, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
+  import { describeCheck, describeStep, duration, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { Step, TestRun, UITestCase } from '../lib/types'
+  import type { Check, Step, TestRun, UITestCase } from '../lib/types'
 
   let { run, test }: { run: TestRun; test: UITestCase } = $props()
 
@@ -14,6 +14,8 @@
   })
   const mismatch = $derived(run.device !== test.device || run.osVersion !== test.osVersion)
   const status = $derived(RUN_STATUS[run.status])
+
+  const checkById = $derived(new Map<string, Check>(test.steps.flatMap((s) => s.checks ?? []).map((c) => [c.id, c])))
 
   function label(stepId: string): string {
     const step = stepsById.get(stepId)
@@ -61,6 +63,18 @@
             {#if rs.actual != null}<div>แต่เป็น <span class="mono">{rs.actual}</span></div>{/if}
           </div>
         {/if}
+        {#each rs.checks ?? [] as cr (cr.checkId)}
+          {@const c = checkById.get(cr.checkId)}
+          <div class="check" class:bad={!cr.passed}>
+            <span class="mono small">{cr.passed ? '✓' : '✗'} {c ? describeCheck(c) : cr.checkId}</span>
+            {#if !cr.passed}
+              <div class="note err fail">
+                <div>ควรเป็น <span class="mono">{cr.expected}</span></div>
+                <div>แต่เป็น <span class="mono">{cr.actual}</span></div>
+              </div>
+            {/if}
+          </div>
+        {/each}
         {#if rs.requests.length || rs.events.length}
           <details>
             <summary class="small muted">request {rs.requests.length} · event {rs.events.length}</summary>
@@ -90,6 +104,9 @@
   .thumb { display: block; width: 160px; height: 90px; flex: none; object-fit: cover; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--ink-100); }
   .desc { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--fg-1); }
   .dur { width: 64px; flex: none; text-align: right; }
+  .check { margin-left: 44px; display: flex; flex-direction: column; gap: 4px; }
+  .check.bad > span { color: var(--err, #b42318); }
+  .check .fail { margin-left: 0; }
   .fail { margin-left: 44px; }
   details { margin-left: 44px; }
   summary { cursor: pointer; }

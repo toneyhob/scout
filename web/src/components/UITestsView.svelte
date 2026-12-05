@@ -1,10 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { api } from '../lib/api'
-  import { describeStep, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
+  import { describeCheck, describeStep, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { RunStep, TestSummary } from '../lib/types'
+  import type { Check, RunStep, TestSummary } from '../lib/types'
+  import AddCheck from './AddCheck.svelte'
   import RunReport from './RunReport.svelte'
 
   const isIOS = $derived(s.platform === 'iOS')
@@ -49,6 +50,34 @@
 
   function removeTest(t: TestSummary) {
     if (window.confirm(`ลบ test "${t.name}"? step รูป และผลการเล่นทั้งหมดจะหายไป กู้คืนไม่ได้`)) u.remove(t.id)
+  }
+
+  /** The saved check being edited, with its draft values. */
+  let editing = $state<{ stepId: string; checkId: string; text: string; api: string; params: Record<string, string> } | null>(null)
+
+  const editable = (c: Check) => c.kind === 'textIs' || c.kind === 'textContains' || c.kind === 'apiCalled' || (c.kind === 'eventSent' && !!Object.keys(c.params ?? {}).length)
+
+  function editCheck(stepId: string, c: Check) {
+    editing = { stepId, checkId: c.id, text: c.text ?? '', api: c.api ?? '', params: { ...c.params } }
+  }
+
+  async function saveEdit() {
+    const e = editing
+    const step = u.current?.steps.find((x) => x.id === e?.stepId)
+    if (!e || !step) return
+    const checks = (step.checks ?? []).map((c): Check => {
+      if (c.id !== e.checkId) return c
+      if (c.kind === 'apiCalled') return { ...c, api: e.api.trim() }
+      if (c.kind === 'eventSent') return { ...c, params: e.params }
+      return { ...c, text: e.text }
+    })
+    editing = null
+    await u.saveChecks(e.stepId, checks)
+  }
+
+  function removeCheck(stepId: string, checkId: string) {
+    const step = u.current?.steps.find((x) => x.id === stepId)
+    if (step) u.saveChecks(stepId, (step.checks ?? []).filter((c) => c.id !== checkId))
   }
 
   function newTest() {
@@ -109,6 +138,9 @@
         <div class="top">
           <strong class="title">{u.current.name}</strong>
           {#if live}
+            {#if live.connected && live.steps.length && !u.screen}
+              <button class="btn" onclick={() => u.pauseForCheck()} disabled={u.busy}>+ เพิ่ม check</button>
+            {/if}
             <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
           {:else}
             <button class="btn" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>▶ เล่น</button>
@@ -117,6 +149,9 @@
         </div>
         {#if live}
           <div class="note info">{recText}</div>
+        {/if}
+        {#if live && u.screen}
+          <AddCheck n={steps.length} screen={u.screen} />
         {/if}
         <div class="steps">
           {#each steps as step, i (step.id)}
@@ -135,6 +170,31 @@
               {/if}
               <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
             </div>
+            {#each step.checks ?? [] as c (c.id)}
+              {@const saved = !!u.current.steps.some((x) => x.id === step.id)}
+              <div class="check">
+                {#if editing?.checkId === c.id}
+                  <span class="mono small desc">{describeCheck(c)}</span>
+                  {#if c.kind === 'apiCalled'}
+                    <input class="field mono" aria-label="API" bind:value={editing.api} />
+                  {:else if c.kind === 'eventSent'}
+                    {#each Object.keys(editing.params).sort() as k}
+                      <input class="field mono" aria-label="ค่าของ {k}" placeholder={k} bind:value={editing.params[k]} />
+                    {/each}
+                  {:else}
+                    <input class="field" aria-label="ข้อความที่ต้องการตรวจ" bind:value={editing.text} />
+                  {/if}
+                  <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>บันทึก</button>
+                  <button class="btn sm" onclick={() => (editing = null)}>ยกเลิก</button>
+                {:else}
+                  <span class="mono small desc">{describeCheck(c)}</span>
+                  {#if saved}
+                    <button class="btn sm" onclick={() => editCheck(step.id, c)} disabled={locked || !editable(c)}>แก้</button>
+                    <button class="btn sm" onclick={() => removeCheck(step.id, c.id)} disabled={locked}>ลบ</button>
+                  {/if}
+                {/if}
+              </div>
+            {/each}
           {:else}
             <p class="empty muted">ยังไม่มี step — กด ● บันทึก แล้วกดรีโมตใน Simulator</p>
           {/each}
@@ -171,7 +231,11 @@
   .title { flex: 1 1 200px; min-width: 0; word-break: break-all; }
   .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
   .step { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
-  .step:last-child { border-bottom: 0; }
+  .step:has(+ .check) { border-bottom: 0; }
+  .check { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 0 12px 8px 56px; border-bottom: 1px solid var(--ink-100); }
+  .check:has(+ .check) { border-bottom: 0; }
+  .check .desc { color: var(--fg-2); }
+  .steps > :last-child { border-bottom: 0; }
   .n { width: 32px; color: var(--fg-3); flex: none; }
   .thumb { width: 160px; height: 90px; flex: none; object-fit: cover; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--ink-100); }
   .desc { flex: 1; min-width: 0; word-break: break-all; color: var(--fg-1); }

@@ -125,6 +125,55 @@ export interface Step {
   /** Whether the step's image exists on the Host. */
   screenshot: boolean
   ts: number
+  checks?: Check[]
+}
+
+export type CheckKind = 'textIs' | 'textContains' | 'visible' | 'focusIs' | 'apiCalled' | 'noApiErrors' | 'eventSent'
+
+export interface Check {
+  /** `c-` + 8 hex; empty when sent for the Host to assign. */
+  id: string
+  kind: CheckKind
+  element?: StepTarget
+  onFocus?: boolean
+  text?: string
+  /** apiCalled: GraphQL op, or a path substring. */
+  api?: string
+  event?: string
+  /** eventSent: each must match as text. */
+  params?: Record<string, string>
+}
+
+export interface CheckResult {
+  checkId: string
+  passed: boolean
+  expected: string
+  actual: string
+}
+
+export interface RunEvent {
+  name: string
+  params: Record<string, string>
+}
+
+export interface AXNode {
+  label?: string
+  value?: string
+  identifier?: string
+  traits: number
+  frame: Rect
+}
+
+export interface AXSnapshot {
+  nodes: AXNode[]
+  focus?: Rect
+}
+
+/** The answer to pausing a recording for a check. */
+export interface PauseAnswer {
+  snapshot: AXSnapshot | null
+  requests: RunRequest[]
+  events: RunEvent[]
 }
 
 /** Replay tuning, in seconds. Missing in tests written before replay existed. */
@@ -168,6 +217,10 @@ export interface RecordingState {
   testId: string
   connected: boolean
   steps: Step[]
+  /** Paused so a check can be added to the last step. */
+  paused: boolean
+  /** Saved steps kept in front of the recorded ones. */
+  keep: number
 }
 
 export type RunStatus = 'running' | 'passed' | 'failed' | 'error' | 'stopped'
@@ -196,6 +249,7 @@ export interface RunStep {
   actual?: string
   requests: RunRequest[]
   events: string[]
+  checks?: CheckResult[]
 }
 
 export interface RunSummary {

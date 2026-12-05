@@ -1,0 +1,139 @@
+<script lang="ts">
+  import { eventText } from '../lib/format'
+  import { uitests as u } from '../lib/uitests.svelte'
+  import type { AXNode, Check, CheckKind, PauseAnswer, Rect } from '../lib/types'
+
+  let { n, screen }: { n: number; screen: PauseAnswer } = $props()
+
+  type Pick = { type: 'node'; i: number } | { type: 'request'; i: number } | { type: 'noErrors' } | { type: 'event'; i: number }
+
+  const nodeText = (x: AXNode) => x.label || x.value || ''
+  const nodes = $derived((screen.snapshot?.nodes ?? []).filter((x) => nodeText(x)))
+  const KINDS: { kind: CheckKind; text: string }[] = [
+    { kind: 'textIs', text: 'ข้อความเป็น' },
+    { kind: 'textContains', text: 'ข้อความมีคำว่า' },
+    { kind: 'visible', text: 'มองเห็น' },
+    { kind: 'focusIs', text: 'มีโฟกัส' },
+  ]
+
+  function isFocused(x: AXNode): boolean {
+    const f = screen.snapshot?.focus
+    if (!f) return false
+    const close = (a: number, b: number) => Math.abs(a - b) <= 4
+    if (close(f.x, x.frame.x) && close(f.y, x.frame.y) && close(f.w, x.frame.w) && close(f.h, x.frame.h)) return true
+    const inside = (r: Rect, cx: number, cy: number) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h
+    return inside(f, x.frame.x + x.frame.w / 2, x.frame.y + x.frame.h / 2)
+  }
+
+  const requestText = (r: PauseAnswer['requests'][number]) => `${r.method ?? ''} ${r.op ?? r.path ?? ''} ${r.status ?? r.error ?? ''}`.trim()
+
+  let pick = $state<Pick | null>(null)
+  let kind = $state<CheckKind>('textIs')
+  let text = $state('')
+  let api = $state('')
+  let on = $state<Record<string, boolean>>({})
+  let values = $state<Record<string, string>>({})
+
+  function choose(p: Pick) {
+    pick = p
+    on = {}
+    values = {}
+    if (p.type === 'node') { kind = 'textIs'; text = nodeText(nodes[p.i]) }
+    if (p.type === 'request') { const r = screen.requests[p.i]; api = r.op ?? r.path ?? '' }
+    if (p.type === 'event') values = { ...screen.events[p.i].params }
+  }
+
+  const textKind = $derived(kind === 'textIs' || kind === 'textContains')
+  const canAdd = $derived(!!pick && !(pick.type === 'request' && !api.trim()))
+
+  function build(): Check | null {
+    if (!pick) return null
+    switch (pick.type) {
+      case 'node': {
+        const x = nodes[pick.i]
+        const element = { identifier: x.identifier || undefined, label: x.label || undefined, frame: x.frame }
+        if (kind === 'textIs' || kind === 'textContains') return { id: '', kind, element, onFocus: isFocused(x), text }
+        return { id: '', kind, element }
+      }
+      case 'request': return { id: '', kind: 'apiCalled', api: api.trim() }
+      case 'noErrors': return { id: '', kind: 'noApiErrors' }
+      case 'event': {
+        const e = screen.events[pick.i]
+        const params = Object.fromEntries(Object.keys(e.params).filter((k) => on[k]).map((k) => [k, values[k] ?? '']))
+        return { id: '', kind: 'eventSent', event: e.name, params }
+      }
+    }
+  }
+</script>
+
+<section class="panel" aria-label="เพิ่ม check">
+  <strong>เพิ่ม check ให้ step #{n}</strong>
+
+  <h4>บนหน้าจอ</h4>
+  {#if screen.snapshot}
+    <div class="list">
+      {#each nodes as x, i}
+        <button class="item" aria-pressed={pick?.type === 'node' && pick.i === i} onclick={() => choose({ type: 'node', i })}>
+          {nodeText(x)}{#if isFocused(x)} <span class="muted">(โฟกัส)</span>{/if}
+        </button>
+      {:else}
+        <span class="small muted">ไม่มี element ที่มีข้อความ</span>
+      {/each}
+    </div>
+    {#if pick?.type === 'node'}
+      <div class="opts">
+        {#each KINDS as k}
+          <label><input type="radio" name="check-kind" value={k.kind} bind:group={kind} /> {k.text}</label>
+        {/each}
+      </div>
+      {#if textKind}
+        <input class="field" aria-label="ข้อความที่ต้องการตรวจ" bind:value={text} />
+      {/if}
+    {/if}
+  {:else}
+    <div class="note warn">อ่านหน้าจอไม่ได้ — ลองใหม่</div>
+  {/if}
+
+  <h4>API และ event ตั้งแต่ step ก่อน</h4>
+  <div class="list">
+    {#each screen.requests as r, i}
+      <button class="item mono" aria-pressed={pick?.type === 'request' && pick.i === i} onclick={() => choose({ type: 'request', i })}>{requestText(r)}</button>
+    {/each}
+    <button class="item" aria-pressed={pick?.type === 'noErrors'} onclick={() => choose({ type: 'noErrors' })}>ไม่มี API error</button>
+  </div>
+  {#if pick?.type === 'request'}
+    <input class="field mono" aria-label="API ที่ต้องการตรวจ" bind:value={api} />
+  {/if}
+  <div class="list">
+    {#each screen.events as e, i}
+      <button class="item mono" aria-pressed={pick?.type === 'event' && pick.i === i} onclick={() => choose({ type: 'event', i })} title={eventText(e.name, e.params)}>{e.name}</button>
+    {/each}
+  </div>
+  {#if pick?.type === 'event'}
+    {#each Object.keys(screen.events[pick.i].params).sort() as k}
+      <div class="param">
+        <label class="mono"><input type="checkbox" bind:checked={on[k]} /> {k}</label>
+        <input class="field mono" aria-label="ค่าของ {k}" bind:value={values[k]} disabled={!on[k]} />
+      </div>
+    {/each}
+  {/if}
+
+  <div class="btns">
+    <button class="btn sm primary" onclick={() => u.addCheck(build())} disabled={u.busy || !canAdd}>เพิ่ม</button>
+    <button class="btn sm" onclick={() => u.addCheck(null)} disabled={u.busy}>ยกเลิก</button>
+  </div>
+</section>
+
+<style>
+  .panel { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; padding: 12px; }
+  h4 { margin: 4px 0 0; font-size: 12px; color: var(--fg-3); font-weight: 600; }
+  .list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
+  .item { min-height: 32px; padding: 2px 10px; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: #fff; cursor: pointer; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+  .item:hover:not([aria-pressed='true']) { background: var(--ink-050); }
+  .item[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); border-color: var(--brand-blue); }
+  .opts { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+  .param { display: flex; gap: 8px; align-items: center; }
+  .param label { flex: none; min-width: 120px; }
+  .param .field { flex: 1; min-width: 0; }
+  .btns { display: flex; gap: 8px; }
+</style>

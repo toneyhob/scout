@@ -1,6 +1,6 @@
 import { api } from './api'
 import { session } from './session.svelte'
-import type { RecordingState, RunProgress, RunSummary, TestRun, TestSummary, UITestCase } from './types'
+import type { Check, PauseAnswer, RecordingState, RunProgress, RunSummary, TestRun, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -21,6 +21,8 @@ class UITests {
   /** Host error text (Thai), shown as it came back. */
   error = $state('')
   busy = $state(false)
+  /** What was on screen and in flight when the recording was paused for a check. */
+  screen = $state<PauseAnswer | null>(null)
 
   private bundleId = ''
   private udid = ''
@@ -120,12 +122,56 @@ class UITests {
       const t = await api.record.stop()
       // The WS `recording: null` may not have arrived yet; drop the live steps before the saved ones grow.
       this.recording = null
+      this.screen = null
       if (this.current?.id === t.id) this.current = t
       await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
     } finally {
       this.busy = false
+    }
+  }
+
+  /** Pauses the recording and loads what the check panel offers into `screen`. */
+  async pauseForCheck() {
+    if (this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      this.screen = await api.record.pause()
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  /** Resumes recording, adding the check to the last step when given; null just resumes. */
+  async addCheck(check: Check | null) {
+    if (this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      await api.record.resume(check ?? undefined)
+      this.screen = null
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  /** Replaces the checks of one saved step. */
+  async saveChecks(stepId: string, checks: Check[]) {
+    const t = this.current
+    if (!t || this.recording || this.run) return
+    this.error = ''
+    try {
+      const next = { ...t, steps: t.steps.map((s) => (s.id === stepId ? { ...s, checks } : s)) }
+      await api.tests.save(next)
+      this.current = next
+    } catch (e) {
+      this.error = message(e)
     }
   }
 
@@ -187,6 +233,7 @@ class UITests {
   setRecording(r: RecordingState | null) {
     const ended = this.recording
     this.recording = r
+    if (!r) this.screen = null
     if (ended && !r && this.current?.id === ended.testId) {
       const bundleId = ended.bundleId
       api.tests.get(bundleId, ended.testId).then((t) => {
