@@ -25,7 +25,8 @@ struct DriverReplayAdapter: ReplayDriver, DriverStopping {
 struct SimulatorDriverFactory: DriverFactory {
     let driver: Driver
     func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
-        let app = try await Simctl.appContainer(udid: udid, bundleId: bundleId)
+        let app: String
+        do { app = try await Simctl.appContainer(udid: udid, bundleId: bundleId) } catch { throw RunnerError.appNotInstalled }
         try await driver.start(udid: udid, bundleId: bundleId, platform: .tvOS, targetApp: app)
         return DriverReplayAdapter(driver: driver)
     }
@@ -50,7 +51,7 @@ protocol AppRelauncher: Sendable {
     func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws
 }
 
-enum RunnerError: Error { case busy, notRunning, appDidNotConnect, probeTooOld, unsupportedPlatform }
+enum RunnerError: Error { case busy, notRunning, appDidNotConnect, probeTooOld, unsupportedPlatform, appNotInstalled }
 
 /// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
 /// A queue plays one or more tests with one driver; one queue at a time.
@@ -98,7 +99,7 @@ actor Runner {
         do {
             driver = try await drivers.start(udid: udid, bundleId: bundleId)
         } catch {
-            let message = (error as? DriverError)?.message ?? String(describing: error)
+            let message = Self.driverStartMessage(error)
             for test in tests {
                 let run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
                                   device: device, osVersion: osVersion, startedAt: now(), finishedAt: now(),
@@ -272,6 +273,14 @@ actor Runner {
         // Launcher answers with Thai HTTP errors.
         case let e as HTTPError: return "เปิดแอปไม่สำเร็จ: \(e.body ?? "")"
         default: return String(describing: error)
+        }
+    }
+
+    private static func driverStartMessage(_ error: Error) -> String {
+        switch error {
+        case let e as DriverError: return e.message
+        case RunnerError.appNotInstalled: return "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน"
+        default: return "เริ่ม driver ไม่สำเร็จ: \(String(describing: error))"
         }
     }
 

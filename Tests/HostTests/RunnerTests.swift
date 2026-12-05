@@ -368,6 +368,24 @@ final class RunnerTests: XCTestCase {
         XCTAssertNil(log.all.last!)
     }
 
+    func testOtherDriverStartFailuresGetThaiErrors() async throws {
+        let cases: [(Error, String)] = [
+            (RunnerError.appNotInstalled, "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน"),
+            (CommandError(description: "boom"), "เริ่ม driver ไม่สำเร็จ: boom"),
+        ]
+        let runner = makeRunner()
+        for (error, expected) in cases {
+            let t = try makeTest([step("a", .down)])
+            let log = RunProgressLog()
+            try await startQueue(runner, [t], factory: FakeDriverFactory(error: error), log: log)
+            try await waitForEnd(log)
+
+            let summaries = try store.listRuns(bundleId: bundle, testId: t.id)
+            XCTAssertEqual(summaries.map(\.status), [.error])
+            XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id).error, expected)
+        }
+    }
+
     func testSecondStartWhileBusyThrows() async throws {
         let t1 = try makeTest([step("a", .down)])
         let factory = FakeDriverFactory(delay: .milliseconds(300)), log = RunProgressLog()
