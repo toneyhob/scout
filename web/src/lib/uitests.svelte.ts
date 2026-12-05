@@ -1,14 +1,19 @@
 import { api } from './api'
 import { session } from './session.svelte'
-import type { RecordingState, TestSummary, UITestCase } from './types'
+import type { RecordingState, RunProgress, RunSummary, TestRun, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** UI tests of the selected app and the recording in progress (fed by /ws/ui, see net.svelte.ts). */
+/** UI tests of the selected app, the recording and the run queue in progress (fed by /ws/ui, see net.svelte.ts). */
 class UITests {
   list = $state<TestSummary[]>([])
   current = $state<UITestCase | null>(null)
   recording = $state<RecordingState | null>(null)
+  run = $state<RunProgress | null>(null)
+  /** Runs of the open test, newest first. */
+  runs = $state<RunSummary[]>([])
+  /** The run shown in the open test's report. */
+  report = $state<TestRun | null>(null)
   /** Host error text (Thai), shown as it came back. */
   error = $state('')
   busy = $state(false)
@@ -20,7 +25,7 @@ class UITests {
   async load(bundleId: string, udid: string) {
     this.bundleId = bundleId
     this.udid = udid
-    if (this.current && this.current.bundleId !== bundleId) this.current = null
+    if (this.current && this.current.bundleId !== bundleId) this.select(null)
     if (!bundleId) { this.list = []; return }
     try {
       const list = await api.tests.list(bundleId)
@@ -39,7 +44,40 @@ class UITests {
     try {
       const t = await api.tests.get(bundleId, id)
       if (this.bundleId !== bundleId) return
-      this.current = t
+      this.select(t)
+      await this.loadRuns()
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  private select(t: UITestCase | null) {
+    this.current = t
+    this.runs = []
+    this.report = null
+  }
+
+  /** Reload the open test's runs and show the newest one. */
+  private async loadRuns() {
+    const t = this.current
+    if (!t) return
+    try {
+      const runs = await api.tests.runs(t.bundleId, t.id)
+      if (this.current?.id !== t.id) return
+      this.runs = runs
+      if (runs[0]) await this.openRun(runs[0].id)
+      else this.report = null
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async openRun(runId: string) {
+    const t = this.current
+    if (!t) return
+    try {
+      const r = await api.tests.run(t.bundleId, t.id, runId)
+      if (this.current?.id === t.id) this.report = r
     } catch (e) {
       this.error = message(e)
     }
@@ -50,7 +88,7 @@ class UITests {
     this.error = ''
     try {
       const t = await api.tests.create({ name, bundleId: this.bundleId, udid: this.udid })
-      this.current = t
+      this.select(t)
       await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
@@ -87,9 +125,36 @@ class UITests {
     }
   }
 
+  /** No ids plays every test of the selected app. */
+  async play(testIds?: string[]) {
+    if (!this.bundleId || !this.udid || this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      await api.run.start({ udid: this.udid, bundleId: this.bundleId, testIds, firebaseDebug: session.firebaseDebug })
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  async stopRun() {
+    if (this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      await api.run.stop()
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
   async deleteStep(stepId: string) {
     const t = this.current
-    if (!t || this.recording) return
+    if (!t || this.recording || this.run) return
     this.error = ''
     try {
       const next = { ...t, steps: t.steps.filter((s) => s.id !== stepId) }
@@ -112,6 +177,13 @@ class UITests {
         return this.load(this.bundleId, this.udid)
       }).catch((e) => (this.error = message(e)))
     }
+  }
+
+  /** Called for every `run` message and snapshot. When the queue ends, reload the last results and show the open test's newest run. */
+  setRun(p: RunProgress | null) {
+    const ended = !!this.run && !p
+    this.run = p
+    if (ended) this.load(this.bundleId, this.udid).then(() => this.loadRuns())
   }
 }
 

@@ -1,9 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { api } from '../lib/api'
+  import { describeStep, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { Step } from '../lib/types'
+  import type { RunStep, TestSummary } from '../lib/types'
+  import RunReport from './RunReport.svelte'
 
   const isIOS = $derived(s.platform === 'iOS')
   const ready = $derived(!!s.udid && !!s.bundleId)
@@ -19,16 +21,31 @@
   })
   const recText = $derived(u.recording?.connected ? 'กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย' : 'กำลังเปิดแอป…')
 
-  /** Same text as AXMatch.describe on the Host. */
-  function describe(step: Step): string {
-    const key = step.action.press
-    const t = step.target
-    if (!t) return key
-    if (t.label) return `${key} · "${t.label}"`
-    return `${key} · (${Math.round(t.frame.x)}, ${Math.round(t.frame.y)})`
-  }
+  /** Recording and replay exclude each other. */
+  const locked = $derived(!!u.recording || !!u.run)
+  /** The open test is being played: its steps show their live status. */
+  const playing = $derived(u.run?.current && u.current && u.run.current.testId === u.current.id ? u.run.current : null)
+  const liveSteps = $derived(new Map<string, RunStep>((playing?.steps ?? []).map((r) => [r.stepId, r])))
 
-  const date = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })
+  const runText = $derived.by(() => {
+    const r = u.run
+    if (!r) return ''
+    const name = r.queue.length > 1 ? `${u.list.find((t) => t.id === r.queue[r.index])?.name ?? ''} (${r.index + 1}/${r.queue.length}) · ` : ''
+    if (r.phase === 'preparing') return 'กำลังเตรียมตัวควบคุม… (ครั้งแรกอาจใช้ราว 1–3 นาที)'
+    if (r.phase === 'launching' || !r.current) return name + 'กำลังเปิดแอป…'
+    const n = r.current.steps.length
+    const pending = r.current.steps.findIndex((x) => x.status === 'pending')
+    return name + `กำลังเล่น step ${pending < 0 ? n : pending + 1} จาก ${n}`
+  })
+
+  /** The queue's result wins over the stored one; the test being played shows `กำลังเล่น`. */
+  function lastResult(t: TestSummary) {
+    const done = u.run?.finished[t.id]
+    if (done) return { ...RUN_STATUS[done.status], ts: done.finishedAt ?? done.startedAt }
+    if (u.run?.current?.testId === t.id) return { ...RUN_STATUS.running, ts: u.run.current.startedAt }
+    const last = t.lastRun
+    return last ? { ...RUN_STATUS[last.status], ts: last.finishedAt ?? last.startedAt } : null
+  }
 
   function newTest() {
     const name = window.prompt('ชื่อ test')?.trim()
@@ -36,6 +53,12 @@
   }
 </script>
 
+{#if u.run}
+  <div class="note info rec">
+    <span>{runText}</span>
+    <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy}>■ หยุด</button>
+  </div>
+{/if}
 {#if u.recording && !live}
   <div class="note info rec">
     <span>{recText}</span>
@@ -54,12 +77,19 @@
 
   <div class="split">
     <div class="side">
-      <button class="btn" onclick={newTest} disabled={isIOS || !!u.recording}>+ Test ใหม่</button>
+      <div class="actions">
+        <button class="btn" onclick={newTest} disabled={isIOS || !!u.recording}>+ Test ใหม่</button>
+        <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>▶ เล่นทั้งหมด</button>
+      </div>
       <div class="tests">
         {#each u.list as t (t.id)}
+          {@const last = lastResult(t)}
           <button class="test" aria-pressed={u.current?.id === t.id} onclick={() => u.open(t.id)}>
             <span class="label">{t.name}</span>
-            <span class="small muted">{t.stepCount} step · {date(t.updatedAt)}</span>
+            <span class="small muted">{t.stepCount} step · {shortDate(t.updatedAt)}</span>
+            {#if last}
+              <span class="small"><span class="pill {last.pill}">{last.text}</span> <span class="muted">{shortDate(last.ts)}</span></span>
+            {/if}
           </button>
         {:else}
           <p class="empty muted">ยังไม่มี test — กด + Test ใหม่</p>
@@ -74,7 +104,8 @@
           {#if live}
             <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
           {:else}
-            <button class="btn primary" onclick={() => u.startRecording()} disabled={isIOS || u.busy || !!u.recording}>● บันทึก</button>
+            <button class="btn" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>▶ เล่น</button>
+            <button class="btn primary" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>● บันทึก</button>
           {/if}
         </div>
         {#if live}
@@ -82,6 +113,7 @@
         {/if}
         <div class="steps">
           {#each steps as step, i (step.id)}
+            {@const rs = liveSteps.get(step.id)}
             <div class="step">
               <span class="mono n">#{i + 1}</span>
               {#if step.screenshot}
@@ -89,13 +121,20 @@
               {:else}
                 <span class="thumb ph" aria-hidden="true"></span>
               {/if}
-              <span class="mono desc">{describe(step)}</span>
-              <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={!!u.recording}>ลบ</button>
+              <span class="mono desc">{describeStep(step)}</span>
+              {#if rs}
+                {@const st = stepStatus(rs)}
+                <span class="pill {st.pill}">{st.text}</span>
+              {/if}
+              <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
             </div>
           {:else}
             <p class="empty muted">ยังไม่มี step — กด ● บันทึก แล้วกดรีโมตใน Simulator</p>
           {/each}
         </div>
+        {#if u.report && u.report.testId === u.current.id && !playing}
+          <RunReport run={u.report} test={u.current} />
+        {/if}
       {:else}
         <p class="empty muted">เลือก test ทางซ้าย หรือสร้างใหม่</p>
       {/if}
@@ -105,6 +144,8 @@
 
 <style>
   .split { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .actions > .btn { flex: 1 1 auto; }
   .side { flex: 1 1 210px; max-width: 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
   .tests { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); padding: 8px; display: flex; flex-direction: column; gap: 2px; max-height: 480px; overflow-y: auto; }
   .test {

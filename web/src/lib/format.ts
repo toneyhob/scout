@@ -1,4 +1,4 @@
-import type { Detail, Row } from './types'
+import type { Detail, Row, RunStatus, Step, StepStatus } from './types'
 
 export const SENSITIVE = new Set([
   'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-access-token',
@@ -84,3 +84,33 @@ export function highlightBody(body?: string): string {
     },
   )
 }
+
+/** Same text as AXMatch.describe on the Host: `"label" → key`, `#id → key`, `(x, y) → key`, `key`. */
+export function describeStep(step: Step): string {
+  const key = step.action.press
+  const t = step.target
+  if (!t) return key
+  if (t.label) return `"${t.label}" → ${key}`
+  if (t.identifier) return `#${t.identifier} → ${key}`
+  return `(${Math.round(t.frame.x)}, ${Math.round(t.frame.y)}) → ${key}`
+}
+
+export const RUN_STATUS: Record<RunStatus, { text: string; pill: string }> = {
+  running: { text: 'กำลังเล่น', pill: 'muted' },
+  passed: { text: 'ผ่าน', pill: 'ok' },
+  failed: { text: 'ไม่ผ่าน', pill: 'err' },
+  error: { text: 'เล่นไม่ได้', pill: 'err' },
+  stopped: { text: 'หยุด', pill: 'muted' },
+}
+
+/** A passed step that never went quiet is amber `ยังไม่นิ่ง`. */
+export function stepStatus(s: { status: StepStatus; settled: boolean }): { text: string; pill: string } {
+  switch (s.status) {
+    case 'passed': return s.settled ? { text: 'ผ่าน', pill: 'ok' } : { text: 'ยังไม่นิ่ง', pill: 'warn' }
+    case 'failed': return { text: 'ไม่ผ่าน', pill: 'err' }
+    case 'skipped': return { text: 'ข้าม', pill: 'muted' }
+    case 'pending': return { text: 'รอ', pill: 'muted' }
+  }
+}
+
+export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })

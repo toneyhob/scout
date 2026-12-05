@@ -1,4 +1,4 @@
-import type { AppBuild, AppStatus, Detail, InstalledApp, Simulator, TestSummary, UITestCase } from './types'
+import type { AppBuild, AppStatus, Detail, InstalledApp, RunSummary, Simulator, TestRun, TestSummary, UITestCase } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -48,9 +48,18 @@ export const api = {
     remove: (bundleId: string, id: string) => request<void>(testPath(bundleId, id), { method: 'DELETE' }),
     /** Step ids are unique, so the URL never needs a cache buster. */
     stepImage: (bundleId: string, id: string, stepId: string) => `${testPath(bundleId, id)}/steps/${enc(stepId)}`,
+    /** Newest first. */
+    runs: (bundleId: string, id: string) => request<{ items: RunSummary[] }>(`${testPath(bundleId, id)}/runs`).then((r) => r.items),
+    run: (bundleId: string, id: string, runId: string) => request<TestRun>(`${testPath(bundleId, id)}/runs/${enc(runId)}`),
+    runImage: (bundleId: string, id: string, runId: string, stepId: string) =>
+      `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}`,
   },
   record: {
     start: (body: { udid: string; bundleId: string; testId: string; firebaseDebug: boolean }) => request<void>('/api/record/start', post(body)),
     stop: () => request<UITestCase>('/api/record/stop', { method: 'POST' }),
+  },
+  run: {
+    start: (body: { udid: string; bundleId: string; testIds?: string[]; firebaseDebug: boolean }) => request<void>('/api/run/start', post(body)),
+    stop: () => request<void>('/api/run/stop', { method: 'POST' }),
   },
 }

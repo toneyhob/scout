@@ -127,6 +127,17 @@ export interface Step {
   ts: number
 }
 
+/** Replay tuning, in seconds. Missing in tests written before replay existed. */
+export interface TestSettings {
+  stepTimeout: number
+  quiet: number
+  selectGap: number
+  launchTimeout: number
+  focusRecheck: number
+  /** URL substrings that are not counted as in flight. */
+  waitIgnore: string[]
+}
+
 export interface UITestCase {
   schema: number
   id: string
@@ -138,6 +149,7 @@ export interface UITestCase {
   createdAt: number
   updatedAt: number
   steps: Step[]
+  settings?: TestSettings
 }
 
 export interface TestSummary {
@@ -146,6 +158,7 @@ export interface TestSummary {
   bundleId: string
   stepCount: number
   updatedAt: number
+  lastRun?: RunSummary
 }
 
 /** The recording in progress; `steps` are the live session steps, not yet saved into the test's list. */
@@ -155,4 +168,73 @@ export interface RecordingState {
   testId: string
   connected: boolean
   steps: Step[]
+}
+
+export type RunStatus = 'running' | 'passed' | 'failed' | 'error' | 'stopped'
+export type StepStatus = 'pending' | 'passed' | 'failed' | 'skipped'
+
+export interface RunRequest {
+  method?: string
+  host?: string
+  path?: string
+  status?: number
+  op?: string
+  error?: string
+  durationMs?: number
+}
+
+export interface RunStep {
+  stepId: string
+  status: StepStatus
+  startedAt?: number
+  durationMs?: number
+  settled: boolean
+  screenshot: boolean
+  /** Thai, ready to show. */
+  error?: string
+  expected?: string
+  actual?: string
+  requests: RunRequest[]
+  events: string[]
+}
+
+export interface RunSummary {
+  id: string
+  status: RunStatus
+  startedAt: number
+  finishedAt?: number
+  passed: number
+  failed: number
+  unsettled: number
+}
+
+export interface TestRun {
+  schema: number
+  /** `r-` + 8 hex. */
+  id: string
+  testId: string
+  bundleId: string
+  udid: string
+  device: string
+  osVersion: string
+  startedAt: number
+  finishedAt?: number
+  status: RunStatus
+  error?: string
+  steps: RunStep[]
+}
+
+export type RunPhase = 'preparing' | 'launching' | 'playing'
+
+/** The running queue; null on the wire when idle. */
+export interface RunProgress {
+  udid: string
+  bundleId: string
+  /** Test ids. */
+  queue: string[]
+  index: number
+  phase: RunPhase
+  current?: TestRun
+  /** Keyed by test id. */
+  finished: Record<string, RunSummary>
 }

@@ -1,6 +1,6 @@
 import { ana } from './ana.svelte'
 import { uitests } from './uitests.svelte'
-import type { AnaEvent, AnaState, ProbeInfo, RecordingState, Row } from './types'
+import type { AnaEvent, AnaState, ProbeInfo, RecordingState, Row, RunProgress } from './types'
 
 export const CAPACITY = 1000
 /** Same ceilings as NetStore.categoryCaps on the Host: bulk traffic (video segments,
@@ -47,7 +47,7 @@ class NetState {
     }
   }
 
-  private handle(msg: { t: string; rows?: Row[]; probes?: ProbeInfo[]; udid?: string; events?: AnaEvent[]; states?: AnaState[]; recording?: RecordingState | null }) {
+  private handle(msg: { t: string; rows?: Row[]; probes?: ProbeInfo[]; udid?: string; events?: AnaEvent[]; states?: AnaState[]; recording?: RecordingState | null; run?: RunProgress | null }) {
     switch (msg.t) {
       case 'snapshot':
         this.rows = msg.rows ?? []
@@ -56,6 +56,7 @@ class NetState {
         this.version++
         ana.snapshot(msg.events ?? [], msg.states ?? [])
         uitests.setRecording(msg.recording ?? null)
+        uitests.setRun(msg.run ?? null)
         break
       case 'rows':
         if (this.paused) {
@@ -76,6 +77,9 @@ class NetState {
         break
       case 'recording':
         uitests.setRecording(msg.recording ?? null)
+        break
+      case 'run':
+        uitests.setRun(msg.run ?? null)
         break
       case 'probes':
         this.probes = msg.probes ?? []
