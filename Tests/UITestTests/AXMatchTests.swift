@@ -37,6 +37,25 @@ final class AXMatchTests: XCTestCase {
         XCTAssertEqual(t.frame, Rect(x: 1500, y: 900, w: 200, h: 300))
     }
 
+    func testVisibleTextBeatsAssetNameOnAvatarCard() {
+        let nodes = [AXNode(label: "img_avatar_placeholder", value: nil, identifier: nil, traits: 1, frame: Rect(x: 860, y: 395.5, w: 200, h: 200)),
+                     AXNode(label: "abc", value: nil, identifier: nil, traits: 64, frame: Rect(x: 935.5, y: 611.5, w: 49.5, h: 46))]
+        let t = AXMatch.target(forFocus: Rect(x: 860, y: 395.5, w: 200, h: 200), in: nodes)
+        XCTAssertEqual(t.label, "abc")
+        XCTAssertEqual(t.frame, Rect(x: 860, y: 395.5, w: 200, h: 200))
+    }
+
+    func testAddProfileCardUsesVisibleLabel() {
+        let nodes = [AXNode(label: "ic_add", value: nil, identifier: nil, traits: 1, frame: Rect(x: 1110, y: 395.5, w: 204, h: 204)),
+                     AXNode(label: "Add Profile", value: nil, identifier: nil, traits: 64, frame: Rect(x: 1139.5, y: 615.5, w: 145, h: 46))]
+        XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 1110, y: 395.5, w: 204, h: 204), in: nodes).label, "Add Profile")
+    }
+
+    func testAssetLabelIsTheFallback() {
+        let nodes = [AXNode(label: "ic_add", value: nil, identifier: nil, traits: 1, frame: Rect(x: 1110, y: 395.5, w: 204, h: 204))]
+        XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 1110, y: 395.5, w: 204, h: 204), in: nodes).label, "ic_add")
+    }
+
     func testIdentifierIsCarried() {
         let f = Rect(x: 10, y: 10, w: 100, h: 50)
         let nodes = [AXNode(label: nil, value: nil, identifier: "home.watch", traits: 1, frame: f)]
