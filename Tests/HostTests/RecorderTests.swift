@@ -1,0 +1,210 @@
+import XCTest
+import UITest
+@testable import Host
+
+final class FakeLink: ProbeLink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _sent: [String] = []
+    var sent: [String] { lock.withLock { _sent } }
+    func send(udid: String, bundleId: String, type: String) async -> Bool {
+        lock.withLock { _sent.append(type) }
+        return true
+    }
+}
+
+final class FakeShots: Screenshotter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    var calls: Int { lock.withLock { _calls } }
+    func capture(udid: String, to url: URL) async throws {
+        lock.withLock { _calls += 1 }
+        try Data([1]).write(to: url)
+    }
+}
+
+final class Changes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _all: [RecordingState?] = []
+    var all: [RecordingState?] { lock.withLock { _all } }
+    func add(_ s: RecordingState?) { lock.withLock { _all.append(s) } }
+}
+
+final class RecorderTests: XCTestCase {
+    var root: URL!
+    var store: TestStore!
+    var link: FakeLink!
+    var shots: FakeShots!
+    var changes: Changes!
+    var recorder: Recorder!
+    var test: UITestCase!
+    let bundle = "com.tvs.truevisionsnow.stg"
+    let udid = "SIM-1"
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        store = TestStore(root: root)
+        link = FakeLink(); shots = FakeShots(); changes = Changes()
+        let c = changes!
+        recorder = Recorder(store: store, link: link, shots: shots,
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200),
+                            onChange: { c.add($0) })
+        test = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func poll(_ cond: @escaping () async -> Bool) async -> Bool {
+        for _ in 0..<100 {
+            if await cond() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    /// Starts a session and delivers the hello.
+    private func startRecording() async throws {
+        let r = recorder!, b = bundle, u = udid, t = test.id
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
+        let ok = await poll { await r.state != nil }
+        XCTAssertTrue(ok)
+        await r.probeHello(udid: u, bundleId: b)
+        try await starting.value
+    }
+
+    private func imageExists(_ stepId: String) throws -> Bool {
+        let url = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: stepId)
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func testStartSendsCommandsAfterHello() async throws {
+        try await startRecording()
+        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start"])
+        let s = await recorder.state
+        XCTAssertEqual(s?.connected, true)
+    }
+
+    func testStartTimesOutWithoutHello() async throws {
+        let t0 = Date()
+        do {
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: {})
+            XCTFail("expected timeout")
+        } catch RecorderError.appDidNotConnect {}
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 1)
+        let s = await recorder.state
+        XCTAssertNil(s)
+        XCTAssertNil(changes.all.last!)
+    }
+
+    func testStartClearsStateWhenLaunchFails() async throws {
+        struct Boom: Error {}
+        do {
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { throw Boom() })
+            XCTFail("expected throw")
+        } catch is Boom {}
+        let s = await recorder.state
+        XCTAssertNil(s)
+    }
+
+    func testPressBecomesStepWithScreenshotAfterSettle() async throws {
+        try await startRecording()
+        let target = StepTarget(label: "Watch Now", frame: Rect(x: 0, y: 0, w: 10, h: 10))
+        await recorder.press(udid: udid, key: .select, target: target, ts: 1)
+        let s = await recorder.state
+        XCTAssertEqual(s?.steps.count, 1)
+        XCTAssertEqual(s?.steps[0].screenshot, false)
+        XCTAssertEqual(s?.steps[0].target, target)
+        let r = recorder!
+        let ok = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(ok)
+        let id = await recorder.state!.steps[0].id
+        XCTAssertTrue(try imageExists(id))
+        XCTAssertEqual(changes.all.last??.steps.first?.screenshot, true)
+        XCTAssertTrue(id.range(of: "^s-[0-9a-f]{8}$", options: .regularExpression) != nil)
+    }
+
+    func testFocusChangeRestartsSettle() async throws {
+        // Longer settle than the default fixture so sleep jitter cannot blur the 100 ms steps.
+        let slow = Recorder(store: store, link: link, shots: shots,
+                            settle: .milliseconds(150), helloTimeout: .milliseconds(200), onChange: { _ in })
+        recorder = slow
+        try await startRecording()
+        await slow.press(udid: udid, key: .right, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(100))
+        await slow.focusChanged(udid: udid)
+        try await Task.sleep(for: .milliseconds(100))
+        // 200 ms after the press but only 100 ms after the focus change.
+        XCTAssertEqual(shots.calls, 0)
+        let ok = await poll { await slow.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(ok)
+        XCTAssertEqual(shots.calls, 1)
+    }
+
+    func testFastPressesKeepOrderAndSkipStaleScreenshot() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(10))
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 2)
+        let r = recorder!
+        let ok = await poll { await r.state?.steps.last?.screenshot == true }
+        XCTAssertTrue(ok)
+        let s = await recorder.state!
+        XCTAssertEqual(s.steps.map(\.action), [.press(.right), .press(.right)])
+        XCTAssertEqual(s.steps.map(\.screenshot), [false, true])
+        XCTAssertEqual(shots.calls, 1)
+        XCTAssertFalse(try imageExists(s.steps[0].id))
+    }
+
+    func testResendsCommandsOnReconnect() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        await recorder.probeHello(udid: udid, bundleId: bundle)
+        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start", "cmd.ax.enable", "cmd.record.start"])
+        let s = await recorder.state
+        XCTAssertEqual(s?.steps.count, 1)
+    }
+
+    func testSecondStartIsRejected() async throws {
+        try await startRecording()
+        do {
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: {})
+            XCTFail("expected rejection")
+        } catch RecorderError.alreadyRecording {}
+        let s = await recorder.state
+        XCTAssertEqual(s?.testId, test.id)
+        XCTAssertEqual(s?.connected, true)
+    }
+
+    func testStopSavesSteps() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 2)
+        let r = recorder!
+        let ok = await poll { await r.state?.steps.last?.screenshot == true }
+        XCTAssertTrue(ok)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.count, 2)
+        let loaded = try store.load(bundleId: bundle, id: test.id)
+        XCTAssertEqual(loaded.steps, saved.steps)
+        XCTAssertTrue(try imageExists(saved.steps[1].id))
+        XCTAssertEqual(link.sent.last, "cmd.record.stop")
+        let s = await recorder.state
+        XCTAssertNil(s)
+        XCTAssertNil(changes.all.last!)
+    }
+
+    func testStopWhenNotRecordingThrows() async throws {
+        do {
+            _ = try await recorder.stop()
+            XCTFail("expected throw")
+        } catch RecorderError.notRecording {}
+    }
+
+    func testIgnoresOtherSimulators() async throws {
+        try await startRecording()
+        await recorder.press(udid: "other", key: .select, target: nil, ts: 1)
+        let s = await recorder.state
+        XCTAssertEqual(s?.steps.count, 0)
+    }
+}
