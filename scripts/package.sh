@@ -3,6 +3,7 @@
 #   bin/scout                                  the CLI and Host
 #   share/scout/probes/{tvos,ios}/ScoutProbe.dylib
 #   share/scout/web                            the built Web UI
+#   share/scout/driver                         the XCUITest source the Host compiles for replay
 # The CLI finds share/scout next to its own binary, so `npx <name> run` works from any folder.
 # usage: [SCOUT_NPM_NAME=@scope/scout] scripts/package.sh
 set -eu
@@ -34,6 +35,7 @@ codesign --force --sign - "$OUT/bin/scout" "$OUT/bin/libswiftCompatibilitySpan.d
 
 (cd web && npm ci && npm run build)
 cp -R web/dist "$OUT/share/scout/web"
+cp -R driver "$OUT/share/scout/driver"
 
 cat > "$OUT/package.json" <<JSON
 {

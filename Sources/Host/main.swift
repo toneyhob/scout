@@ -8,6 +8,7 @@ scout \(version): network and Firebase inspector for tvOS / iOS Simulator apps
 
 usage:
   scout run [--port 7420] [--builds <dir>]... [--log file.jsonl] [--web <dir>] [--probe-dir <dir>]
+            [--driver-dir <dir>]
             start SCOUT, then open http://127.0.0.1:7420 (serve is the same command)
   scout snapcheck <udid> [--runs 3] [--out dir]
   scout diff <a.png> <b.png>
@@ -26,7 +27,7 @@ func options(_ name: String) -> [String] {
     args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
 }
 
-/// The installed layout (npm package): bin/scout next to share/scout/{web,probes}.
+/// The installed layout (npm package): bin/scout next to share/scout/{web,probes,driver}.
 /// Not found when running from a checkout, where web/dist and build/ are used instead.
 func installedShare() -> URL? {
     guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
@@ -41,6 +42,7 @@ case "run", "serve":
     opt.port = Int(option("--port") ?? "") ?? 7420
     opt.webDir = option("--web") ?? share?.appendingPathComponent("web").path ?? opt.webDir
     opt.probeDir = option("--probe-dir") ?? share?.appendingPathComponent("probes").path ?? opt.probeDir
+    opt.driverDir = option("--driver-dir") ?? share?.appendingPathComponent("driver").path ?? opt.driverDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
     try await Server.run(opt)

@@ -9,6 +9,11 @@ struct ServerOptions {
     var webDir: String = "web/dist"
     /// Holds tvos/ScoutProbe.dylib and ios/ScoutProbe.dylib (scripts/build-probe.sh).
     var probeDir: String = "build"
+    /// Holds ScoutDriverUITests.swift (the XCUITest source the Host compiles into the runner).
+    var driverDir: String = "driver"
+    /// Where assembled runner apps are cached per Xcode build.
+    var driverCache: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/SCOUT/driver")
     var buildRoots: [String] = []
     var logPath: String?
     /// Where UI tests are stored.
