@@ -99,4 +99,68 @@ final class TestStoreTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
     }
+
+    // MARK: runs
+
+    private func makeRun(_ t: UITestCase, id: String? = nil, startedAt: Double = 1, status: RunStatus = .passed) -> TestRun {
+        TestRun(id: id ?? store.newRunId(), testId: t.id, bundleId: t.bundleId, udid: "U", device: "AppleTV14,1",
+                osVersion: "27.0", startedAt: startedAt, finishedAt: startedAt + 1, status: status,
+                steps: [RunStep(stepId: "a", status: .passed)])
+    }
+
+    func testSaveAndLoadRun() throws {
+        let t = try make()
+        let run = makeRun(t)
+        XCTAssertNotNil(run.id.range(of: "^r-[0-9a-f]{8}$", options: .regularExpression))
+        try store.saveRun(run)
+        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: t.id, runId: run.id), run)
+    }
+
+    func testListRunsNewestFirstAndLastRunInSummary() throws {
+        let t = try make()
+        XCTAssertEqual(try store.list(bundleId: bundle).first?.lastRun, nil)
+        let old = makeRun(t, startedAt: 10, status: .failed)
+        let new = makeRun(t, startedAt: 20)
+        try store.saveRun(new)
+        try store.saveRun(old)
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t.id).map(\.id), [new.id, old.id])
+        XCTAssertEqual(try store.list(bundleId: bundle).first?.lastRun, new.summary)
+    }
+
+    func testListRunsWithoutRunsFolderIsEmpty() throws {
+        let t = try make()
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t.id), [])
+    }
+
+    func testKeepsNewestTenRuns() throws {
+        let t = try make()
+        let runs = (1...12).map { makeRun(t, startedAt: Double($0)) }
+        for r in runs { try store.saveRun(r) }
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t.id).map(\.id), runs.suffix(10).reversed().map(\.id))
+        let runsDir = root.appendingPathComponent("tests/\(bundle)/\(t.id)/runs")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: runsDir.appendingPathComponent(runs[0].id).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: runsDir.appendingPathComponent(runs[1].id).path))
+    }
+
+    func testRunIdsAreValidated() throws {
+        let t = try make()
+        XCTAssertThrowsError(try store.loadRun(bundleId: bundle, testId: t.id, runId: "../x")) {
+            XCTAssertEqual($0 as? TestStoreError, .invalidId)
+        }
+        XCTAssertThrowsError(try store.runImageURL(bundleId: bundle, testId: t.id, runId: "r-00000001", stepId: "../x")) {
+            XCTAssertEqual($0 as? TestStoreError, .invalidId)
+        }
+        XCTAssertThrowsError(try store.runImageURL(bundleId: bundle, testId: t.id, runId: "../x", stepId: "a")) {
+            XCTAssertEqual($0 as? TestStoreError, .invalidId)
+        }
+        XCTAssertEqual(try store.runImageURL(bundleId: bundle, testId: t.id, runId: "r-00000001", stepId: "a").lastPathComponent, "a.png")
+    }
+
+    func testDeleteTestRemovesRuns() throws {
+        let t = try make()
+        try store.saveRun(makeRun(t))
+        try store.delete(bundleId: bundle, id: t.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("tests/\(bundle)/\(t.id)").path))
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t.id), [])
+    }
 }

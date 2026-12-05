@@ -32,7 +32,10 @@ struct TestStore: Sendable {
         let tests = ids.compactMap { try? load(bundleId: bundleId, id: $0) }
         return tests
             .sorted { $0.updatedAt > $1.updatedAt }
-            .map { TestSummary(id: $0.id, name: $0.name, bundleId: $0.bundleId, stepCount: $0.steps.count, updatedAt: $0.updatedAt) }
+            .map { t in
+                TestSummary(id: t.id, name: t.name, bundleId: t.bundleId, stepCount: t.steps.count, updatedAt: t.updatedAt,
+                            lastRun: (try? listRuns(bundleId: bundleId, testId: t.id))?.first)
+            }
     }
 
     func load(bundleId: String, id: String) throws -> UITestCase {
@@ -64,6 +67,50 @@ struct TestStore: Sendable {
         guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
         return try testDir(bundleId, testId).appendingPathComponent("steps")
             .appendingPathComponent("\(stepId).png")
+    }
+
+    static let maxRuns = 10
+
+    func newRunId() -> String {
+        "r-" + String(format: "%08x", UInt32.random(in: .min ... .max))
+    }
+
+    /// Writes the run, then drops the oldest runs of that test beyond `maxRuns`.
+    func saveRun(_ run: TestRun) throws {
+        let dir = try runDir(run.bundleId, run.testId, run.id)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(run).write(to: dir.appendingPathComponent("run.json"), options: .atomic)
+        let all = try listRuns(bundleId: run.bundleId, testId: run.testId)
+        for old in all.dropFirst(Self.maxRuns) {
+            try? FileManager.default.removeItem(at: runDir(run.bundleId, run.testId, old.id))
+        }
+    }
+
+    func loadRun(bundleId: String, testId: String, runId: String) throws -> TestRun {
+        let file = try runDir(bundleId, testId, runId).appendingPathComponent("run.json")
+        guard let data = try? Data(contentsOf: file) else { throw TestStoreError.notFound }
+        return try JSONDecoder().decode(TestRun.self, from: data)
+    }
+
+    /// Newest first. A missing `runs` folder means no runs.
+    func listRuns(bundleId: String, testId: String) throws -> [RunSummary] {
+        let dir = try testDir(bundleId, testId).appendingPathComponent("runs")
+        let ids = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return ids.compactMap { try? loadRun(bundleId: bundleId, testId: testId, runId: $0).summary }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    func runImageURL(bundleId: String, testId: String, runId: String, stepId: String) throws -> URL {
+        guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        return try runDir(bundleId, testId, runId).appendingPathComponent("steps")
+            .appendingPathComponent("\(stepId).png")
+    }
+
+    private func runDir(_ bundleId: String, _ testId: String, _ runId: String) throws -> URL {
+        guard runId.range(of: "^[a-z]-[0-9a-f]{8}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        return try testDir(bundleId, testId).appendingPathComponent("runs").appendingPathComponent(runId)
     }
 
     private func write(_ t: UITestCase) throws {
