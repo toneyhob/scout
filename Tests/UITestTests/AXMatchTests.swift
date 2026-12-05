@@ -69,9 +69,21 @@ final class AXMatchTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Step.self, from: data), s)
     }
 
-    func testDescribe() {
-        XCTAssertEqual(AXMatch.describe(step(.select, label: "Watch Now")), "select · \"Watch Now\"")
-        XCTAssertEqual(AXMatch.describe(step(.down, label: nil, target: false)), "down")
-        XCTAssertEqual(AXMatch.describe(step(.right, label: nil, target: true)), "right · (606, 396)")
+    func testSameElementByIdentifierThenLabelThenFrame() {
+        let f = Rect(x: 0, y: 0, w: 100, h: 50)
+        XCTAssertTrue(StepTarget(identifier: "a", label: "X", frame: f).sameElement(as: StepTarget(identifier: "a", label: "Y", frame: f)))
+        XCTAssertFalse(StepTarget(identifier: "a", frame: f).sameElement(as: StepTarget(identifier: "b", frame: f)))
+        XCTAssertTrue(StepTarget(label: "Watch Now", frame: f).sameElement(as: StepTarget(label: "Watch Now", frame: Rect(x: 500, y: 0, w: 100, h: 50))))
+        XCTAssertFalse(StepTarget(label: "Watch Now", frame: f).sameElement(as: StepTarget(label: "Play", frame: f)))
+        XCTAssertTrue(StepTarget(frame: f).sameElement(as: StepTarget(frame: Rect(x: 3, y: 3, w: 100, h: 50))))
+        XCTAssertFalse(StepTarget(frame: f).sameElement(as: StepTarget(frame: Rect(x: 10, y: 0, w: 100, h: 50))))
+    }
+
+    func testDescribeFormats() {
+        let f = Rect(x: 362.4, y: 594, w: 244, h: 360)
+        XCTAssertEqual(AXMatch.describe(Step(id: "s", action: .press(.down), target: StepTarget(label: "เตือนฉัน", frame: f))), "\"เตือนฉัน\" → down")
+        XCTAssertEqual(AXMatch.describe(Step(id: "s", action: .press(.select), target: StepTarget(identifier: "play", frame: f))), "#play → select")
+        XCTAssertEqual(AXMatch.describe(Step(id: "s", action: .press(.left), target: StepTarget(frame: f))), "(362, 594) → left")
+        XCTAssertEqual(AXMatch.describe(Step(id: "s", action: .press(.menu))), "menu")
     }
 }

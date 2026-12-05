@@ -49,7 +49,6 @@ public enum AXMatch {
     public static func describe(_ step: Step) -> String {
         guard case .press(let key) = step.action else { return "" }
         guard let target = step.target else { return key.rawValue }
-        if let label = target.label { return "\(key.rawValue) · \"\(label)\"" }
-        return "\(key.rawValue) · (\(Int(target.frame.x.rounded())), \(Int(target.frame.y.rounded())))"
+        return "\(target.describe) → \(key.rawValue)"
     }
 }

@@ -44,6 +44,19 @@ public struct StepTarget: Codable, Sendable, Equatable {
     public init(identifier: String? = nil, label: String? = nil, frame: Rect) {
         self.identifier = identifier; self.label = label; self.frame = frame
     }
+
+    /// Identifier when both sides have one, else label when this one has one, else frame within 4 points.
+    public func sameElement(as actual: StepTarget) -> Bool {
+        if let a = identifier, let b = actual.identifier { return a == b }
+        if let label { return label == actual.label }
+        return frame.approxEquals(actual.frame, tolerance: 4)
+    }
+
+    public var describe: String {
+        if let label { return "\"\(label)\"" }
+        if let identifier { return "#\(identifier)" }
+        return "(\(Int(frame.x.rounded())), \(Int(frame.y.rounded())))"
+    }
 }
 
 /// Encoded as a single-key object, e.g. `{"press":"select"}`.
@@ -80,6 +93,23 @@ public struct Step: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Replay tuning, in seconds. Missing in test.json written before replay existed.
+public struct TestSettings: Codable, Sendable, Equatable {
+    public var stepTimeout: Double = 10
+    public var quiet: Double = 0.3
+    public var selectGap: Double = 0.3
+    public var launchTimeout: Double = 30
+    public var focusRecheck: Double = 2
+    /// URL substrings that are not counted as in flight.
+    public var waitIgnore: [String] = []
+
+    public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
+                launchTimeout: Double = 30, focusRecheck: Double = 2, waitIgnore: [String] = []) {
+        self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
+        self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
+    }
+}
+
 public struct UITestCase: Codable, Sendable, Equatable {
     public var schema: Int = 1
     public var id: String
@@ -91,12 +121,14 @@ public struct UITestCase: Codable, Sendable, Equatable {
     public var createdAt: Double
     public var updatedAt: Double
     public var steps: [Step]
+    public var settings: TestSettings?
 
     public init(schema: Int = 1, id: String, name: String, bundleId: String, platform: String, device: String,
-                osVersion: String, createdAt: Double, updatedAt: Double, steps: [Step]) {
+                osVersion: String, createdAt: Double, updatedAt: Double, steps: [Step], settings: TestSettings? = nil) {
         self.schema = schema; self.id = id; self.name = name; self.bundleId = bundleId
         self.platform = platform; self.device = device; self.osVersion = osVersion
         self.createdAt = createdAt; self.updatedAt = updatedAt; self.steps = steps
+        self.settings = settings
     }
 }
 
@@ -106,9 +138,119 @@ public struct TestSummary: Codable, Sendable, Equatable {
     public var bundleId: String
     public var stepCount: Int
     public var updatedAt: Double
+    public var lastRun: RunSummary?
 
-    public init(id: String, name: String, bundleId: String, stepCount: Int, updatedAt: Double) {
+    public init(id: String, name: String, bundleId: String, stepCount: Int, updatedAt: Double, lastRun: RunSummary? = nil) {
         self.id = id; self.name = name; self.bundleId = bundleId
-        self.stepCount = stepCount; self.updatedAt = updatedAt
+        self.stepCount = stepCount; self.updatedAt = updatedAt; self.lastRun = lastRun
+    }
+}
+
+public enum RunStatus: String, Codable, Sendable, Equatable { case running, passed, failed, error, stopped }
+public enum StepStatus: String, Codable, Sendable, Equatable { case pending, passed, failed, skipped }
+
+public struct RunRequest: Codable, Sendable, Equatable {
+    public var method: String?
+    public var host: String?
+    public var path: String?
+    public var status: Int?
+    public var op: String?
+    public var error: String?
+    public var durationMs: Int?
+
+    public init(method: String? = nil, host: String? = nil, path: String? = nil, status: Int? = nil,
+                op: String? = nil, error: String? = nil, durationMs: Int? = nil) {
+        self.method = method; self.host = host; self.path = path; self.status = status
+        self.op = op; self.error = error; self.durationMs = durationMs
+    }
+}
+
+public struct RunStep: Codable, Sendable, Equatable {
+    public var stepId: String
+    public var status: StepStatus
+    public var startedAt: Double?
+    public var durationMs: Int?
+    public var settled: Bool
+    public var screenshot: Bool
+    /// Thai, ready to show.
+    public var error: String?
+    public var expected: String?
+    public var actual: String?
+    public var requests: [RunRequest]
+    public var events: [String]
+
+    public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
+                settled: Bool = true, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
+                actual: String? = nil, requests: [RunRequest] = [], events: [String] = []) {
+        self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
+        self.settled = settled; self.screenshot = screenshot; self.error = error; self.expected = expected
+        self.actual = actual; self.requests = requests; self.events = events
+    }
+}
+
+public struct RunSummary: Codable, Sendable, Equatable {
+    public var id: String
+    public var status: RunStatus
+    public var startedAt: Double
+    public var finishedAt: Double?
+    public var passed: Int
+    public var failed: Int
+    public var unsettled: Int
+
+    public init(id: String, status: RunStatus, startedAt: Double, finishedAt: Double?,
+                passed: Int, failed: Int, unsettled: Int) {
+        self.id = id; self.status = status; self.startedAt = startedAt; self.finishedAt = finishedAt
+        self.passed = passed; self.failed = failed; self.unsettled = unsettled
+    }
+}
+
+public struct TestRun: Codable, Sendable, Equatable {
+    public var schema: Int = 1
+    /// `r-` + 8 hex.
+    public var id: String
+    public var testId: String
+    public var bundleId: String
+    public var udid: String
+    public var device: String
+    public var osVersion: String
+    public var startedAt: Double
+    public var finishedAt: Double?
+    public var status: RunStatus
+    public var error: String?
+    public var steps: [RunStep]
+
+    public init(schema: Int = 1, id: String, testId: String, bundleId: String, udid: String, device: String,
+                osVersion: String, startedAt: Double, finishedAt: Double? = nil, status: RunStatus,
+                error: String? = nil, steps: [RunStep]) {
+        self.schema = schema; self.id = id; self.testId = testId; self.bundleId = bundleId; self.udid = udid
+        self.device = device; self.osVersion = osVersion; self.startedAt = startedAt
+        self.finishedAt = finishedAt; self.status = status; self.error = error; self.steps = steps
+    }
+
+    public var summary: RunSummary {
+        RunSummary(id: id, status: status, startedAt: startedAt, finishedAt: finishedAt,
+                   passed: steps.filter { $0.status == .passed }.count,
+                   failed: steps.filter { $0.status == .failed }.count,
+                   unsettled: steps.filter { $0.status == .passed && !$0.settled }.count)
+    }
+}
+
+public enum RunPhase: String, Codable, Sendable, Equatable { case preparing, launching, playing }
+
+public struct RunProgress: Codable, Sendable, Equatable {
+    public var udid: String
+    public var bundleId: String
+    /// Test ids.
+    public var queue: [String]
+    public var index: Int
+    public var phase: RunPhase
+    public var current: TestRun?
+    /// Keyed by test id.
+    public var finished: [String: RunSummary]
+
+    public init(udid: String, bundleId: String, queue: [String], index: Int = 0, phase: RunPhase = .preparing,
+                current: TestRun? = nil, finished: [String: RunSummary] = [:]) {
+        self.udid = udid; self.bundleId = bundleId; self.queue = queue; self.index = index
+        self.phase = phase; self.current = current; self.finished = finished
     }
 }
