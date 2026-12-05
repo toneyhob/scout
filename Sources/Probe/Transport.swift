@@ -8,10 +8,13 @@ import Shared
 /// disconnected the queue is capped and the oldest entries are dropped (F-NET-08).
 final class Transport {
     var onConnect: (() -> ScoutMessage)?
+    /// Called on the transport queue for every message the Host sends.
+    var onMessage: ((ScoutMessage) -> Void)?
 
     private let port: UInt16
     private let queue = DispatchQueue(label: "scout.probe.transport", qos: .utility)
     private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
     private var conn: NWConnection?
     private var ready = false
     private var pending: [Data] = []
@@ -78,12 +81,15 @@ final class Transport {
     /// connection as dead about every 90 s. Reading also reveals a close or error at once
     /// instead of at the next failed send.
     private func receive(on c: NWConnection) {
-        c.receiveMessage { [weak self, weak c] _, context, _, error in
+        c.receiveMessage { [weak self, weak c] content, context, _, error in
             guard let self, let c, c === self.conn else { return }
             let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
             if error != nil || meta?.opcode == .close {
                 self.reconnect(c)
             } else {
+                if meta?.opcode == .text, let content, let m = try? self.decoder.decode(ScoutMessage.self, from: content) {
+                    self.onMessage?(m)
+                }
                 self.receive(on: c)
             }
         }

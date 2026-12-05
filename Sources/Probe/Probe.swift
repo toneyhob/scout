@@ -27,6 +27,7 @@ final class Probe {
         log("hooks: \(hookStatus)")
 
         transport.onConnect = { [unowned self] in self.helloMessage() }
+        transport.onMessage = { Commands.handle($0) }
         transport.start()
     }
 

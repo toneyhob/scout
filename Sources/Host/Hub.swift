@@ -34,6 +34,8 @@ actor Hub {
     private var store = NetStore()
     private var ana = AnaStore()
     private var clients: [Int: AsyncStream<String>.Continuation] = [:]
+    /// Outbound command streams of connected probes, by connection.
+    private var probeOut: [Int: AsyncStream<String>.Continuation] = [:]
     private var nextConn = 1
     private var pending: [Row] = []
     private var pendingEvents: [AnaEvent] = []
@@ -53,12 +55,26 @@ actor Hub {
 
     // MARK: Probe side
 
-    func probeConnected() -> Int {
-        defer { nextConn += 1 }
-        return nextConn
+    func probeConnected() -> (Int, AsyncStream<String>) {
+        let (stream, cont) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let id = nextConn
+        nextConn += 1
+        probeOut[id] = cont
+        return (id, stream)
+    }
+
+    /// Sends a command to the probe of an app. False when that app has no connected probe.
+    func send(udid: String, bundleId: String, type: String, data: JSONValue = .object([:])) -> Bool {
+        guard let conn = probes.first(where: { $0.value.udid == udid && $0.value.bundleId == bundleId })?.key,
+              let cont = probeOut[conn],
+              let json = try? encoder.encode(ScoutMessage(udid: udid, type: type, data: data))
+        else { return false }
+        cont.yield(String(decoding: json, as: UTF8.self))
+        return true
     }
 
     func probeDisconnected(_ conn: Int) {
+        probeOut.removeValue(forKey: conn)?.finish()
         guard let info = probes.removeValue(forKey: conn) else { return }
         print("[host] probe disconnected \(info.bundleId) \(info.udid)")
         broadcastProbes()
@@ -81,6 +97,8 @@ actor Hub {
             probes[conn] = info
             print("[host] probe hello \(probes[conn]!.bundleId) \(m.udid) pid \(probes[conn]!.pid)")
             broadcastProbes()
+        case "probe.pong":
+            print("[host] probe pong \(probes[conn]?.bundleId ?? "?")")
         case "net.response":
             addNet(m, bundleId: probes[conn]?.bundleId)
         case "probe.dropped":

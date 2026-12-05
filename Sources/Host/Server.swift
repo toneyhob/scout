@@ -36,6 +36,7 @@ struct AppStatus: ResponseEncodable {
     var probeConnected: Bool
 }
 
+struct ProbeCommandRequest: Decodable { var udid: String; var bundleId: String }
 struct ClearRequest: Decodable { var udid: String? }
 struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
@@ -57,11 +58,18 @@ enum Server {
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
 
         // MARK: WebSockets
-        router.ws("/ws/probe") { _, _ in .upgrade() } onUpgrade: { inbound, _, _ in
-            let conn = await hub.probeConnected()
+        router.ws("/ws/probe") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, _ in
+            let (conn, commands) = await hub.probeConnected()
             defer { Task { await hub.probeDisconnected(conn) } }
-            for try await message in inbound.messages(maxSize: 16 << 20) {
-                if case .text(let text) = message { await hub.probeMessage(conn, text: text) }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for try await message in inbound.messages(maxSize: 16 << 20) {
+                        if case .text(let text) = message { await hub.probeMessage(conn, text: text) }
+                    }
+                }
+                group.addTask { for await text in commands { try await outbound.write(.text(text)) } }
+                try await group.next()
+                group.cancelAll()
             }
         }
         router.ws("/ws/ui") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, _ in
@@ -143,6 +151,15 @@ enum Server {
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
             try await Simctl.simctl(["terminate", r.udid, r.bundleId ?? ""])
+            return HTTPResponse.Status.noContent
+        }
+
+        // Debug route for the command channel.
+        api.post("probe/ping") { req, ctx in
+            let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
+            guard await hub.send(udid: r.udid, bundleId: r.bundleId, type: "cmd.ping") else {
+                throw HTTPError(.notFound, message: "แอปยังไม่เชื่อมต่อ")
+            }
             return HTTPResponse.Status.noContent
         }
 
