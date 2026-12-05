@@ -56,13 +56,16 @@ struct RecordStartRequest: Decodable {
 }
 struct PauseAnswer: ResponseEncodable {
     var snapshot: AXSnapshot?
+    /// The node CheckEval treats as focused.
+    var focused: StepTarget?
     var requests: [RunRequest]
     var events: [RunEvent]
     // `nil` must encode as `null`, not be left out.
-    enum CodingKeys: String, CodingKey { case snapshot, requests, events }
+    enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(snapshot, forKey: .snapshot)
+        try c.encode(focused, forKey: .focused)
         try c.encode(requests, forKey: .requests)
         try c.encode(events, forKey: .events)
     }
@@ -372,7 +375,8 @@ enum Server {
             guard let state = await recorder.state else { throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่") }
             let snapshot = await hub.axSnapshot(udid: state.udid, bundleId: state.bundleId, timeout: .seconds(2))
             let activity = await hub.stepActivity(udid: state.udid, from: from, to: Date().timeIntervalSince1970)
-            return PauseAnswer(snapshot: snapshot, requests: activity.requests, events: activity.events)
+            let focused = snapshot?.focus.map { AXMatch.target(forFocus: $0, in: snapshot?.nodes ?? []) }
+            return PauseAnswer(snapshot: snapshot, focused: focused, requests: activity.requests, events: activity.events)
         }
         api.post("record/resume") { req, _ in
             let body = try await req.body.collect(upTo: 1 << 20)

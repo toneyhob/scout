@@ -172,6 +172,8 @@ export interface AXSnapshot {
 /** The answer to pausing a recording for a check. */
 export interface PauseAnswer {
   snapshot: AXSnapshot | null
+  /** The node the Host treats as focused. */
+  focused: StepTarget | null
   requests: RunRequest[]
   events: RunEvent[]
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { eventText } from '../lib/format'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { AXNode, Check, CheckKind, PauseAnswer, Rect } from '../lib/types'
+  import type { AXNode, Check, CheckKind, PauseAnswer } from '../lib/types'
 
   let { n, screen }: { n: number; screen: PauseAnswer } = $props()
 
@@ -16,14 +16,17 @@
     { kind: 'focusIs', text: 'มีโฟกัส' },
   ]
 
-  function isFocused(x: AXNode): boolean {
-    const f = screen.snapshot?.focus
-    if (!f) return false
+  /** Same rule as StepTarget.sameElement on the Host; only the first match counts. */
+  const focusedIndex = $derived.by(() => {
+    const f = screen.focused
+    if (!f) return -1
     const close = (a: number, b: number) => Math.abs(a - b) <= 4
-    if (close(f.x, x.frame.x) && close(f.y, x.frame.y) && close(f.w, x.frame.w) && close(f.h, x.frame.h)) return true
-    const inside = (r: Rect, cx: number, cy: number) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h
-    return inside(f, x.frame.x + x.frame.w / 2, x.frame.y + x.frame.h / 2)
-  }
+    return nodes.findIndex((x) => {
+      if (f.identifier && x.identifier) return f.identifier === x.identifier
+      if (f.label) return f.label === x.label
+      return close(f.frame.x, x.frame.x) && close(f.frame.y, x.frame.y) && close(f.frame.w, x.frame.w) && close(f.frame.h, x.frame.h)
+    })
+  })
 
   const requestText = (r: PauseAnswer['requests'][number]) => `${r.method ?? ''} ${r.op ?? r.path ?? ''} ${r.status ?? r.error ?? ''}`.trim()
 
@@ -52,7 +55,7 @@
       case 'node': {
         const x = nodes[pick.i]
         const element = { identifier: x.identifier || undefined, label: x.label || undefined, frame: x.frame }
-        if (kind === 'textIs' || kind === 'textContains') return { id: '', kind, element, onFocus: isFocused(x), text }
+        if (kind === 'textIs' || kind === 'textContains') return { id: '', kind, element, onFocus: pick.i === focusedIndex, text }
         return { id: '', kind, element }
       }
       case 'request': return { id: '', kind: 'apiCalled', api: api.trim() }
@@ -74,7 +77,7 @@
     <div class="list">
       {#each nodes as x, i}
         <button class="item" aria-pressed={pick?.type === 'node' && pick.i === i} onclick={() => choose({ type: 'node', i })}>
-          {nodeText(x)}{#if isFocused(x)} <span class="muted">(โฟกัส)</span>{/if}
+          {nodeText(x)}{#if i === focusedIndex} <span class="muted">(โฟกัส)</span>{/if}
         </button>
       {:else}
         <span class="small muted">ไม่มี element ที่มีข้อความ</span>
