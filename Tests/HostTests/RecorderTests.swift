@@ -22,6 +22,10 @@ final class FakeShots: Screenshotter, @unchecked Sendable {
     }
 }
 
+final class EmptyShots: Screenshotter {
+    func capture(udid: String, to url: URL) async throws {}
+}
+
 final class Changes: @unchecked Sendable {
     private let lock = NSLock()
     private var _all: [RecordingState?] = []
@@ -69,7 +73,7 @@ final class RecorderTests: XCTestCase {
         let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
         let ok = await poll { await r.state != nil }
         XCTAssertTrue(ok)
-        await r.probeHello(udid: u, bundleId: b)
+        await r.probeHello(udid: u, bundleId: b, supportsCommands: true)
         try await starting.value
     }
 
@@ -159,7 +163,7 @@ final class RecorderTests: XCTestCase {
     func testResendsCommandsOnReconnect() async throws {
         try await startRecording()
         await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
-        await recorder.probeHello(udid: udid, bundleId: bundle)
+        await recorder.probeHello(udid: udid, bundleId: bundle, supportsCommands: true)
         XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start", "cmd.ax.enable", "cmd.record.start"])
         let s = await recorder.state
         XCTAssertEqual(s?.steps.count, 1)
@@ -221,5 +225,58 @@ final class RecorderTests: XCTestCase {
         await recorder.press(udid: "other", key: .select, target: nil, ts: 1)
         let s = await recorder.state
         XCTAssertEqual(s?.steps.count, 0)
+    }
+
+    func testStopSaveFailureStillEndsSession() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        try store.delete(bundleId: bundle, id: test.id)
+        do {
+            _ = try await recorder.stop()
+            XCTFail("expected throw")
+        } catch {}
+        let s = await recorder.state
+        XCTAssertNil(s)
+        XCTAssertNil(changes.all.last!)
+        // stopping was reset, so a new session starts and stops normally.
+        test = try store.create(name: "Again", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
+        try await startRecording()
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.id, test.id)
+    }
+
+    func testStopAnnouncesEndAfterSave() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        _ = try await recorder.stop()
+        XCTAssertNil(changes.all.last!)
+        XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps.count, 1)
+    }
+
+    func testOldProbeFailsStart() async throws {
+        let r = recorder!, b = bundle, u = udid, t = test.id
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
+        let ok = await poll { await r.state != nil }
+        XCTAssertTrue(ok)
+        await r.probeHello(udid: u, bundleId: b, supportsCommands: false)
+        do {
+            try await starting.value
+            XCTFail("expected probeTooOld")
+        } catch RecorderError.probeTooOld {}
+        let s = await recorder.state
+        XCTAssertNil(s)
+        XCTAssertTrue(link.sent.isEmpty)
+    }
+
+    func testScreenshotNotMarkedWhenCaptureWritesNothing() async throws {
+        let empty = Recorder(store: store, link: link, shots: EmptyShots(),
+                             settle: .milliseconds(30), helloTimeout: .milliseconds(200), onChange: { _ in })
+        recorder = empty
+        try await startRecording()
+        await empty.press(udid: udid, key: .select, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(200))
+        let s = await empty.state
+        XCTAssertEqual(s?.steps.first?.screenshot, false)
+        XCTAssertFalse(try imageExists(s!.steps[0].id))
     }
 }

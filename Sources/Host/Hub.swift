@@ -84,7 +84,7 @@ actor Hub {
     }
 
     /// Sends a command to the newest connection of an app (a reconnecting app briefly has two).
-    /// False when the app has no connected probe or the command was dropped.
+    /// False when the app has no connected probe, or the queue was full and its oldest command was dropped.
     func send(udid: String, bundleId: String, type: String, data: JSONValue = .object([:])) -> Bool {
         guard let conn = probes.filter({ $0.value.udid == udid && $0.value.bundleId == bundleId }).keys.max(),
               let cont = probeOut[conn],
@@ -125,7 +125,7 @@ actor Hub {
             probes[conn] = info
             print("[host] probe hello \(probes[conn]!.bundleId) \(m.udid) pid \(probes[conn]!.pid)")
             broadcastProbes()
-            if let recorder { await recorder.probeHello(udid: m.udid, bundleId: info.bundleId) }
+            if let recorder { await recorder.probeHello(udid: m.udid, bundleId: info.bundleId, supportsCommands: d["ax"] != nil) }
         case "input.press":
             // Unknown keys or malformed data are ignored; the target is optional.
             guard let recorder, let key = d["key"]?.string.flatMap(RemoteKey.init(rawValue:)) else { break }

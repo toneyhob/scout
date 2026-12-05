@@ -44,7 +44,7 @@ struct ClearRequest: Decodable { var udid: String? }
 struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
 struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
-struct RecordStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String }
+struct RecordStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String; var firebaseDebug: Bool? }
 
 /// The app could not be launched for a recording; wraps the launcher's own error.
 struct LaunchFailed: Error { var underlying: Error }
@@ -64,6 +64,8 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
         throw HTTPError(.conflict, message: "กำลังบันทึกอยู่แล้ว")
     } catch RecorderError.appDidNotConnect {
         throw HTTPError(.gatewayTimeout, message: "แอปไม่เชื่อมต่อภายใน 15 วินาที — ลองเปิดแอปใหม่ผ่าน SCOUT")
+    } catch RecorderError.probeTooOld {
+        throw HTTPError(.conflict, message: "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วเปิดแอปใหม่ผ่าน SCOUT")
     } catch RecorderError.notRecording {
         throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่")
     }
@@ -176,6 +178,9 @@ enum Server {
         api.put("tests/:bundleId/:id") { req, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             let t = try await req.decode(as: UITestCase.self, context: ctx)
+            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
+                throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+            }
             guard t.bundleId == bundleId, t.id == id else {
                 throw HTTPError(.badRequest, message: "id ไม่ตรงกับ URL")
             }
@@ -187,6 +192,9 @@ enum Server {
         }
         api.delete("tests/:bundleId/:id") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
+                throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+            }
             try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
             return HTTPResponse.Status.noContent
         }
@@ -207,7 +215,7 @@ enum Server {
                     try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
                         do {
                             _ = try await Launcher.launch(
-                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: false),
+                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: r.firebaseDebug ?? false),
                                 hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
                         } catch { throw LaunchFailed(underlying: error) }
                     }
