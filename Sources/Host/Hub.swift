@@ -1,5 +1,6 @@
 import Foundation
 import Shared
+import UITest
 
 struct ProbeInfo: Codable, Sendable {
     var conn: Int
@@ -11,6 +12,8 @@ struct ProbeInfo: Codable, Sendable {
     var pid: Int
     var connectedAt: Double
     var hooks: [String: String]
+    /// SIMULATOR_MODEL_IDENTIFIER of the simulator the app runs on, e.g. "AppleTV14,1".
+    var device: String = ""
     /// Rows the probe threw away because it could not send fast enough (F-NET-08).
     var dropped: Int = 0
 }
@@ -23,6 +26,21 @@ struct UIEvent: Encodable {
     var udid: String? = nil
     var events: [AnaEvent]? = nil
     var states: [AnaState]? = nil
+    var recording: RecordingState? = nil
+
+    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(t, forKey: .t)
+        try c.encodeIfPresent(rows, forKey: .rows)
+        try c.encodeIfPresent(probes, forKey: .probes)
+        try c.encodeIfPresent(udid, forKey: .udid)
+        try c.encodeIfPresent(events, forKey: .events)
+        try c.encodeIfPresent(states, forKey: .states)
+        // An ended recording is sent as an explicit null.
+        if t == "recording" || t == "snapshot" { try c.encode(recording, forKey: .recording) }
+    }
 }
 
 /// Central state: connected Probes, the network ring buffer, the Firebase timeline and Web clients.
@@ -43,6 +61,8 @@ actor Hub {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let log: FileHandle?
+    private var recorder: Recorder?
+    private var recording: RecordingState?
 
     init(logPath: String?) {
         if let logPath {
@@ -63,14 +83,22 @@ actor Hub {
         return (id, stream)
     }
 
-    /// Sends a command to the probe of an app. False when that app has no connected probe.
+    /// Sends a command to the newest connection of an app (a reconnecting app briefly has two).
+    /// False when the app has no connected probe or the command was dropped.
     func send(udid: String, bundleId: String, type: String, data: JSONValue = .object([:])) -> Bool {
-        guard let conn = probes.first(where: { $0.value.udid == udid && $0.value.bundleId == bundleId })?.key,
+        guard let conn = probes.filter({ $0.value.udid == udid && $0.value.bundleId == bundleId }).keys.max(),
               let cont = probeOut[conn],
               let json = try? encoder.encode(ScoutMessage(udid: udid, type: type, data: data))
         else { return false }
-        cont.yield(String(decoding: json, as: UTF8.self))
-        return true
+        if case .enqueued = cont.yield(String(decoding: json, as: UTF8.self)) { return true }
+        return false
+    }
+
+    func attach(_ r: Recorder) { recorder = r }
+
+    func recordingChanged(_ s: RecordingState?) {
+        recording = s
+        broadcast(UIEvent(t: "recording", recording: s))
     }
 
     func probeDisconnected(_ conn: Int) {
@@ -80,7 +108,7 @@ actor Hub {
         broadcastProbes()
     }
 
-    func probeMessage(_ conn: Int, text: String) {
+    func probeMessage(_ conn: Int, text: String) async {
         log?.write(Data(text.utf8) + Data("\n".utf8))
         guard let m = try? decoder.decode(ScoutMessage.self, from: Data(text.utf8)) else { return }
         let d = m.data
@@ -91,12 +119,20 @@ actor Hub {
                 conn: conn, udid: m.udid, bundleId: d["bundleId"]?.string ?? "?",
                 appVersion: d["appVersion"]?.string ?? "", appBuild: d["appBuild"]?.string ?? "",
                 osVersion: d["osVersion"]?.string ?? "", pid: Int(d["pid"]?.number ?? 0),
-                connectedAt: m.ts, hooks: hooks)
+                connectedAt: m.ts, hooks: hooks, device: d["device"]?.string ?? "")
             // A reconnect of the same app run keeps its count.
             info.dropped = droppedByRun[Self.runKey(info)] ?? 0
             probes[conn] = info
             print("[host] probe hello \(probes[conn]!.bundleId) \(m.udid) pid \(probes[conn]!.pid)")
             broadcastProbes()
+            if let recorder { await recorder.probeHello(udid: m.udid, bundleId: info.bundleId) }
+        case "input.press":
+            // Unknown keys or malformed data are ignored; the target is optional.
+            guard let recorder, let key = d["key"]?.string.flatMap(RemoteKey.init(rawValue:)) else { break }
+            let target = d["target"].flatMap { try? decoder.decode(StepTarget.self, from: encoder.encode($0)) }
+            await recorder.press(udid: m.udid, key: key, target: target, ts: m.ts)
+        case "focus.changed":
+            if let recorder { await recorder.focusChanged(udid: m.udid) }
         case "probe.pong":
             print("[host] probe pong \(probes[conn]?.bundleId ?? "?")")
         case "net.response":
@@ -198,7 +234,8 @@ actor Hub {
         nextConn += 1
         clients[id] = cont
         cont.yield(encode(UIEvent(t: "snapshot", rows: store.rows, probes: Array(probes.values),
-                                  events: ana.events, states: Array(ana.states.values))))
+                                  events: ana.events, states: Array(ana.states.values),
+                                  recording: recording)))
         return (id, stream)
     }
 
@@ -273,6 +310,12 @@ actor Hub {
 
     private func encode(_ e: UIEvent) -> String {
         (try? String(decoding: encoder.encode(e), as: UTF8.self)) ?? "{}"
+    }
+}
+
+extension Hub: ProbeLink {
+    func send(udid: String, bundleId: String, type: String) async -> Bool {
+        send(udid: udid, bundleId: bundleId, type: type, data: .object([:]))
     }
 }
 

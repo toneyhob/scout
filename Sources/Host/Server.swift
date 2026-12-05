@@ -2,6 +2,7 @@ import Foundation
 import Hummingbird
 import HummingbirdWebSocket
 import Shared
+import UITest
 
 struct ServerOptions {
     var port: Int = 7420
@@ -10,6 +11,8 @@ struct ServerOptions {
     var probeDir: String = "build"
     var buildRoots: [String] = []
     var logPath: String?
+    /// Where UI tests are stored.
+    var testRoot: URL = TestStore.defaultRoot
 }
 
 struct Items<T: Codable & Sendable>: ResponseEncodable {
@@ -40,7 +43,28 @@ struct ProbeCommandRequest: Decodable { var udid: String; var bundleId: String; 
 struct ClearRequest: Decodable { var udid: String? }
 struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
+struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
+struct RecordStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String }
+
 extension Detail: ResponseEncodable {}
+extension UITestCase: ResponseEncodable {}
+
+/// Maps store and recorder errors to the HTTP answers of the UI test API.
+func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch TestStoreError.notFound {
+        throw HTTPError(.notFound, message: "ไม่พบ test นี้")
+    } catch TestStoreError.invalidId {
+        throw HTTPError(.badRequest, message: "id ไม่ถูกต้อง")
+    } catch RecorderError.alreadyRecording {
+        throw HTTPError(.conflict, message: "กำลังบันทึกอยู่แล้ว")
+    } catch RecorderError.appDidNotConnect {
+        throw HTTPError(.gatewayTimeout, message: "แอปไม่เชื่อมต่อภายใน 15 วินาที — ลองเปิดแอปใหม่ผ่าน SCOUT")
+    } catch RecorderError.notRecording {
+        throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่")
+    }
+}
 
 /// Host server (Hummingbird, 127.0.0.1 only): serves the Web UI, the REST API,
 /// `/ws/probe` for Probes inside apps and `/ws/ui` for browsers.
@@ -54,6 +78,15 @@ enum Server {
             let platform = runtime.hasPrefix("tvOS") ? "tvos" : runtime.hasPrefix("iOS") ? "ios" : nil
             return platform.map { probeDir.appendingPathComponent("\($0)/ScoutProbe.dylib").path }
         }
+        let store = TestStore(root: opt.testRoot)
+        // Recorder changes reach the Hub through one stream, so the Web sees them in order.
+        let (recordingChanges, recordingSink) = AsyncStream<RecordingState?>.makeStream()
+        let recorder = Recorder(store: store, link: hub, shots: SnapshotScreenshotter(),
+                                onChange: { recordingSink.yield($0) })
+        await hub.attach(recorder)
+        let recordingPump = Task { for await s in recordingChanges { await hub.recordingChanged(s) } }
+        defer { recordingPump.cancel() }
+
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
 
@@ -104,54 +137,79 @@ enum Server {
         api.get("builds") { _, _ in Items(items: Simctl.findBuilds(in: opt.buildRoots)) }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
-                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
-            }
-            guard let probe = probePath(runtime: sim.runtime) else {
-                throw HTTPError(.badRequest, message: "SCOUT รองรับเฉพาะ tvOS และ iOS Simulator (เครื่องนี้เป็น \(sim.runtime))")
-            }
-            guard FileManager.default.fileExists(atPath: probe) else {
-                throw HTTPError(.internalServerError, message: "ไม่พบ ScoutProbe.dylib ที่ \(probe) — รัน scripts/build-probe.sh")
-            }
-            var bundleId = r.bundleId
-            try await Simctl.boot(r.udid)
-            await Simctl.showWindow(r.udid)
-            if let path = r.appPath, !path.isEmpty {
-                guard let info = Simctl.appInfo(at: path) else {
-                    throw HTTPError(.badRequest, message: "ไม่ใช่ไฟล์ .app ที่ถูกต้อง: \(path)")
-                }
-                try await Simctl.simctl(["install", r.udid, path])
-                bundleId = info.bundleId
-            }
-            guard let bundleId else { throw HTTPError(.badRequest, message: "ต้องระบุแอป") }
-            if r.clear ?? false {
-                await hub.clear(udid: r.udid)
-                await hub.clearAnalytics(udid: r.udid)
-            }
-            _ = try? await Simctl.simctl(["terminate", r.udid, bundleId])
-            var args = ["launch", r.udid, bundleId]
-            // Debug mode sticks across launches until the app is started with -FIRDebugDisabled,
-            // so an unticked launch turns it off explicitly.
-            args.append(r.firebaseDebug ?? false ? "-FIRAnalyticsDebugEnabled" : "-FIRDebugDisabled")
-            let out = try await Simctl.simctl(args, env: [
-                "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probe,
-                "SIMCTL_CHILD_SCOUT_HOST_PORT": String(opt.port),
-            ])
-            // "com.example.app: 1234"
-            let pid = out.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            // Automatic Firebase events (session_start, user_engagement) never pass the hook;
-            // with debug mode on, the SDK logs them, so read that log for this run.
-            if r.firebaseDebug ?? false, let pid {
-                await firebaseLog.start(udid: r.udid, bundleId: bundleId, pid: pid)
-            } else {
-                await firebaseLog.stop(udid: r.udid)
-            }
-            return LaunchResult(bundleId: bundleId, pid: pid)
+            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
             try await Simctl.simctl(["terminate", r.udid, r.bundleId ?? ""])
             return HTTPResponse.Status.noContent
+        }
+
+        // MARK: UI tests and recording
+        api.get("tests") { req, _ in
+            guard let bundleId = req.uri.queryParameters.get("bundleId") else {
+                throw HTTPError(.badRequest, message: "ต้องระบุแอป")
+            }
+            return try await mapTestError { Items(items: try store.list(bundleId: bundleId)) }
+        }
+        api.post("tests") { req, ctx in
+            let r = try await req.decode(as: CreateTestRequest.self, context: ctx)
+            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+            }
+            // "tvOS 27.0" → platform "tvOS", osVersion "27.0"
+            let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+            let device = await hub.isConnected(udid: r.udid, bundleId: r.bundleId)?.device
+            return try await mapTestError {
+                try store.create(name: r.name, bundleId: r.bundleId, platform: parts.first ?? sim.runtime,
+                                 device: device.flatMap { $0.isEmpty ? nil : $0 } ?? sim.name,
+                                 osVersion: parts.count > 1 ? parts[1] : "")
+            }
+        }
+        api.get("tests/:bundleId/:id") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { try store.load(bundleId: bundleId, id: id) }
+        }
+        api.put("tests/:bundleId/:id") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let t = try await req.decode(as: UITestCase.self, context: ctx)
+            guard t.bundleId == bundleId, t.id == id else {
+                throw HTTPError(.badRequest, message: "id ไม่ตรงกับ URL")
+            }
+            try await mapTestError {
+                _ = try store.load(bundleId: bundleId, id: id)
+                try store.save(t)
+            }
+            return HTTPResponse.Status.noContent
+        }
+        api.delete("tests/:bundleId/:id") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
+            return HTTPResponse.Status.noContent
+        }
+        api.get("tests/:bundleId/:id/steps/:stepId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let stepId = try ctx.parameters.require("stepId")
+            let url = try await mapTestError { try store.stepImageURL(bundleId: bundleId, testId: id, stepId: stepId) }
+            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "ไม่พบรูปของ step นี้") }
+            var headers = HTTPFields()
+            headers[.contentType] = "image/png"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+        }
+        api.post("record/start") { req, ctx in
+            let r = try await req.decode(as: RecordStartRequest.self, context: ctx)
+            try await mapTestError {
+                _ = try store.load(bundleId: r.bundleId, id: r.testId)
+                try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
+                    _ = try await Launcher.launch(
+                        LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: false),
+                        hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                }
+            }
+            return HTTPResponse.Status.noContent
+        }
+        api.post("record/stop") { _, _ in
+            try await mapTestError { try await recorder.stop() }
         }
 
         // Debug route for the command channel.
