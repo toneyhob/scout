@@ -34,8 +34,9 @@ struct UIEvent: Encodable {
     var events: [AnaEvent]? = nil
     var states: [AnaState]? = nil
     var recording: RecordingState? = nil
+    var run: RunProgress? = nil
 
-    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording }
+    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording, run }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -47,6 +48,8 @@ struct UIEvent: Encodable {
         try c.encodeIfPresent(states, forKey: .states)
         // An ended recording is sent as an explicit null.
         if t == "recording" || t == "snapshot" { try c.encode(recording, forKey: .recording) }
+        // So is an ended run queue.
+        if t == "run" || t == "snapshot" { try c.encode(run, forKey: .run) }
     }
 }
 
@@ -70,6 +73,7 @@ actor Hub {
     private let log: FileHandle?
     private var recorder: Recorder?
     private var recording: RecordingState?
+    private var run: RunProgress?
     /// Requests that started but have no response yet, by connection and reqId.
     private var inFlightByConn: [Int: [String: (udid: String, url: String, host: String, path: String)]] = [:]
     private var lastFocus: [String: Double] = [:]
@@ -110,6 +114,11 @@ actor Hub {
     func recordingChanged(_ s: RecordingState?) {
         recording = s
         broadcast(UIEvent(t: "recording", recording: s))
+    }
+
+    func runChanged(_ p: RunProgress?) {
+        run = p
+        broadcast(UIEvent(t: "run", run: p))
     }
 
     func probeDisconnected(_ conn: Int) {
@@ -316,7 +325,7 @@ actor Hub {
         clients[id] = cont
         cont.yield(encode(UIEvent(t: "snapshot", rows: store.rows, probes: Array(probes.values),
                                   events: ana.events, states: Array(ana.states.values),
-                                  recording: recording)))
+                                  recording: recording, run: run)))
         return (id, stream)
     }
 

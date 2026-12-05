@@ -1,14 +1,34 @@
 import Foundation
+import Hummingbird
 import UITest
 
 protocol ReplayDriver: Sendable {
     func press(_ key: RemoteKey) async throws -> Int
 }
 
+protocol DriverStopping: Sendable {
+    func stop() async
+}
+
+protocol DriverFactory: Sendable {
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping
+}
+
 /// `Driver` as a `ReplayDriver`, with the driver's default press timeout.
-struct DriverReplayAdapter: ReplayDriver {
+struct DriverReplayAdapter: ReplayDriver, DriverStopping {
     let driver: Driver
     func press(_ key: RemoteKey) async throws -> Int { try await driver.press(key) }
+    func stop() async { await driver.stop() }
+}
+
+/// Starts the shared `Driver` against the app installed on the simulator.
+struct SimulatorDriverFactory: DriverFactory {
+    let driver: Driver
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
+        let app = try await Simctl.appContainer(udid: udid, bundleId: bundleId)
+        try await driver.start(udid: udid, bundleId: bundleId, platform: .tvOS, targetApp: app)
+        return DriverReplayAdapter(driver: driver)
+    }
 }
 
 protocol ReplaySignals: Sendable {
@@ -32,18 +52,87 @@ protocol AppRelauncher: Sendable {
 
 enum RunnerError: Error { case busy, notRunning, appDidNotConnect, probeTooOld, unsupportedPlatform }
 
-/// Replays a recorded UI test: relaunch, then per step check focus, press, wait to settle and screenshot.
+/// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
+/// A queue plays one or more tests with one driver; one queue at a time.
 actor Runner {
     private let store: TestStore
     private let signals: ReplaySignals
     private let launcher: AppRelauncher
     private let shots: Screenshotter
     private let now: @Sendable () -> Double
+    /// The running queue; nil when idle.
+    private(set) var progress: RunProgress?
+    private var onProgress: (@Sendable (RunProgress?) -> Void)?
+    private var stopped = false
 
     init(store: TestStore, signals: ReplaySignals, launcher: AppRelauncher, shots: Screenshotter,
          now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         self.store = store; self.signals = signals; self.launcher = launcher
         self.shots = shots; self.now = now
+    }
+
+    /// Starts a queue on its own task and returns at once; throws `.busy` while one runs.
+    func start(udid: String, bundleId: String, tests: [UITestCase], device: String, osVersion: String,
+               firebaseDebug: Bool, drivers: DriverFactory,
+               onProgress: @escaping @Sendable (RunProgress?) -> Void) throws {
+        guard progress == nil else { throw RunnerError.busy }
+        stopped = false
+        self.onProgress = onProgress
+        progress = RunProgress(udid: udid, bundleId: bundleId, queue: tests.map(\.id))
+        onProgress(progress)
+        Task {
+            await runQueue(tests, udid: udid, bundleId: bundleId, device: device, osVersion: osVersion,
+                           firebaseDebug: firebaseDebug, drivers: drivers)
+        }
+    }
+
+    /// The test being played ends `.stopped` before its next step; the tests after it are not played.
+    func stop() throws {
+        guard progress != nil else { throw RunnerError.notRunning }
+        stopped = true
+    }
+
+    private func runQueue(_ tests: [UITestCase], udid: String, bundleId: String, device: String, osVersion: String,
+                          firebaseDebug: Bool, drivers: DriverFactory) async {
+        let driver: ReplayDriver & DriverStopping
+        do {
+            driver = try await drivers.start(udid: udid, bundleId: bundleId)
+        } catch {
+            let message = (error as? DriverError)?.message ?? String(describing: error)
+            for test in tests {
+                let run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
+                                  device: device, osVersion: osVersion, startedAt: now(), finishedAt: now(),
+                                  status: .error, error: message, steps: test.steps.map { RunStep(stepId: $0.id) })
+                try? store.saveRun(run)
+            }
+            end()
+            return
+        }
+
+        for (i, test) in tests.enumerated() where !stopped {
+            update { $0.index = i; $0.phase = .launching; $0.current = nil }
+            // `play` runs on this actor and calls `onUpdate` synchronously, so the update can touch actor state.
+            let run = await play(test: test, udid: udid, device: device, osVersion: osVersion,
+                                 firebaseDebug: firebaseDebug, driver: driver, isStopped: { await self.stopped },
+                                 onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } })
+            update { $0.finished[test.id] = run.summary }
+        }
+        await driver.stop()
+        end()
+    }
+
+    /// Changes the running queue's progress and reports it; does nothing when no queue runs.
+    private func update(_ change: (inout RunProgress) -> Void) {
+        guard var p = progress else { return }
+        change(&p)
+        progress = p
+        onProgress?(p)
+    }
+
+    private func end() {
+        progress = nil
+        onProgress?(nil)
+        onProgress = nil
     }
 
     /// Never throws: a run that could not start ends `.error` with its steps still `.pending`. The run is saved at the end.
@@ -65,6 +154,7 @@ actor Runner {
             return finish(&run, .error, error: Self.launchMessage(error), onUpdate: onUpdate)
         }
         _ = await wait(udid: udid, after: now(), timeout: s.launchTimeout, settings: s)
+        update { $0.phase = .playing }
 
         for (i, step) in test.steps.enumerated() {
             let stepStart = now()
@@ -179,6 +269,8 @@ actor Runner {
         switch error {
         case RunnerError.appDidNotConnect: return "แอปไม่เชื่อมต่อภายในเวลาที่กำหนด"
         case RunnerError.probeTooOld: return "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วลองใหม่"
+        // Launcher answers with Thai HTTP errors.
+        case let e as HTTPError: return "เปิดแอปไม่สำเร็จ: \(e.body ?? "")"
         default: return String(describing: error)
         }
     }

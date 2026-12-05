@@ -50,12 +50,14 @@ struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
 struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
 struct RecordStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String; var firebaseDebug: Bool? }
+struct RunStartRequest: Decodable { var udid: String; var bundleId: String; var testIds: [String]?; var firebaseDebug: Bool? }
 
 /// The app could not be launched for a recording; wraps the launcher's own error.
 struct LaunchFailed: Error { var underlying: Error }
 
 extension Detail: ResponseEncodable {}
 extension UITestCase: ResponseEncodable {}
+extension TestRun: ResponseEncodable {}
 
 /// Maps store and recorder errors to the HTTP answers of the UI test API.
 func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
@@ -73,6 +75,39 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
         throw HTTPError(.conflict, message: "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วเปิดแอปใหม่ผ่าน SCOUT")
     } catch RecorderError.notRecording {
         throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่")
+    }
+}
+
+/// Maps run queue errors to the HTTP answers of the run API.
+func mapRunError<T>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch RunnerError.busy {
+        throw HTTPError(.conflict, message: "กำลังเล่น test อยู่")
+    } catch RunnerError.notRunning {
+        throw HTTPError(.conflict, message: "ไม่ได้เล่นอยู่")
+    }
+}
+
+/// Relaunches the app through `Launcher` for a replay and waits for the new run's probe.
+struct LauncherRelauncher: AppRelauncher {
+    let hub: Hub
+    let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
+
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws {
+        let launched = try await launch(LaunchRequest(udid: udid, bundleId: bundleId, appPath: nil, clear: false,
+                                                      firebaseDebug: firebaseDebug))
+        let deadline = ContinuousClock.now + .seconds(15)
+        var probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
+        // The old run's probe can still be connected for a moment; wait for the new pid.
+        while probe == nil || probe?.pid != launched.pid {
+            guard ContinuousClock.now < deadline else { throw RunnerError.appDidNotConnect }
+            try? await Task.sleep(for: .milliseconds(100))
+            probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
+        }
+        guard probe?.replay == true else { throw RunnerError.probeTooOld }
+        _ = await hub.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
+        _ = await hub.send(udid: udid, bundleId: bundleId, type: "cmd.watch.start")
     }
 }
 
@@ -101,6 +136,22 @@ enum Server {
             builder: DriverBuilder(sourceDir: URL(fileURLWithPath: opt.driverDir).standardizedFileURL,
                                    cacheRoot: opt.driverCache, developerDir: "", runner: SystemCommandRunner()),
             spawner: XcodebuildSpawner(), port: opt.port)
+        let drivers = SimulatorDriverFactory(driver: driver)
+        // Like recording changes, run progress reaches the Hub through one stream to keep its order.
+        let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
+        let runner = Runner(
+            store: store, signals: hub,
+            launcher: LauncherRelauncher(hub: hub, launch: { r in
+                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+            }),
+            shots: SnapshotScreenshotter())
+        let runPump = Task { for await p in runChanges { await hub.runChanged(p) } }
+        defer { runPump.cancel() }
+        /// True when the test is in the running queue.
+        @Sendable func isQueued(bundleId: String, id: String) async -> Bool {
+            guard let p = await runner.progress else { return false }
+            return p.bundleId == bundleId && p.queue.contains(id)
+        }
 
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
@@ -207,6 +258,9 @@ enum Server {
             if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
                 throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
             }
+            if await isQueued(bundleId: bundleId, id: id) {
+                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+            }
             guard t.bundleId == bundleId, t.id == id else {
                 throw HTTPError(.badRequest, message: "id ไม่ตรงกับ URL")
             }
@@ -220,6 +274,9 @@ enum Server {
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
                 throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+            }
+            if await isQueued(bundleId: bundleId, id: id) {
+                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
             }
             try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
             return HTTPResponse.Status.noContent
@@ -235,6 +292,9 @@ enum Server {
         }
         api.post("record/start") { req, ctx in
             let r = try await req.decode(as: RecordStartRequest.self, context: ctx)
+            if await runner.progress != nil {
+                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+            }
             do {
                 try await mapTestError {
                     _ = try store.load(bundleId: r.bundleId, id: r.testId)
@@ -255,6 +315,57 @@ enum Server {
         }
         api.post("record/stop") { _, _ in
             try await mapTestError { try await recorder.stop() }
+        }
+
+        // MARK: Replay
+        api.post("run/start") { req, ctx in
+            let r = try await req.decode(as: RunStartRequest.self, context: ctx)
+            if await recorder.state != nil {
+                throw HTTPError(.conflict, message: "กำลังบันทึกอยู่ — หยุดบันทึกก่อน")
+            }
+            let tests = try await mapTestError {
+                let ids = try r.testIds.flatMap { $0.isEmpty ? nil : $0 } ?? store.list(bundleId: r.bundleId).map(\.id)
+                return try ids.map { try store.load(bundleId: r.bundleId, id: $0) }
+            }
+            guard !tests.isEmpty else { throw HTTPError(.badRequest, message: "ยังไม่มี test ของแอปนี้") }
+            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+            }
+            // "tvOS 27.0" → "27.0"
+            let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+            let device = await hub.replayProbe(udid: r.udid, bundleId: r.bundleId)?.device
+            try await mapRunError {
+                try await runner.start(udid: r.udid, bundleId: r.bundleId, tests: tests,
+                                       device: device.flatMap { $0.isEmpty ? nil : $0 } ?? sim.name,
+                                       osVersion: parts.count > 1 ? parts[1] : "",
+                                       firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
+                                       onProgress: { runSink.yield($0) })
+            }
+            return HTTPResponse.Status.noContent
+        }
+        api.post("run/stop") { _, _ in
+            try await mapRunError { try await runner.stop() }
+            return HTTPResponse.Status.noContent
+        }
+        api.get("tests/:bundleId/:id/runs") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { Items(items: try store.listRuns(bundleId: bundleId, testId: id)) }
+        }
+        api.get("tests/:bundleId/:id/runs/:runId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId")
+            return try await mapTestError { try store.loadRun(bundleId: bundleId, testId: id, runId: runId) }
+        }
+        api.get("tests/:bundleId/:id/runs/:runId/steps/:stepId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId"), stepId = try ctx.parameters.require("stepId")
+            let url = try await mapTestError {
+                try store.runImageURL(bundleId: bundleId, testId: id, runId: runId, stepId: stepId)
+            }
+            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "ไม่พบรูปของ step นี้") }
+            var headers = HTTPFields()
+            headers[.contentType] = "image/png"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
         }
 
         // Debug route for the command channel.

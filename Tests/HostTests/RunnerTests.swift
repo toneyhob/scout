@@ -72,6 +72,48 @@ final class Updates: @unchecked Sendable {
     func add(_ r: TestRun) { lock.withLock { _all.append(r) } }
 }
 
+/// A driver for queue tests: counts stops and can run a hook inside a press.
+final class FakeQueueDriver: ReplayDriver, DriverStopping, @unchecked Sendable {
+    let inner = FakeDriver()
+    private let lock = NSLock()
+    private var _stops = 0
+    private var _onPress: (@Sendable () async -> Void)?
+    var stops: Int { lock.withLock { _stops } }
+    var keys: [RemoteKey] { inner.keys }
+    func set(onPress: @escaping @Sendable () async -> Void) { lock.withLock { _onPress = onPress } }
+    func press(_ key: RemoteKey) async throws -> Int {
+        let n = try await inner.press(key)
+        if let hook = lock.withLock({ _onPress }) { await hook() }
+        return n
+    }
+    func stop() async { lock.withLock { _stops += 1 } }
+}
+
+final class FakeDriverFactory: DriverFactory, @unchecked Sendable {
+    let driver = FakeQueueDriver()
+    let error: Error?
+    let delay: Duration
+    private let lock = NSLock()
+    private var _starts = 0
+    init(error: Error? = nil, delay: Duration = .zero) { self.error = error; self.delay = delay }
+    var starts: Int { lock.withLock { _starts } }
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
+        lock.withLock { _starts += 1 }
+        try? await Task.sleep(for: delay)
+        if let error { throw error }
+        return driver
+    }
+}
+
+final class RunProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _all: [RunProgress?] = []
+    var all: [RunProgress?] { lock.withLock { _all } }
+    func add(_ p: RunProgress?) { lock.withLock { _all.append(p) } }
+    /// True once the queue reported its end (a nil after at least one value).
+    var ended: Bool { lock.withLock { _all.count > 1 && _all.last! == nil } }
+}
+
 final class RunnerTests: XCTestCase {
     var root: URL!
     var store: TestStore!
@@ -256,5 +298,124 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps[0].events, ["screen_view"])
         XCTAssertNotNil(run.steps[0].durationMs)
         XCTAssertNotNil(run.steps[0].startedAt)
+    }
+
+    // MARK: Queue
+
+    private func makeRunner(launcher: FakeLauncher = FakeLauncher()) -> Runner {
+        Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
+    }
+
+    private func startQueue(_ runner: Runner, _ tests: [UITestCase], factory: FakeDriverFactory,
+                            log: RunProgressLog) async throws {
+        try await runner.start(udid: udid, bundleId: bundle, tests: tests, device: "Apple TV", osVersion: "27.0",
+                               firebaseDebug: false, drivers: factory, onProgress: { log.add($0) })
+    }
+
+    private func waitForEnd(_ log: RunProgressLog, timeout: Double = 5) async throws {
+        let deadline = testClock() + timeout
+        while !log.ended {
+            if testClock() >= deadline { XCTFail("queue did not end"); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testQueuePlaysEveryTestWithOneDriver() async throws {
+        let t1 = try makeTest([step("a", .down)]), t2 = try makeTest([step("b", .up)])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        let runner = makeRunner()
+        try await startQueue(runner, [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(factory.starts, 1)
+        XCTAssertEqual(factory.driver.stops, 1)
+        XCTAssertEqual(factory.driver.keys, [.down, .up])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t1.id).map(\.status), [.passed])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t2.id).map(\.status), [.passed])
+        XCTAssertNil(log.all.last!)
+        let progress = await runner.progress
+        XCTAssertNil(progress)
+    }
+
+    func testFailedTestDoesNotStopQueue() async throws {
+        let t1 = try makeTest([step("a", .select, label: "Watch Now")]), t2 = try makeTest([step("b", .down)])
+        signals.set(snapshots: [snapshot("Play")])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        try await startQueue(makeRunner(), [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t1.id).map(\.status), [.failed])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t2.id).map(\.status), [.passed])
+        XCTAssertEqual(factory.driver.keys, [.down])
+    }
+
+    func testDriverFailureMarksEveryQueuedTestError() async throws {
+        let t1 = try makeTest([step("a", .down), step("b", .down)]), t2 = try makeTest([step("c", .up)])
+        let factory = FakeDriverFactory(error: DriverError.didNotConnect("log")), log = RunProgressLog()
+        let launcher = FakeLauncher()
+        try await startQueue(makeRunner(launcher: launcher), [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        for t in [t1, t2] {
+            let summaries = try store.listRuns(bundleId: bundle, testId: t.id)
+            XCTAssertEqual(summaries.map(\.status), [.error])
+            let run = try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id)
+            XCTAssertTrue(run.error?.contains("log") ?? false)
+            XCTAssertEqual(run.steps.map(\.status), t.steps.map { _ in .pending })
+            XCTAssertNotNil(run.finishedAt)
+        }
+        XCTAssertEqual(launcher.calls, 0)
+        XCTAssertNil(log.all.last!)
+    }
+
+    func testSecondStartWhileBusyThrows() async throws {
+        let t1 = try makeTest([step("a", .down)])
+        let factory = FakeDriverFactory(delay: .milliseconds(300)), log = RunProgressLog()
+        let runner = makeRunner()
+        try await startQueue(runner, [t1], factory: factory, log: log)
+        do {
+            try await startQueue(runner, [t1], factory: factory, log: RunProgressLog())
+            XCTFail("expected busy")
+        } catch RunnerError.busy {}
+        try await waitForEnd(log)
+        XCTAssertEqual(factory.starts, 1)
+    }
+
+    func testStopEndsQueueAndStopsDriver() async throws {
+        let t1 = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let t2 = try makeTest([step("d", .up)])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        let runner = makeRunner()
+        factory.driver.set(onPress: { try? await runner.stop() })
+        try await startQueue(runner, [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        let summaries = try store.listRuns(bundleId: bundle, testId: t1.id)
+        XCTAssertEqual(summaries.map(\.status), [.stopped])
+        let run = try store.loadRun(bundleId: bundle, testId: t1.id, runId: summaries[0].id)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .skipped, .skipped])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t2.id).count, 0)
+        XCTAssertEqual(factory.driver.keys, [.down])
+        XCTAssertEqual(factory.driver.stops, 1)
+        do {
+            try await runner.stop()
+            XCTFail("expected notRunning")
+        } catch RunnerError.notRunning {}
+    }
+
+    func testProgressReportsPhasesAndFinished() async throws {
+        let t1 = try makeTest([step("a", .down)]), t2 = try makeTest([step("b", .up)])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        try await startQueue(makeRunner(), [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        let all = log.all.compactMap { $0 }
+        XCTAssertEqual(all.first?.queue, [t1.id, t2.id])
+        var phases: [RunPhase] = []
+        for p in all where p.index == 0 && phases.last != p.phase { phases.append(p.phase) }
+        XCTAssertEqual(phases, [.preparing, .launching, .playing])
+        XCTAssertTrue(all.contains { $0.index == 0 && $0.current?.steps.first?.status == .passed })
+        XCTAssertEqual(all.last?.finished[t1.id]?.status, .passed)
+        XCTAssertEqual(all.last?.finished[t2.id]?.status, .passed)
     }
 }
