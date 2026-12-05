@@ -4,6 +4,7 @@
   import Header from './components/Header.svelte'
   import FirebaseView from './components/FirebaseView.svelte'
   import NetworkView from './components/NetworkView.svelte'
+  import UITestsView from './components/UITestsView.svelte'
   import Sidebar from './components/Sidebar.svelte'
   import { cubicOut } from 'svelte/easing'
   import { slide } from 'svelte/transition'
@@ -17,7 +18,8 @@
     easing: cubicOut,
   })
 
-  let tab = $state(localStorage.getItem('scout.tab') === 'firebase' ? 'firebase' : 'network')
+  const savedTab = localStorage.getItem('scout.tab')
+  let tab = $state(savedTab === 'firebase' || savedTab === 'uitests' ? savedTab : 'network')
   $effect(() => localStorage.setItem('scout.tab', tab))
 
   net.connect()
@@ -45,7 +47,7 @@
       <nav class="seg tabs" aria-label="Inspector">
         <button aria-pressed={tab === 'network'} onclick={() => (tab = 'network')}>Network</button>
         <button aria-pressed={tab === 'firebase'} onclick={() => (tab = 'firebase')}>Firebase Events</button>
-        <button disabled title="อยู่ในแผน Phase 1 — ยังไม่ได้ทำ">Snapshots · เร็วๆ นี้</button>
+        <button aria-pressed={tab === 'uitests'} onclick={() => (tab = 'uitests')}>UI Tests</button>
       </nav>
 
       <div class="body">
@@ -57,8 +59,10 @@
         {/if}
         {#if tab === 'network'}
           <NetworkView udid={s.udid} bundleId={s.bundleId} />
-        {:else}
+        {:else if tab === 'firebase'}
           <FirebaseView udid={s.udid} bundleId={s.bundleId} />
+        {:else}
+          <UITestsView />
         {/if}
       </div>
     </section>

@@ -1,4 +1,4 @@
-import type { AppBuild, AppStatus, Detail, InstalledApp, Simulator } from './types'
+import type { AppBuild, AppStatus, Detail, InstalledApp, Simulator, TestSummary, UITestCase } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -20,6 +20,9 @@ const post = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+const enc = encodeURIComponent
+const testPath = (bundleId: string, id: string) => `/api/tests/${enc(bundleId)}/${enc(id)}`
+
 export const api = {
   simulators: () => request<{ items: Simulator[] }>('/api/simulators').then((r) => r.items),
   apps: (udid: string) => request<{ items: InstalledApp[] }>(`/api/simulators/${udid}/apps`).then((r) => r.items),
@@ -35,5 +38,19 @@ export const api = {
     const res = await fetch('/api/har', post({ ids, mask }))
     if (!res.ok) throw new Error(await res.text())
     return res.blob()
+  },
+  tests: {
+    list: (bundleId: string) => request<{ items: TestSummary[] }>(`/api/tests?bundleId=${enc(bundleId)}`).then((r) => r.items),
+    create: (body: { name: string; bundleId: string; udid: string }) => request<UITestCase>('/api/tests', post(body)),
+    get: (bundleId: string, id: string) => request<UITestCase>(testPath(bundleId, id)),
+    save: (t: UITestCase) =>
+      request<void>(testPath(t.bundleId, t.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }),
+    remove: (bundleId: string, id: string) => request<void>(testPath(bundleId, id), { method: 'DELETE' }),
+    /** Step ids are unique, so the URL never needs a cache buster. */
+    stepImage: (bundleId: string, id: string, stepId: string) => `${testPath(bundleId, id)}/steps/${enc(stepId)}`,
+  },
+  record: {
+    start: (body: { udid: string; bundleId: string; testId: string }) => request<void>('/api/record/start', post(body)),
+    stop: () => request<UITestCase>('/api/record/stop', { method: 'POST' }),
   },
 }

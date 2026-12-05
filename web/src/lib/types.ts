@@ -101,3 +101,58 @@ export interface AnaState {
   defaultParams?: Record<string, unknown>
   updatedAt: number
 }
+
+export type RemoteKey = 'up' | 'down' | 'left' | 'right' | 'select' | 'menu' | 'playPause'
+
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface StepTarget {
+  identifier?: string
+  label?: string
+  frame: Rect
+}
+
+export interface Step {
+  id: string
+  action: { press: RemoteKey }
+  /** The element focused before the press. */
+  target?: StepTarget
+  /** Whether the step's image exists on the Host. */
+  screenshot: boolean
+  ts: number
+}
+
+export interface UITestCase {
+  schema: number
+  id: string
+  name: string
+  bundleId: string
+  platform: string
+  device: string
+  osVersion: string
+  createdAt: number
+  updatedAt: number
+  steps: Step[]
+}
+
+export interface TestSummary {
+  id: string
+  name: string
+  bundleId: string
+  stepCount: number
+  updatedAt: number
+}
+
+/** The recording in progress; `steps` are the live session steps, not yet saved into the test's list. */
+export interface RecordingState {
+  udid: string
+  bundleId: string
+  testId: string
+  connected: boolean
+  steps: Step[]
+}
