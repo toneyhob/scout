@@ -25,6 +25,7 @@ final class Probe {
         hookStatus.merge(FirebaseHook.install()) { $1 }
         hookStatus.merge(ScreenHook.install()) { $1 }
         hookStatus.merge(InputHook.install()) { $1 }
+        _ = AXReader.available  // resolve the symbols now so hello can report capability
         log("hooks: \(hookStatus)")
 
         transport.onConnect = { [unowned self] in self.helloMessage() }

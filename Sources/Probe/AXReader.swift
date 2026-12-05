@@ -6,7 +6,8 @@ import UIKit
 
 /// Reads the accessibility tree and the focused frame. Everything here touches UIKit and must run on the main thread.
 enum AXReader {
-    private(set) static var available = false
+    /// True when the private automation symbols resolve. Nothing is switched on until `enable()` runs.
+    static let available: Bool = symbols() != nil
 
     private static let maxDepth = 80
     private static let maxVisited = 5000
@@ -15,15 +16,20 @@ enum AXReader {
     /// Returns false (never crashes) when the private symbols are missing.
     @discardableResult
     static func enable() -> Bool {
+        guard let (setAuto, setApp) = symbols() else { return false }
+        setAuto(true)
+        setApp(true)
+        return true
+    }
+
+    private typealias SetFn = @convention(c) (Bool) -> Void
+
+    private static func symbols() -> (SetFn, SetFn)? {
         guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
               let setAuto = dlsym(handle, "_AXSSetAutomationEnabled"),
               let setApp = dlsym(handle, "_AXSApplicationAccessibilitySetEnabled")
-        else { return false }
-        typealias SetFn = @convention(c) (Bool) -> Void
-        unsafeBitCast(setAuto, to: SetFn.self)(true)
-        unsafeBitCast(setApp, to: SetFn.self)(true)
-        available = true
-        return true
+        else { return nil }
+        return (unsafeBitCast(setAuto, to: SetFn.self), unsafeBitCast(setApp, to: SetFn.self))
     }
 
     static func nodes() -> [AXNode] {
