@@ -196,14 +196,17 @@ actor Runner {
             }
             var result = run.steps[i]
             result.startedAt = stepStart
+            var flushTime = 0.0
             await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver, focusReady: {
                 if let d = deferred {
+                    let t = now()
                     run.steps[d].screenshot = await captureStep(run, test, steps[d].id)
                     deferred = nil
+                    flushTime = now() - t
                 }
             })
-            // Press to settled: the checks and the screenshot do not count.
-            result.durationMs = Int(((now() - stepStart) * 1000).rounded())
+            // Press to settled: the checks and the previous step's deferred screenshot do not count.
+            result.durationMs = Int(((now() - stepStart - flushTime) * 1000).rounded())
 
             var checked: (requests: [RunRequest], events: [RunEvent])?
             if result.error == nil, !step.checks.isEmpty {

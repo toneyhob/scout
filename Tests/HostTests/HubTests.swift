@@ -149,6 +149,8 @@ final class HubTests: XCTestCase {
     func testParamTextFormats() {
         XCTAssertEqual(Hub.paramText(.number(1.0)), "1")
         XCTAssertEqual(Hub.paramText(.number(1.5)), "1.5")
+        XCTAssertEqual(Hub.paramText(.number(1234567.0)), "1234567")
+        XCTAssertEqual(Hub.paramText(.number(12.3456789)), "12.3456789")
         XCTAssertEqual(Hub.paramText(.bool(true)), "true")
         XCTAssertEqual(Hub.paramText(.null), "null")
         XCTAssertEqual(Hub.paramText(.string("abc")), "abc")

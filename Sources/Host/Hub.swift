@@ -313,7 +313,9 @@ actor Hub {
     static func paramText(_ v: JSONValue) -> String {
         switch v {
         case .string(let s): return s
-        case .number(let n): return String(format: "%g", n)
+        case .number(let n):
+            // %g would cut ids and prices to 6 significant digits.
+            return n == n.rounded() && abs(n) < 9_007_199_254_740_992 ? String(Int64(n)) : "\(n)"
         case .bool(let b): return b ? "true" : "false"
         case .null: return "null"
         case .array, .object:

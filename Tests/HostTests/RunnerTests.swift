@@ -400,6 +400,24 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
     }
 
+    private final class SlowFirstShots: Screenshotter, @unchecked Sendable {
+        func capture(udid: String, to url: URL) async throws {
+            if url.lastPathComponent.hasPrefix("a.") { try await Task.sleep(for: .milliseconds(200)) }
+            try Data([1]).write(to: url)
+        }
+    }
+
+    func testDeferredScreenshotIsNotCountedInNextStepDuration() async throws {
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: SlowFirstShots(), now: testClock)
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Watch Now")])
+        let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
+                                    driver: FakeDriver(), isStopped: { false }, onUpdate: { _ in })
+
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+        XCTAssertLessThan(try XCTUnwrap(run.steps[1].durationMs), 150)
+    }
+
     func testFocusFailureCopiesScreenshotToBothSteps() async throws {
         let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
         signals.set(snapshots: [snapshot("Play")])
