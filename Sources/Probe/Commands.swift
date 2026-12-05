@@ -9,6 +9,14 @@ enum Commands {
             switch m.type {
             case "cmd.ping":
                 Probe.shared.emit("probe.pong", [:])
+            case "cmd.ax.enable":
+                Probe.shared.emit("ax.enabled", ["ok": AXReader.enable()])
+            case "cmd.ax.snapshot":
+                Probe.shared.emit("ax.snapshot", ["nodes": InputHook.json(AXReader.nodes()), "focus": InputHook.json(AXReader.focusedFrame())])
+            case "cmd.record.start":
+                InputHook.recording = true
+            case "cmd.record.stop":
+                InputHook.recording = false
             default:
                 break
             }

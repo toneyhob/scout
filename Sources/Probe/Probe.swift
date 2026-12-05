@@ -24,6 +24,7 @@ final class Probe {
         hookStatus.merge(NetworkHook.install()) { $1 }
         hookStatus.merge(FirebaseHook.install()) { $1 }
         hookStatus.merge(ScreenHook.install()) { $1 }
+        hookStatus.merge(InputHook.install()) { $1 }
         log("hooks: \(hookStatus)")
 
         transport.onConnect = { [unowned self] in self.helloMessage() }
@@ -48,6 +49,7 @@ final class Probe {
             "pid": Int(getpid()),
             "probeVersion": Probe.version,
             "hooks": hookStatus,
+            "ax": AXReader.available ? "ok" : "unavailable",
         ]
         return ScoutMessage(udid: udid, type: "hello", data: JSONValue(any: data))
     }

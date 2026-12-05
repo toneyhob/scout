@@ -36,7 +36,7 @@ struct AppStatus: ResponseEncodable {
     var probeConnected: Bool
 }
 
-struct ProbeCommandRequest: Decodable { var udid: String; var bundleId: String }
+struct ProbeCommandRequest: Decodable { var udid: String; var bundleId: String; var type: String? }
 struct ClearRequest: Decodable { var udid: String? }
 struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
@@ -158,6 +158,16 @@ enum Server {
         api.post("probe/ping") { req, ctx in
             let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
             guard await hub.send(udid: r.udid, bundleId: r.bundleId, type: "cmd.ping") else {
+                throw HTTPError(.notFound, message: "แอปยังไม่เชื่อมต่อ")
+            }
+            return HTTPResponse.Status.noContent
+        }
+
+        // Debug route: send any `cmd.*` message to the probe, e.g. {"type":"cmd.record.start"}.
+        api.post("probe/cmd") { req, ctx in
+            let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
+            guard let type = r.type, type.hasPrefix("cmd."),
+                  await hub.send(udid: r.udid, bundleId: r.bundleId, type: type) else {
                 throw HTTPError(.notFound, message: "แอปยังไม่เชื่อมต่อ")
             }
             return HTTPResponse.Status.noContent
