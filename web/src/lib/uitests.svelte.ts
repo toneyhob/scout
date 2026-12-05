@@ -1,4 +1,5 @@
 import { api } from './api'
+import { session } from './session.svelte'
 import type { RecordingState, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -61,7 +62,7 @@ class UITests {
     this.busy = true
     this.error = ''
     try {
-      await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id })
+      await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, firebaseDebug: session.firebaseDebug })
     } catch (e) {
       this.error = message(e)
     } finally {
@@ -75,6 +76,8 @@ class UITests {
     this.error = ''
     try {
       const t = await api.record.stop()
+      // The WS `recording: null` may not have arrived yet; drop the live steps before the saved ones grow.
+      this.recording = null
       if (this.current?.id === t.id) this.current = t
       await this.load(this.bundleId, this.udid)
     } catch (e) {

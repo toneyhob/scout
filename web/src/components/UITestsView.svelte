@@ -12,7 +12,12 @@
 
   /** The running recording belongs to the open test: its live steps follow the saved ones. */
   const live = $derived(u.recording && u.current && u.recording.testId === u.current.id ? u.recording : null)
-  const steps = $derived([...(u.current?.steps ?? []), ...(live?.steps ?? [])])
+  const steps = $derived.by(() => {
+    const saved = u.current?.steps ?? []
+    const ids = new Set(saved.map((s) => s.id))
+    return [...saved, ...(live?.steps ?? []).filter((s) => !ids.has(s.id))]
+  })
+  const recText = $derived(u.recording?.connected ? 'กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย' : 'กำลังเปิดแอป…')
 
   /** Same text as AXMatch.describe on the Host. */
   function describe(step: Step): string {
@@ -33,7 +38,7 @@
 
 {#if u.recording && !live}
   <div class="note info rec">
-    <span>กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย</span>
+    <span>{recText}</span>
     <button class="btn sm primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
   </div>
 {/if}
@@ -73,7 +78,7 @@
           {/if}
         </div>
         {#if live}
-          <div class="note info">กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย</div>
+          <div class="note info">{recText}</div>
         {/if}
         <div class="steps">
           {#each steps as step, i (step.id)}

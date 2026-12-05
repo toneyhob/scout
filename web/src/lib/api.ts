@@ -50,7 +50,7 @@ export const api = {
     stepImage: (bundleId: string, id: string, stepId: string) => `${testPath(bundleId, id)}/steps/${enc(stepId)}`,
   },
   record: {
-    start: (body: { udid: string; bundleId: string; testId: string }) => request<void>('/api/record/start', post(body)),
+    start: (body: { udid: string; bundleId: string; testId: string; firebaseDebug: boolean }) => request<void>('/api/record/start', post(body)),
     stop: () => request<UITestCase>('/api/record/stop', { method: 'POST' }),
   },
 }
