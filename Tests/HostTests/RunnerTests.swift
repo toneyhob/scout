@@ -105,6 +105,13 @@ final class FakeDriverFactory: DriverFactory, @unchecked Sendable {
     }
 }
 
+final class StepLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _all: [String] = []
+    var all: [String] { lock.withLock { _all } }
+    func add(_ s: String) { lock.withLock { _all.append(s) } }
+}
+
 final class RunProgressLog: @unchecked Sendable {
     private let lock = NSLock()
     private var _all: [RunProgress?] = []
@@ -246,6 +253,15 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 1)
     }
 
+    func testLaunchCommandFailureGetsThaiPrefix() async throws {
+        let test = try makeTest([step("a", .down)])
+        let launcher = FakeLauncher(error: CommandError(description: "simctl launch failed: crashed"))
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "เปิดแอปไม่สำเร็จ: simctl launch failed: crashed")
+    }
+
     func testOldProbeIsRunError() async throws {
         let test = try makeTest([step("a", .down)])
         let run = await play(test, driver: FakeDriver(), launcher: FakeLauncher(error: RunnerError.probeTooOld))
@@ -306,7 +322,7 @@ final class RunnerTests: XCTestCase {
         Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
     }
 
-    private func startQueue(_ runner: Runner, _ tests: [UITestCase], factory: FakeDriverFactory,
+    private func startQueue(_ runner: Runner, _ tests: [UITestCase], factory: DriverFactory,
                             log: RunProgressLog) async throws {
         try await runner.start(udid: udid, bundleId: bundle, tests: tests, device: "Apple TV", osVersion: "27.0",
                                firebaseDebug: false, drivers: factory, onProgress: { log.add($0) })
@@ -384,6 +400,45 @@ final class RunnerTests: XCTestCase {
             XCTAssertEqual(summaries.map(\.status), [.error])
             XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id).error, expected)
         }
+    }
+
+    /// A real `SimulatorDriverFactory` whose simulator steps are fakes; its driver is never started.
+    private func simulatorFactory(boot: @escaping @Sendable (String) async throws -> Void,
+                                  appContainer: @escaping @Sendable (String, String) async throws -> String) -> SimulatorDriverFactory {
+        let driver = Driver(builder: DriverBuilder(sourceDir: root.appendingPathComponent("driver"),
+                                                   cacheRoot: root.appendingPathComponent("cache"),
+                                                   developerDir: "/Developer", runner: SystemCommandRunner()),
+                            spawner: XcodebuildSpawner(), port: 7420)
+        return SimulatorDriverFactory(driver: driver, boot: boot, appContainer: appContainer)
+    }
+
+    private func driverStartError(_ factory: DriverFactory) async throws -> String? {
+        let t = try makeTest([step("a", .down)])
+        let log = RunProgressLog()
+        try await startQueue(makeRunner(), [t], factory: factory, log: log)
+        try await waitForEnd(log)
+        let summaries = try store.listRuns(bundleId: bundle, testId: t.id)
+        XCTAssertEqual(summaries.map(\.status), [.error])
+        return try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id).error
+    }
+
+    func testSimulatorBootFailureGetsThaiError() async throws {
+        let factory = simulatorFactory(boot: { _ in throw CommandError(description: "simctl bootstatus failed: x") },
+                                       appContainer: { _, _ in XCTFail("container looked up"); return "" })
+        let error = try await driverStartError(factory)
+        XCTAssertEqual(error, "เปิด Simulator ไม่สำเร็จ: simctl bootstatus failed: x")
+    }
+
+    func testMissingAppAfterBootIsNotInstalled() async throws {
+        let order = StepLog()
+        let factory = simulatorFactory(boot: { order.add("boot:\($0)") },
+                                       appContainer: { udid, bundleId in
+                                           order.add("container:\(udid):\(bundleId)")
+                                           throw CommandError(description: "simctl get_app_container failed: x")
+                                       })
+        let error = try await driverStartError(factory)
+        XCTAssertEqual(error, "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน")
+        XCTAssertEqual(order.all, ["boot:\(udid)", "container:\(udid):\(bundle)"])
     }
 
     func testSecondStartWhileBusyThrows() async throws {

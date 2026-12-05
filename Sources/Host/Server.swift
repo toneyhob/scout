@@ -241,11 +241,10 @@ enum Server {
             }
             // "tvOS 27.0" → platform "tvOS", osVersion "27.0"
             let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
-            let device = await hub.isConnected(udid: r.udid, bundleId: r.bundleId)?.device
+            // The simulator's name, as at run start, so the device check compares like with like.
             return try await mapTestError {
                 try store.create(name: r.name, bundleId: r.bundleId, platform: parts.first ?? sim.runtime,
-                                 device: device.flatMap { $0.isEmpty ? nil : $0 } ?? sim.name,
-                                 osVersion: parts.count > 1 ? parts[1] : "")
+                                 device: sim.name, osVersion: parts.count > 1 ? parts[1] : "")
             }
         }
         api.get("tests/:bundleId/:id") { _, ctx in
@@ -333,10 +332,8 @@ enum Server {
             }
             // "tvOS 27.0" → "27.0"
             let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
-            let device = await hub.replayProbe(udid: r.udid, bundleId: r.bundleId)?.device
             try await mapRunError {
-                try await runner.start(udid: r.udid, bundleId: r.bundleId, tests: tests,
-                                       device: device.flatMap { $0.isEmpty ? nil : $0 } ?? sim.name,
+                try await runner.start(udid: r.udid, bundleId: r.bundleId, tests: tests, device: sim.name,
                                        osVersion: parts.count > 1 ? parts[1] : "",
                                        firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
                                        onProgress: { runSink.yield($0) })

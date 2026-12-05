@@ -21,12 +21,26 @@ struct DriverReplayAdapter: ReplayDriver, DriverStopping {
     func stop() async { await driver.stop() }
 }
 
-/// Starts the shared `Driver` against the app installed on the simulator.
+/// Boots the simulator, then starts the shared `Driver` against the app installed on it.
 struct SimulatorDriverFactory: DriverFactory {
     let driver: Driver
+    var boot: @Sendable (String) async throws -> Void = { udid in
+        try await Simctl.boot(udid)
+        await Simctl.showWindow(udid)
+    }
+    var appContainer: @Sendable (String, String) async throws -> String = { udid, bundleId in
+        try await Simctl.appContainer(udid: udid, bundleId: bundleId)
+    }
+
     func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
+        // `get_app_container` fails on a shut-down simulator, so boot first.
+        do { try await boot(udid) } catch let e as CancellationError { throw e } catch {
+            throw RunnerError.bootFailed(String(describing: error))
+        }
         let app: String
-        do { app = try await Simctl.appContainer(udid: udid, bundleId: bundleId) } catch { throw RunnerError.appNotInstalled }
+        do { app = try await appContainer(udid, bundleId) } catch let e as CancellationError { throw e } catch {
+            throw RunnerError.appNotInstalled
+        }
         try await driver.start(udid: udid, bundleId: bundleId, platform: .tvOS, targetApp: app)
         return DriverReplayAdapter(driver: driver)
     }
@@ -51,7 +65,10 @@ protocol AppRelauncher: Sendable {
     func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws
 }
 
-enum RunnerError: Error { case busy, notRunning, appDidNotConnect, probeTooOld, unsupportedPlatform, appNotInstalled }
+enum RunnerError: Error {
+    case busy, notRunning, appDidNotConnect, probeTooOld, unsupportedPlatform, appNotInstalled
+    case bootFailed(String)
+}
 
 /// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
 /// A queue plays one or more tests with one driver; one queue at a time.
@@ -272,7 +289,7 @@ actor Runner {
         case RunnerError.probeTooOld: return "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วลองใหม่"
         // Launcher answers with Thai HTTP errors.
         case let e as HTTPError: return "เปิดแอปไม่สำเร็จ: \(e.body ?? "")"
-        default: return String(describing: error)
+        default: return "เปิดแอปไม่สำเร็จ: \(String(describing: error))"
         }
     }
 
@@ -280,6 +297,7 @@ actor Runner {
         switch error {
         case let e as DriverError: return e.message
         case RunnerError.appNotInstalled: return "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน"
+        case RunnerError.bootFailed(let detail): return "เปิด Simulator ไม่สำเร็จ: \(detail)"
         default: return "เริ่ม driver ไม่สำเร็จ: \(String(describing: error))"
         }
     }

@@ -31,7 +31,7 @@
     const r = u.run
     if (!r) return ''
     const name = r.queue.length > 1 ? `${u.list.find((t) => t.id === r.queue[r.index])?.name ?? ''} (${r.index + 1}/${r.queue.length}) · ` : ''
-    if (r.phase === 'preparing') return 'กำลังเตรียมตัวควบคุม… (ครั้งแรกอาจใช้ราว 1–3 นาที)'
+    if (r.phase === 'preparing') return 'กำลังเตรียมตัวควบคุม… (ครั้งแรกอาจใช้เวลาราว 15–30 วินาที)'
     if (r.phase === 'launching' || !r.current) return name + 'กำลังเปิดแอป…'
     const n = r.current.steps.length
     const pending = r.current.steps.findIndex((x) => x.status === 'pending')
