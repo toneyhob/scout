@@ -9,6 +9,8 @@ import UIKit
 enum InputHook {
     /// Read and written on the main thread only.
     nonisolated(unsafe) static var recording = false
+    /// Replay watches focus without recording presses. Main thread only.
+    nonisolated(unsafe) static var watching = false
 
     static func install() -> [String: String] {
         let status = swizzle(className: "UIApplication", selector: "sendEvent:", classMethod: false, argCount: 3) { orig in
@@ -23,7 +25,7 @@ enum InputHook {
         }
         // Notification names are new in iOS 15 / tvOS 15; the deployment target is 17.
         NotificationCenter.default.addObserver(forName: UIFocusSystem.didUpdateNotification, object: nil, queue: .main) { _ in
-            guard recording else { return }
+            guard recording || watching else { return }
             Probe.shared.emit("focus.changed", ["focus": json(AXReader.focusedFrame())])
         }
         return ["UIApplication.sendEvent:": status]
@@ -61,6 +63,7 @@ enum InputHook {
 #else
 enum InputHook {
     nonisolated(unsafe) static var recording = false
+    nonisolated(unsafe) static var watching = false
     static func install() -> [String: String] { ["UIApplication.sendEvent:": "skipped: no UIKit"] }
     static func json<T: Encodable>(_ value: T?) -> JSONValue? { nil }
 }

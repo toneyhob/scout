@@ -1,4 +1,6 @@
 import XCTest
+import UITest
+import Shared
 @testable import Host
 
 final class HubTests: XCTestCase {
@@ -38,5 +40,112 @@ final class HubTests: XCTestCase {
         for _ in 0..<70 { results.append(await hub.send(udid: "U", bundleId: "b", type: "cmd.ping")) }
         XCTAssertTrue(results.contains(false))
         _ = stream
+    }
+
+    // MARK: replay signals
+
+    private func msg(_ hub: Hub, _ conn: Int, _ type: String, ts: Double = 1, _ data: String = "{}", udid: String = "U") async {
+        await hub.probeMessage(conn, text: #"{"v":1,"udid":"\#(udid)","type":"\#(type)","ts":\#(ts),"data":\#(data)}"#)
+    }
+
+    private func connect(_ hub: Hub, extra: String = "") async -> (Int, AsyncStream<String>) {
+        let (conn, stream) = await hub.probeConnected()
+        await hub.probeMessage(conn, text: #"{"v":1,"udid":"U","type":"hello","ts":1,"data":{"bundleId":"b"\#(extra)}}"#)
+        return (conn, stream)
+    }
+
+    func testInFlightCountsApiStartsUntilResponse() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        await msg(hub, conn, "net.start", #"{"reqId":"1","url":"https://api.x.com/graphql","host":"api.x.com","path":"/graphql"}"#)
+        var n = await hub.inFlight(udid: "U", ignoring: [])
+        XCTAssertEqual(n, 1)
+        await msg(hub, conn, "net.start", #"{"reqId":"2","url":"https://cdn.x.com/a.jpg","host":"cdn.x.com","path":"/a.jpg"}"#)
+        n = await hub.inFlight(udid: "U", ignoring: [])
+        XCTAssertEqual(n, 1)
+        await msg(hub, conn, "net.response", #"{"reqId":"1","host":"api.x.com","path":"/graphql"}"#)
+        n = await hub.inFlight(udid: "U", ignoring: [])
+        XCTAssertEqual(n, 0)
+    }
+
+    func testInFlightIgnoresPatterns() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        await msg(hub, conn, "net.start", #"{"reqId":"1","url":"https://api.x.com/poll?x=1","host":"api.x.com","path":"/poll"}"#)
+        let n = await hub.inFlight(udid: "U", ignoring: ["/poll"])
+        XCTAssertEqual(n, 0)
+    }
+
+    func testInFlightDroppedWhenProbeDisconnects() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        await msg(hub, conn, "net.start", #"{"reqId":"1","url":"https://api.x.com/g","host":"api.x.com","path":"/g"}"#)
+        await hub.probeDisconnected(conn)
+        let n = await hub.inFlight(udid: "U", ignoring: [])
+        XCTAssertEqual(n, 0)
+    }
+
+    func testLastFocusChangeTracksNewest() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        await msg(hub, conn, "focus.changed", ts: 5)
+        await msg(hub, conn, "focus.changed", ts: 7)
+        let a = await hub.lastFocusChange(udid: "U")
+        let b = await hub.lastFocusChange(udid: "other")
+        XCTAssertEqual(a, 7)
+        XCTAssertNil(b)
+    }
+
+    func testAxSnapshotMatchesReqId() async throws {
+        let hub = Hub(logPath: nil)
+        let (conn, stream) = await connect(hub)
+        let task = Task { await hub.axSnapshot(udid: "U", bundleId: "b", timeout: .seconds(5)) }
+        var cmd: ScoutMessage?
+        for await text in stream {
+            cmd = try JSONDecoder().decode(ScoutMessage.self, from: Data(text.utf8))
+            break
+        }
+        XCTAssertEqual(cmd?.type, "cmd.ax.snapshot")
+        let reqId = try XCTUnwrap(cmd?.data["reqId"]?.string)
+        await msg(hub, conn, "ax.snapshot", #"{"reqId":"wrong","nodes":[],"focus":null}"#)
+        await msg(hub, conn, "ax.snapshot", """
+            {"reqId":"\(reqId)","nodes":[{"label":"Play","traits":0,"frame":{"x":1,"y":2,"w":3,"h":4}}],"focus":{"x":1,"y":2,"w":3,"h":4}}
+            """)
+        let snap = await task.value
+        XCTAssertEqual(snap?.nodes.first?.label, "Play")
+        XCTAssertEqual(snap?.focus, Rect(x: 1, y: 2, w: 3, h: 4))
+    }
+
+    func testAxSnapshotTimesOut() async {
+        let hub = Hub(logPath: nil)
+        let (_, _) = await connect(hub)
+        let snap = await hub.axSnapshot(udid: "U", bundleId: "b", timeout: .milliseconds(50))
+        XCTAssertNil(snap)
+    }
+
+    func testStepActivityWindow() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        for ts in [1, 2, 3] {
+            await msg(hub, conn, "net.response", #"{"method":"POST","host":"api.x.com","path":"/graphql","status":200,"startTs":\#(ts)}"#)
+        }
+        await msg(hub, conn, "net.response", #"{"method":"GET","host":"cdn.x.com","path":"/a.jpg","status":200,"startTs":2}"#)
+        await msg(hub, conn, "analytics.event", ts: 2, #"{"name":"play"}"#)
+        await msg(hub, conn, "analytics.event", ts: 3, #"{"name":"later"}"#)
+        let a = await hub.stepActivity(udid: "U", from: 2, to: 3)
+        XCTAssertEqual(a.requests.count, 1)
+        XCTAssertEqual(a.requests.first?.path, "/graphql")
+        XCTAssertEqual(a.events, ["play"])
+    }
+
+    func testHelloReplayFlag() async {
+        let hub = Hub(logPath: nil)
+        let (_, _) = await connect(hub, extra: #","replay":1"#)
+        let p = await hub.replayProbe(udid: "U", bundleId: "b")
+        XCTAssertEqual(p?.replay, true)
+        let hub2 = Hub(logPath: nil)
+        let (_, _) = await connect(hub2)
+        let q = await hub2.replayProbe(udid: "U", bundleId: "b")
+        XCTAssertEqual(q?.replay, false)
     }
 }

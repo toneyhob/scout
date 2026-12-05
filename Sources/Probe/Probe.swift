@@ -51,6 +51,7 @@ final class Probe {
             "probeVersion": Probe.version,
             "hooks": hookStatus,
             "ax": AXReader.available ? "ok" : "unavailable",
+            "replay": 1,
         ]
         return ScoutMessage(udid: udid, type: "hello", data: JSONValue(any: data))
     }

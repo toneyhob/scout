@@ -12,11 +12,16 @@ enum Commands {
             case "cmd.ax.enable":
                 Probe.shared.emit("ax.enabled", ["ok": AXReader.enable()])
             case "cmd.ax.snapshot":
-                Probe.shared.emit("ax.snapshot", ["nodes": InputHook.json(AXReader.nodes()), "focus": InputHook.json(AXReader.focusedFrame())])
+                Probe.shared.emit("ax.snapshot", ["reqId": m.data["reqId"]?.string, "nodes": InputHook.json(AXReader.nodes()),
+                                                  "focus": InputHook.json(AXReader.focusedFrame())])
             case "cmd.record.start":
                 InputHook.recording = true
             case "cmd.record.stop":
                 InputHook.recording = false
+            case "cmd.watch.start":
+                InputHook.watching = true
+            case "cmd.watch.stop":
+                InputHook.watching = false
             default:
                 break
             }

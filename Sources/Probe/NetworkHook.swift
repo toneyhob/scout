@@ -59,6 +59,7 @@ final class ScoutURLProtocol: URLProtocol {
     private var responseBody = Data()
     private var captureBody = false
     private var response: HTTPURLResponse?
+    private let reqId = UUID().uuidString
 
     override class func canInit(with request: URLRequest) -> Bool {
         guard let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
@@ -84,6 +85,9 @@ final class ScoutURLProtocol: URLProtocol {
             requestBody = body
         }
         startedAt = Date()
+        let url = request.url
+        Probe.shared.emit("net.start", ["reqId": reqId, "method": request.httpMethod ?? "GET",
+                                        "url": url?.absoluteString, "host": url?.host, "path": url?.path])
         innerTask = ForwardingSession.shared.start(inner as URLRequest, for: self)
     }
 
@@ -120,6 +124,7 @@ final class ScoutURLProtocol: URLProtocol {
         let url = request.url
         let reqType = request.value(forHTTPHeaderField: "Content-Type")
         var data: [String: Any?] = [
+            "reqId": reqId,
             "method": request.httpMethod ?? "GET",
             "url": url?.absoluteString,
             "host": url?.host,
