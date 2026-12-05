@@ -152,6 +152,19 @@ class UITests {
     }
   }
 
+  /** Deletes the test with its steps, screenshots and runs. */
+  async remove(id: string) {
+    if (!this.bundleId || this.recording || this.run) return
+    this.error = ''
+    try {
+      await api.tests.remove(this.bundleId, id)
+      if (this.current?.id === id) this.select(null)
+      await this.load(this.bundleId, this.udid)
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
   async deleteStep(stepId: string) {
     const t = this.current
     if (!t || this.recording || this.run) return

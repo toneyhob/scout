@@ -47,6 +47,10 @@
     return last ? { ...RUN_STATUS[last.status], ts: last.finishedAt ?? last.startedAt } : null
   }
 
+  function removeTest(t: TestSummary) {
+    if (window.confirm(`ลบ test "${t.name}"? step รูป และผลการเล่นทั้งหมดจะหายไป กู้คืนไม่ได้`)) u.remove(t.id)
+  }
+
   function newTest() {
     const name = window.prompt('ชื่อ test')?.trim()
     if (name) u.create(name)
@@ -84,13 +88,16 @@
       <div class="tests">
         {#each u.list as t (t.id)}
           {@const last = lastResult(t)}
-          <button class="test" aria-pressed={u.current?.id === t.id} onclick={() => u.open(t.id)}>
-            <span class="label">{t.name}</span>
-            <span class="small muted">{t.stepCount} step · {shortDate(t.updatedAt)}</span>
-            {#if last}
-              <span class="small"><span class="pill {last.pill}">{last.text}</span> <span class="muted">{shortDate(last.ts)}</span></span>
-            {/if}
-          </button>
+          <div class="row">
+            <button class="test" aria-pressed={u.current?.id === t.id} onclick={() => u.open(t.id)}>
+              <span class="label">{t.name}</span>
+              <span class="small muted">{t.stepCount} step · {shortDate(t.updatedAt)}</span>
+              {#if last}
+                <span class="small"><span class="pill {last.pill}">{last.text}</span> <span class="muted">{shortDate(last.ts)}</span></span>
+              {/if}
+            </button>
+            <button class="btn sm" onclick={() => removeTest(t)} disabled={locked} aria-label="ลบ test {t.name}">ลบ</button>
+          </div>
         {:else}
           <p class="empty muted">ยังไม่มี test — กด + Test ใหม่</p>
         {/each}
@@ -148,7 +155,9 @@
   .actions > .btn { flex: 1 1 auto; }
   .side { flex: 1 1 210px; max-width: 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
   .tests { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); padding: 8px; display: flex; flex-direction: column; gap: 2px; max-height: 480px; overflow-y: auto; }
+  .row { display: flex; gap: 4px; align-items: center; }
   .test {
+    flex: 1;
     display: flex; flex-direction: column; align-items: flex-start; min-height: 48px; padding: 4px 8px; justify-content: center;
     border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; cursor: pointer; min-width: 0;
   }
