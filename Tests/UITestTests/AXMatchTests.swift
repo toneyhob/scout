@@ -1,0 +1,58 @@
+import XCTest
+@testable import UITest
+
+final class AXMatchTests: XCTestCase {
+    let home = [AXNode(label: "Watch Now", value: nil, identifier: nil, traits: 1, frame: Rect(x: 140, y: 680, w: 300, h: 68)),
+                AXNode(label: "ic_add", value: nil, identifier: nil, traits: 1, frame: Rect(x: 452, y: 680, w: 68, h: 68))]
+    let profiles = [AXNode(label: nil, value: nil, identifier: nil, traits: 1, frame: Rect(x: 606, y: 396, w: 204, h: 204)),
+                    AXNode(label: "Profile1", value: nil, identifier: nil, traits: 64, frame: Rect(x: 658, y: 616, w: 99, h: 46)),
+                    AXNode(label: "ic_edit", value: nil, identifier: nil, traits: 1, frame: Rect(x: 696, y: 694, w: 24, h: 24)),
+                    AXNode(label: "abc", value: nil, identifier: nil, traits: 64, frame: Rect(x: 936, y: 612, w: 50, h: 46))]
+
+    func step(_ key: RemoteKey, label: String?, target: Bool = true) -> Step {
+        Step(id: "s1", action: .press(key),
+             target: target ? StepTarget(label: label, frame: Rect(x: 606, y: 396, w: 204, h: 338)) : nil)
+    }
+
+    func testExactFrameMatchUsesThatLabel() {
+        XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 140, y: 680, w: 300, h: 68), in: home).label, "Watch Now")
+    }
+
+    func testContainedLabelTopMostWins() {
+        XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 606, y: 396, w: 204, h: 338), in: profiles).label, "Profile1")
+    }
+
+    func testLabelJustBelowFrame() {
+        XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 606, y: 396, w: 204, h: 204), in: profiles).label, "Profile1")
+    }
+
+    func testLabelBeyondReachIsIgnored() {
+        let far = [AXNode(label: "Far", value: nil, identifier: nil, traits: 1, frame: Rect(x: 606, y: 700, w: 99, h: 46))]
+        XCTAssertNil(AXMatch.target(forFocus: Rect(x: 606, y: 396, w: 204, h: 204), in: far).label)
+    }
+
+    func testNoLabelKeepsFrameOnly() {
+        let t = AXMatch.target(forFocus: Rect(x: 1500, y: 900, w: 200, h: 300), in: profiles)
+        XCTAssertNil(t.label)
+        XCTAssertEqual(t.frame, Rect(x: 1500, y: 900, w: 200, h: 300))
+    }
+
+    func testIdentifierIsCarried() {
+        let f = Rect(x: 10, y: 10, w: 100, h: 50)
+        let nodes = [AXNode(label: nil, value: nil, identifier: "home.watch", traits: 1, frame: f)]
+        XCTAssertEqual(AXMatch.target(forFocus: f, in: nodes).identifier, "home.watch")
+    }
+
+    func testStepJSONShape() throws {
+        let s = Step(id: "s1", action: .press(.select))
+        let data = try JSONEncoder().encode(s)
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("\"press\":\"select\""))
+        XCTAssertEqual(try JSONDecoder().decode(Step.self, from: data), s)
+    }
+
+    func testDescribe() {
+        XCTAssertEqual(AXMatch.describe(step(.select, label: "Watch Now")), "select · \"Watch Now\"")
+        XCTAssertEqual(AXMatch.describe(step(.down, label: nil, target: false)), "down")
+        XCTAssertEqual(AXMatch.describe(step(.right, label: nil, target: true)), "right · (606, 396)")
+    }
+}
