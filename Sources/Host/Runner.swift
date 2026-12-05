@@ -70,6 +70,11 @@ enum RunnerError: Error {
     case bootFailed(String)
 }
 
+/// Stands in for the driver of a lead-in with no steps; never pressed.
+private struct NoDriver: ReplayDriver {
+    func press(_ key: RemoteKey) async throws -> Int { 0 }
+}
+
 /// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
 /// A queue plays one or more tests with one driver; one queue at a time.
 actor Runner {
@@ -139,6 +144,39 @@ actor Runner {
         end()
     }
 
+    /// Relaunches and plays the first `steps` steps of `test` with checks, stopping at the first failure; saves no run
+    /// and takes no screenshots. Reports progress like a queue of one and stops the driver before returning.
+    /// With `steps == 0` it only relaunches. Throws `.busy` while a queue runs.
+    func lead(test: UITestCase, steps: Int, udid: String, device: String, osVersion: String, firebaseDebug: Bool,
+              drivers: DriverFactory, onProgress: @escaping @Sendable (RunProgress?) -> Void) async throws -> TestRun {
+        guard progress == nil else { throw RunnerError.busy }
+        stopped = false
+        self.onProgress = onProgress
+        progress = RunProgress(udid: udid, bundleId: test.bundleId, queue: [test.id])
+        onProgress(progress)
+
+        var driver: (ReplayDriver & DriverStopping)?
+        if steps > 0 {
+            do {
+                driver = try await drivers.start(udid: udid, bundleId: test.bundleId)
+            } catch {
+                end()
+                return TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
+                               device: device, osVersion: osVersion, startedAt: now(), finishedAt: now(),
+                               status: .error, error: Self.driverStartMessage(error),
+                               steps: test.steps.prefix(steps).map { RunStep(stepId: $0.id) })
+            }
+        }
+        update { $0.index = 0; $0.phase = .launching }
+        let run = await play(test: test, udid: udid, device: device, osVersion: osVersion, firebaseDebug: firebaseDebug,
+                             driver: driver ?? NoDriver(), isStopped: { await self.stopped },
+                             onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } },
+                             leadSteps: steps)
+        await driver?.stop()
+        end()
+        return run
+    }
+
     /// Changes the running queue's progress and reports it; does nothing when no queue runs.
     private func update(_ change: (inout RunProgress) -> Void) {
         guard var p = progress else { return }
@@ -154,35 +192,38 @@ actor Runner {
     }
 
     /// Never throws: a run that could not start ends `.error` with its steps still `.pending`. The run is saved at the end.
+    /// With `leadSteps` only that many steps are played, no screenshots are taken and the run is not saved.
     func play(test: UITestCase, udid: String, device: String, osVersion: String, firebaseDebug: Bool,
               driver: ReplayDriver, isStopped: @Sendable () async -> Bool,
-              onUpdate: @Sendable (TestRun) -> Void) async -> TestRun {
+              onUpdate: @Sendable (TestRun) -> Void, leadSteps: Int? = nil) async -> TestRun {
         let s = test.settings ?? TestSettings()
+        let steps = leadSteps.map { Array(test.steps.prefix($0)) } ?? test.steps
+        let save = leadSteps == nil
         var run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
                           device: device, osVersion: osVersion, startedAt: now(), status: .running,
-                          steps: test.steps.map { RunStep(stepId: $0.id) })
+                          steps: steps.map { RunStep(stepId: $0.id) })
         guard test.platform == "tvOS" else {
-            return finish(&run, .error, error: "เล่นซ้ำรองรับ tvOS ก่อน — iOS ตามมาภายหลัง", onUpdate: onUpdate)
+            return finish(&run, .error, error: "เล่นซ้ำรองรับ tvOS ก่อน — iOS ตามมาภายหลัง", save: save, onUpdate: onUpdate)
         }
         onUpdate(run)
 
         do {
             try await launcher.relaunch(udid: udid, bundleId: test.bundleId, firebaseDebug: firebaseDebug)
         } catch {
-            return finish(&run, .error, error: Self.launchMessage(error), onUpdate: onUpdate)
+            return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }
         _ = await wait(udid: udid, after: now(), timeout: s.launchTimeout, settings: s)
         update { $0.phase = .playing }
 
-        let status = await playSteps(test.steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
-                                     isStopped: isStopped, onUpdate: onUpdate)
-        return finish(&run, status, onUpdate: onUpdate)
+        let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
+                                     capture: save, isStopped: isStopped, onUpdate: onUpdate)
+        return finish(&run, status, save: save, onUpdate: onUpdate)
     }
 
     /// Plays `steps` into `run.steps` (same order). Returns `.passed` when every step passed; after a failure or a stop
-    /// the remaining steps are marked skipped. Does not save or finish the run.
+    /// the remaining steps are marked skipped. Does not save or finish the run. Takes no screenshots when `capture` is false.
     private func playSteps(_ steps: [Step], test: UITestCase, run: inout TestRun, udid: String, settings s: TestSettings,
-                           driver: ReplayDriver, isStopped: @Sendable () async -> Bool,
+                           driver: ReplayDriver, capture: Bool, isStopped: @Sendable () async -> Bool,
                            onUpdate: @Sendable (TestRun) -> Void) async -> RunStatus {
         /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
         /// the screen the test expects next. Holds that step's index until then.
@@ -221,10 +262,10 @@ actor Runner {
             result.events = final.events.map(\.name)
             result.status = result.error == nil ? .passed : .failed
 
-            if result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
+            if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
                 deferred = i
             } else {
-                result.screenshot = await captureStep(run, test, step.id)
+                result.screenshot = capture ? await captureStep(run, test, step.id) : false
                 if let d = deferred {
                     // The next step's focus check failed: both steps show the screen it failed on.
                     run.steps[d].screenshot = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
@@ -356,12 +397,12 @@ actor Runner {
         onUpdate(run)
     }
 
-    private func finish(_ run: inout TestRun, _ status: RunStatus, error: String? = nil,
+    private func finish(_ run: inout TestRun, _ status: RunStatus, error: String? = nil, save: Bool = true,
                         onUpdate: @Sendable (TestRun) -> Void) -> TestRun {
         run.status = status
         run.error = error
         run.finishedAt = now()
-        try? store.saveRun(run)
+        if save { try? store.saveRun(run) }
         onUpdate(run)
         return run
     }

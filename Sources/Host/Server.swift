@@ -49,7 +49,25 @@ struct ClearRequest: Decodable { var udid: String? }
 struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
 struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
-struct RecordStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String; var firebaseDebug: Bool? }
+struct RecordStartRequest: Decodable {
+    var udid: String; var bundleId: String; var testId: String; var firebaseDebug: Bool?
+    /// Re-record: play the test up to this step, then record from there.
+    var fromStepId: String?
+}
+struct PauseAnswer: ResponseEncodable {
+    var snapshot: AXSnapshot?
+    var requests: [RunRequest]
+    var events: [RunEvent]
+    // `nil` must encode as `null`, not be left out.
+    enum CodingKeys: String, CodingKey { case snapshot, requests, events }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(snapshot, forKey: .snapshot)
+        try c.encode(requests, forKey: .requests)
+        try c.encode(events, forKey: .events)
+    }
+}
+struct LeadFailedAnswer: ResponseEncodable { var leadFailed: String }
 struct RunStartRequest: Decodable { var udid: String; var bundleId: String; var testIds: [String]?; var firebaseDebug: Bool? }
 
 /// The app could not be launched for a recording; wraps the launcher's own error.
@@ -75,6 +93,8 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
         throw HTTPError(.conflict, message: "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วเปิดแอปใหม่ผ่าน SCOUT")
     } catch RecorderError.notRecording {
         throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่")
+    } catch RecorderError.noStep {
+        throw HTTPError(.conflict, message: "ยังไม่มี step — กดรีโมตก่อนเพิ่ม check")
     }
 }
 
@@ -263,6 +283,7 @@ enum Server {
             guard t.bundleId == bundleId, t.id == id else {
                 throw HTTPError(.badRequest, message: "id ไม่ตรงกับ URL")
             }
+            if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
             try await mapTestError {
                 _ = try store.load(bundleId: bundleId, id: id)
                 try store.save(t)
@@ -294,6 +315,37 @@ enum Server {
             if await runner.progress != nil {
                 throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
             }
+            if let fromStepId = r.fromStepId {
+                if await recorder.state != nil { throw HTTPError(.conflict, message: "กำลังบันทึกอยู่แล้ว") }
+                let test = try await mapTestError { try store.load(bundleId: r.bundleId, id: r.testId) }
+                guard let k = test.steps.firstIndex(where: { $0.id == fromStepId }) else {
+                    throw HTTPError(.badRequest, message: "ไม่พบ step นี้")
+                }
+                guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                    throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+                }
+                let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+                let lead = try await mapRunError {
+                    try await runner.lead(test: test, steps: k, udid: r.udid, device: sim.name,
+                                          osVersion: parts.count > 1 ? parts[1] : "",
+                                          firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
+                                          onProgress: { runSink.yield($0) })
+                }
+                if lead.status == .stopped { return Response(status: .noContent) }
+                if lead.status == .error {
+                    throw HTTPError(.badGateway, message: lead.error ?? "เล่นก่อนบันทึกไม่สำเร็จ")
+                }
+                try await mapTestError {
+                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: k)
+                }
+                guard lead.status == .failed else { return Response(status: .noContent) }
+                let n = lead.steps.firstIndex(where: { $0.status == .failed }) ?? k - 1
+                let why = lead.steps.indices.contains(n) ? lead.steps[n].error ?? "" : ""
+                var headers = HTTPFields()
+                headers[.contentType] = "application/json"
+                let body = try JSONEncoder().encode(LeadFailedAnswer(leadFailed: "step \(n + 1): \(why)"))
+                return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: body)))
+            }
             do {
                 try await mapTestError {
                     _ = try store.load(bundleId: r.bundleId, id: r.testId)
@@ -310,10 +362,37 @@ enum Server {
                 throw HTTPError(.badGateway, message: "เปิดแอปไม่สำเร็จ — ตรวจว่าติดตั้งแอปนี้ใน Simulator แล้ว"
                                 + (detail.isEmpty ? "" : ": \(detail)"))
             }
-            return HTTPResponse.Status.noContent
+            return Response(status: .noContent)
         }
         api.post("record/stop") { _, _ in
             try await mapTestError { try await recorder.stop() }
+        }
+        api.post("record/pause") { _, _ in
+            let from = try await mapTestError { try await recorder.pause() }
+            guard let state = await recorder.state else { throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่") }
+            let snapshot = await hub.axSnapshot(udid: state.udid, bundleId: state.bundleId, timeout: .seconds(2))
+            let activity = await hub.stepActivity(udid: state.udid, from: from, to: Date().timeIntervalSince1970)
+            return PauseAnswer(snapshot: snapshot, requests: activity.requests, events: activity.events)
+        }
+        api.post("record/resume") { req, _ in
+            let body = try await req.body.collect(upTo: 1 << 20)
+            var check: Check?
+            if body.readableBytes > 0 {
+                guard let json = try? JSONSerialization.jsonObject(with: Data(buffer: body)) as? [String: Any]
+                else { throw HTTPError(.badRequest, message: "ข้อมูลไม่ถูกต้อง") }
+                if var c = json["check"] as? [String: Any] {
+                    if (c["id"] as? String)?.isEmpty ?? true { c["id"] = "c-" + UUID().uuidString.prefix(8).lowercased() }
+                    guard let data = try? JSONSerialization.data(withJSONObject: c),
+                          let decoded = try? JSONDecoder().decode(Check.self, from: data)
+                    else { throw HTTPError(.badRequest, message: "check ไม่ถูกต้อง") }
+                    if decoded.kind == .apiCalled, decoded.api?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                        throw HTTPError(.badRequest, message: "ระบุ API ที่ต้องการตรวจ")
+                    }
+                    check = decoded
+                }
+            }
+            try await mapTestError { try await recorder.resume(check: check) }
+            return HTTPResponse.Status.noContent
         }
 
         // MARK: Replay

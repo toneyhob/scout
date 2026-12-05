@@ -606,4 +606,73 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(all.last?.finished[t1.id]?.status, .passed)
         XCTAssertEqual(all.last?.finished[t2.id]?.status, .passed)
     }
+
+    private func runLead(_ runner: Runner, _ test: UITestCase, steps: Int, factory: DriverFactory) async throws -> TestRun {
+        try await runner.lead(test: test, steps: steps, udid: udid, device: "Apple TV", osVersion: "27.0",
+                              firebaseDebug: false, drivers: factory, onProgress: { _ in })
+    }
+
+    func testLeadPlaysOnlyFirstSteps() async throws {
+        let test = try makeTest([step("a", .right, label: "Home"), step("b", .right, label: "Movies"),
+                                 step("c", .select, label: "Play")])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Movies"), snapshot("Play")])
+        let factory = FakeDriverFactory()
+        let runner = makeRunner()
+        let run = try await runLead(runner, test, steps: 2, factory: factory)
+
+        XCTAssertEqual(factory.driver.keys, [.right, .right])
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 0)
+        XCTAssertEqual(shots.calls, 0)
+        XCTAssertEqual(factory.driver.stops, 1)
+        let progress = await runner.progress
+        XCTAssertNil(progress)
+    }
+
+    func testLeadStopsAtFailure() async throws {
+        let test = try makeTest([step("a", .right, label: "Home"), step("b", .right, label: "Movies")])
+        signals.set(snapshots: [snapshot("Other")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 2, factory: factory)
+
+        XCTAssertEqual(run.status, .failed)
+        XCTAssertEqual(factory.driver.keys, [])
+        XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
+        XCTAssertEqual(factory.driver.stops, 1)
+    }
+
+    func testLeadStoppedDoesNotHandOver() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let factory = FakeDriverFactory()
+        let runner = makeRunner()
+        factory.driver.set(onPress: { try? await runner.stop() })
+        let run = try await runLead(runner, test, steps: 2, factory: factory)
+
+        XCTAssertEqual(run.status, .stopped)
+        XCTAssertEqual(factory.driver.keys, [.down])
+    }
+
+    func testLeadZeroStepsOnlyRelaunches() async throws {
+        let test = try makeTest([step("a", .down)])
+        let factory = FakeDriverFactory(), launcher = FakeLauncher()
+        let run = try await runLead(makeRunner(launcher: launcher), test, steps: 0, factory: factory)
+
+        XCTAssertEqual(launcher.calls, 1)
+        XCTAssertEqual(factory.starts, 0)
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.steps, [])
+    }
+
+    func testLeadBusy() async throws {
+        let t1 = try makeTest([step("a", .down)])
+        let slow = FakeDriverFactory(delay: .milliseconds(300)), log = RunProgressLog()
+        let runner = makeRunner()
+        try await startQueue(runner, [t1], factory: slow, log: log)
+        do {
+            _ = try await runLead(runner, t1, steps: 1, factory: FakeDriverFactory())
+            XCTFail("expected busy")
+        } catch RunnerError.busy {}
+        try await waitForEnd(log)
+    }
 }

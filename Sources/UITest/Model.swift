@@ -32,7 +32,7 @@ public struct AXNode: Codable, Sendable, Equatable {
     }
 }
 
-public struct AXSnapshot: Sendable {
+public struct AXSnapshot: Codable, Sendable {
     public var nodes: [AXNode]
     public var focus: Rect?
 
