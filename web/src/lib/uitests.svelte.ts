@@ -22,17 +22,23 @@ class UITests {
     if (this.current && this.current.bundleId !== bundleId) this.current = null
     if (!bundleId) { this.list = []; return }
     try {
-      this.list = await api.tests.list(bundleId)
+      const list = await api.tests.list(bundleId)
+      if (this.bundleId !== bundleId) return
+      this.list = list
+      this.error = ''
     } catch (e) {
       this.error = message(e)
     }
   }
 
   async open(id: string) {
-    if (!this.bundleId) return
+    const bundleId = this.bundleId
+    if (!bundleId) return
     this.error = ''
     try {
-      this.current = await api.tests.get(this.bundleId, id)
+      const t = await api.tests.get(bundleId, id)
+      if (this.bundleId !== bundleId) return
+      this.current = t
     } catch (e) {
       this.error = message(e)
     }
@@ -80,7 +86,7 @@ class UITests {
 
   async deleteStep(stepId: string) {
     const t = this.current
-    if (!t) return
+    if (!t || this.recording) return
     this.error = ''
     try {
       const next = { ...t, steps: t.steps.filter((s) => s.id !== stepId) }

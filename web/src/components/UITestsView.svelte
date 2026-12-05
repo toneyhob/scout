@@ -12,7 +12,6 @@
 
   /** The running recording belongs to the open test: its live steps follow the saved ones. */
   const live = $derived(u.recording && u.current && u.recording.testId === u.current.id ? u.recording : null)
-  const recordingElsewhere = $derived(u.recording != null && !live)
   const steps = $derived([...(u.current?.steps ?? []), ...(live?.steps ?? [])])
 
   /** Same text as AXMatch.describe on the Host. */
@@ -32,6 +31,12 @@
   }
 </script>
 
+{#if u.recording && !live}
+  <div class="note info rec">
+    <span>กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย</span>
+    <button class="btn sm primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
+  </div>
+{/if}
 {#if !ready}
   <p class="empty muted">เลือก Simulator และแอปก่อน</p>
 {:else}
@@ -70,9 +75,6 @@
         {#if live}
           <div class="note info">กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย</div>
         {/if}
-        {#if recordingElsewhere}
-          <div class="note warn">กำลังบันทึก test อื่นอยู่</div>
-        {/if}
         <div class="steps">
           {#each steps as step, i (step.id)}
             <div class="step">
@@ -109,6 +111,7 @@
   .label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .rec { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .title { flex: 1 1 200px; min-width: 0; word-break: break-all; }
   .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
