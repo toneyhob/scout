@@ -30,6 +30,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "UITestTests", dependencies: ["UITest"]),
+        .testTarget(name: "HostTests", dependencies: ["Host", "UITest"]),
     ],
     swiftLanguageModes: [.v5]
 )
