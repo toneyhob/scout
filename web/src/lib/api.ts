@@ -55,7 +55,9 @@ export const api = {
       `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}`,
   },
   record: {
-    start: (body: { udid: string; bundleId: string; testId: string; firebaseDebug: boolean }) => request<void>('/api/record/start', post(body)),
+    /** Answers `{ leadFailed }` when recording started although replaying the steps in front failed. */
+    start: (body: { udid: string; bundleId: string; testId: string; fromStepId?: string; firebaseDebug: boolean }) =>
+      request<{ leadFailed?: string } | undefined>('/api/record/start', post(body)),
     stop: () => request<UITestCase>('/api/record/stop', { method: 'POST' }),
     pause: () => request<PauseAnswer>('/api/record/pause', { method: 'POST' }),
     resume: (check?: Check) => request<void>('/api/record/resume', post(check ? { check } : {})),

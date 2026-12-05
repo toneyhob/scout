@@ -141,3 +141,7 @@ export function describeCheck(c: Check): string {
     case 'eventSent': return `ส่ง event ${eventText(c.event ?? '', c.params)}`
   }
 }
+
+/** Confirmation text before re-recording from step `n` (1-based). */
+export const rerecordPrompt = (n: number) =>
+  n === 1 ? 'step ทั้งหมดจะถูกแทนที่' : `step ${n} ถึงท้ายจะถูกแทนที่ — SCOUT จะเล่น step 1–${n - 1} ให้ก่อน แล้วให้บันทึกต่อ`

@@ -1,6 +1,6 @@
 import { api } from './api'
 import { session } from './session.svelte'
-import type { Check, PauseAnswer, RecordingState, RunProgress, RunSummary, TestRun, TestSummary, UITestCase } from './types'
+import type { Check, PauseAnswer, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -23,6 +23,9 @@ class UITests {
   busy = $state(false)
   /** What was on screen and in flight when the recording was paused for a check. */
   screen = $state<PauseAnswer | null>(null)
+
+  /** Shown in the recording banner when the steps replayed before a re-record did not pass; cleared when recording stops. */
+  leadNote = $state('')
 
   private bundleId = ''
   private udid = ''
@@ -114,6 +117,36 @@ class UITests {
     }
   }
 
+  /** Replays the steps in front of this one, then records from it; the later saved steps are replaced when recording stops. */
+  async rerecord(stepId: string) {
+    if (!this.current || !this.udid || this.busy || this.recording || this.run) return
+    this.busy = true
+    this.error = ''
+    this.leadNote = ''
+    try {
+      const r = await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
+      if (r?.leadFailed) this.leadNote = `เล่นนำไม่ผ่านที่ ${r.leadFailed} — ทำให้แอปอยู่ในหน้าที่ถูกต้องก่อนกดรีโมตต่อ`
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  /** Saves the test's replay settings; null restores the defaults. */
+  async saveSettings(settings: TestSettings | null) {
+    const t = this.current
+    if (!t || this.recording || this.run) return
+    this.error = ''
+    try {
+      const next = { ...t, settings }
+      await api.tests.save(next)
+      this.current = next
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
   async stopRecording() {
     if (this.busy) return
     this.busy = true
@@ -123,6 +156,7 @@ class UITests {
       // The WS `recording: null` may not have arrived yet; drop the live steps before the saved ones grow.
       this.recording = null
       this.screen = null
+      this.leadNote = ''
       if (this.current?.id === t.id) this.current = t
       await this.load(this.bundleId, this.udid)
     } catch (e) {
@@ -233,7 +267,7 @@ class UITests {
   setRecording(r: RecordingState | null) {
     const ended = this.recording
     this.recording = r
-    if (!r) this.screen = null
+    if (!r) { this.screen = null; this.leadNote = '' }
     if (ended && !r && this.current?.id === ended.testId) {
       const bundleId = ended.bundleId
       api.tests.get(bundleId, ended.testId).then((t) => {

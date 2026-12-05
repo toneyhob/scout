@@ -1,12 +1,13 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { api } from '../lib/api'
-  import { describeCheck, describeStep, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
+  import { describeCheck, describeStep, rerecordPrompt, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { Check, RunStep, TestSummary } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
   import RunReport from './RunReport.svelte'
+  import TestSettings from './TestSettings.svelte'
 
   const isIOS = $derived(s.platform === 'iOS')
   const ready = $derived(!!s.udid && !!s.bundleId)
@@ -16,7 +17,8 @@
   /** The running recording belongs to the open test: its live steps follow the saved ones. */
   const live = $derived(u.recording && u.current && u.recording.testId === u.current.id ? u.recording : null)
   const steps = $derived.by(() => {
-    const saved = u.current?.steps ?? []
+    // A re-record replaces the saved steps from `keep` on, so only the kept ones show in front of the live ones.
+    const saved = live ? (u.current?.steps ?? []).slice(0, live.keep) : (u.current?.steps ?? [])
     const ids = new Set(saved.map((s) => s.id))
     return [...saved, ...(live?.steps ?? []).filter((s) => !ids.has(s.id))]
   })
@@ -80,6 +82,12 @@
     if (step) u.saveChecks(stepId, (step.checks ?? []).filter((c) => c.id !== checkId))
   }
 
+  function rerecord(stepId: string) {
+    const n = (u.current?.steps.findIndex((x) => x.id === stepId) ?? -1) + 1
+    if (n < 1) return
+    if (window.confirm(rerecordPrompt(n))) u.rerecord(stepId)
+  }
+
   function newTest() {
     const name = window.prompt('ชื่อ test')?.trim()
     if (name) u.create(name)
@@ -94,7 +102,7 @@
 {/if}
 {#if u.recording && !live}
   <div class="note info rec">
-    <span>{recText}</span>
+    <span>{recText}{u.leadNote ? ` — ${u.leadNote}` : ''}</span>
     <button class="btn sm primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
   </div>
 {/if}
@@ -111,7 +119,7 @@
   <div class="split">
     <div class="side">
       <div class="actions">
-        <button class="btn" onclick={newTest} disabled={isIOS || !!u.recording}>+ Test ใหม่</button>
+        <button class="btn" onclick={newTest} disabled={isIOS || locked}>+ Test ใหม่</button>
         <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>▶ เล่นทั้งหมด</button>
       </div>
       <div class="tests">
@@ -147,8 +155,12 @@
             <button class="btn primary" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>● บันทึก</button>
           {/if}
         </div>
+        {#if !live}
+          <TestSettings test={u.current} {locked} />
+        {/if}
         {#if live}
           <div class="note info">{recText}</div>
+          {#if u.leadNote}<div class="note warn">{u.leadNote}</div>{/if}
         {/if}
         {#if live && u.screen}
           <AddCheck n={steps.length} screen={u.screen} />
@@ -167,6 +179,9 @@
               {#if rs}
                 {@const st = stepStatus(rs)}
                 <span class="pill {st.pill}">{st.text}</span>
+              {/if}
+              {#if u.current.steps.some((x) => x.id === step.id)}
+                <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
               {/if}
               <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
             </div>

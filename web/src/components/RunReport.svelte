@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { describeCheck, describeStep, duration, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
+  import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { Check, Step, TestRun, UITestCase } from '../lib/types'
 
@@ -16,6 +16,13 @@
   const status = $derived(RUN_STATUS[run.status])
 
   const checkById = $derived(new Map<string, Check>(test.steps.flatMap((s) => s.checks ?? []).map((c) => [c.id, c])))
+
+  const locked = $derived(!!u.recording || !!u.run)
+
+  function rerecord(stepId: string) {
+    const n = test.steps.findIndex((s) => s.id === stepId) + 1
+    if (n > 0 && window.confirm(rerecordPrompt(n))) u.rerecord(stepId)
+  }
 
   function label(stepId: string): string {
     const step = stepsById.get(stepId)
@@ -59,6 +66,9 @@
         {#if rs.error}
           <div class="note err fail">
             <div>{rs.error}</div>
+            {#if rs.status === 'failed' && stepsById.has(rs.stepId)}
+              <button class="btn sm" onclick={() => rerecord(rs.stepId)} disabled={u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
+            {/if}
             {#if rs.expected != null}<div>ควรเป็น <span class="mono">{rs.expected}</span></div>{/if}
             {#if rs.actual != null}<div>แต่เป็น <span class="mono">{rs.actual}</span></div>{/if}
           </div>

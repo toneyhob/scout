@@ -200,7 +200,7 @@ export interface UITestCase {
   createdAt: number
   updatedAt: number
   steps: Step[]
-  settings?: TestSettings
+  settings?: TestSettings | null
 }
 
 export interface TestSummary {
