@@ -99,12 +99,14 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var quiet: Double = 0.3
     public var selectGap: Double = 0.3
     public var launchTimeout: Double = 30
-    public var focusRecheck: Double = 2
+    /// How long a step waits for focus to reach its recorded element before it fails.
+    /// A cap, not a pace: the step goes on as soon as focus is there.
+    public var focusRecheck: Double = 15
     /// URL substrings that are not counted as in flight.
     public var waitIgnore: [String] = []
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
-                launchTimeout: Double = 30, focusRecheck: Double = 2, waitIgnore: [String] = []) {
+                launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = []) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
     }

@@ -213,6 +213,19 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(signals.snapshotCalls, 2)
     }
 
+    /// A slow screen is not a failure: by default the step waits well past the recorded pace for its focus.
+    func testDefaultFocusWaitOutlastsSlowScreen() async throws {
+        var s = small
+        s.focusRecheck = TestSettings().focusRecheck
+        let test = try makeTest([step("a", .select, label: "Watch Now")], settings: s)
+        // Ten polls 300 ms apart: the recorded element is focused only after about 2.7 s.
+        signals.set(snapshots: Array(repeating: snapshot("Play"), count: 9) + [snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertEqual(signals.snapshotCalls, 10)
+    }
+
     func testUnreadableScreenFailsStep() async throws {
         let test = try makeTest([step("a", .select, label: "Watch Now")])
         let run = await play(test, driver: FakeDriver())
