@@ -28,11 +28,12 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - A separator wherever the app calls `resetAnalyticsData` (for example on logout)
 - Filter by event name, search, and Export JSON
 
-**UI Tests (recording, tvOS)**
+**UI Tests (recording and replay, tvOS)**
 - A "UI Tests" tab (UI Tests) where you create a test with "+ Test ใหม่" (New test), press "● บันทึก" (Record), use the app, and press "■ หยุดบันทึก" (Stop recording)
 - Each remote press (up, down, left, right, select, menu, play/pause) becomes a step, labelled from the accessibility tree, with a screenshot taken once focus has been still for 300 ms
 - Tests are saved on your Mac as JSON and PNG files; only tvOS is supported for now
-- Replay, checks, export and iOS come in later milestones
+- Play one test or all of them with "▶ เล่น" (Play): SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows a report with a screenshot per step
+- Checks other than focus, export and iOS come in later milestones
 
 **Simulators**
 - Pick a Simulator (tvOS or iOS) and an installed app, or a build from DerivedData, and launch it through SCOUT in one step
@@ -171,7 +172,7 @@ scripts/package.sh                                # release build of the npm pac
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. UI test recording on tvOS works (see [docs/running.md](docs/running.md#ui-tests)); replay is not done yet. The Snapshots tab is not done yet.
+Phase 1, the network inspector and Firebase events, is working. UI test recording and replay on tvOS work (see [docs/running.md](docs/running.md#ui-tests)); checks other than focus are not done yet. The Snapshots tab is not done yet.
 
 ## Docs
 
