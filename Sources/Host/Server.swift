@@ -77,7 +77,7 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
 }
 
 /// Host server (Hummingbird, 127.0.0.1 only): serves the Web UI, the REST API,
-/// `/ws/probe` for Probes inside apps and `/ws/ui` for browsers.
+/// `/ws/probe` for Probes inside apps, `/ws/driver` for the XCUITest runner and `/ws/ui` for browsers.
 enum Server {
     static func run(_ opt: ServerOptions) async throws {
         let hub = Hub(logPath: opt.logPath)
@@ -96,6 +96,11 @@ enum Server {
         await hub.attach(recorder)
         let recordingPump = Task { for await s in recordingChanges { await hub.recordingChanged(s) } }
         defer { recordingPump.cancel() }
+
+        let driver = Driver(
+            builder: DriverBuilder(sourceDir: URL(fileURLWithPath: opt.driverDir).standardizedFileURL,
+                                   cacheRoot: opt.driverCache, developerDir: "", runner: SystemCommandRunner()),
+            spawner: XcodebuildSpawner(), port: opt.port)
 
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
@@ -125,6 +130,22 @@ enum Server {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { for try await _ in inbound {} }
                 group.addTask { for await text in stream { try await outbound.write(.text(text)) } }
+                try await group.next()
+                group.cancelAll()
+            }
+        }
+
+        router.ws("/ws/driver") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, ctx in
+            guard let token = ctx.request.uri.queryParameters.get("token"),
+                  let frames = await driver.connected(token: token) else { return }
+            defer { Task { await driver.disconnected() } }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for try await message in inbound.messages(maxSize: 1 << 20) {
+                        if case .text(let text) = message { await driver.received(text) }
+                    }
+                }
+                group.addTask { for await text in frames { try await outbound.write(.text(text)) } }
                 try await group.next()
                 group.cancelAll()
             }
@@ -292,6 +313,7 @@ enum Server {
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
         try await app.runService()
         await firebaseLog.stopAll()
+        await driver.stop()
     }
 }
 

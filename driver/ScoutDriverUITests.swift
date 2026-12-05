@@ -8,6 +8,8 @@ final class ScoutDriverUITests: XCTestCase {
         var id: Int?
         var type: String
         var key: String?
+
+        enum CodingKeys: String, CodingKey { case id, type = "cmd", key }
     }
 
     @MainActor
