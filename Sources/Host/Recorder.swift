@@ -21,9 +21,13 @@ struct RecordingState: Codable, Sendable {
     var testId: String
     var connected: Bool
     var steps: [Step]
+    /// Recording is paused so the user can add a check to the last step.
+    var paused = false
+    /// Saved steps kept in front of the recorded ones: all of them for a plain start, the first N for a re-record.
+    var keep = 0
 }
 
-enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld }
+enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld, noStep }
 
 /// Turns probe events into test steps. Every step gets a screenshot: the latest one once the
 /// screen has been quiet for `settle`, the previous one at once if a new press comes before
@@ -59,7 +63,9 @@ actor Recorder {
         let mine = UUID()
         session = mine
         probeOld = false
-        state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: false, steps: [])
+        let saved = try? store.load(bundleId: bundleId, id: testId)
+        state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: false, steps: [],
+                               keep: saved?.steps.count ?? 0)
         onChange(state)
         do {
             try await launch()
@@ -107,8 +113,36 @@ actor Recorder {
         if session == mine { resumeWaiter(true) }
     }
 
+    /// Takes over an app that is already running and connected (re-record after a replay): the
+    /// probe said hello long ago, so there is no hello to wait for.
+    func takeOver(udid: String, bundleId: String, testId: String, keep: Int) async throws {
+        guard state == nil else { throw RecorderError.alreadyRecording }
+        session = UUID()
+        probeOld = false
+        state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
+        onChange(state)
+        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
+        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
+    }
+
+    /// Stops adding steps so a check can be built. Returns the start `ts` of the last step.
+    func pause() throws -> Double {
+        guard state != nil else { throw RecorderError.notRecording }
+        guard let last = state?.steps.last else { throw RecorderError.noStep }
+        state?.paused = true
+        onChange(state)
+        return last.ts
+    }
+
+    func resume(check: Check?) throws {
+        guard state != nil else { throw RecorderError.notRecording }
+        if let check, let idx = state?.steps.indices.last { state?.steps[idx].checks.append(check) }
+        state?.paused = false
+        onChange(state)
+    }
+
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
-        guard state?.udid == udid else { return }
+        guard state?.udid == udid, state?.paused != true else { return }
         if let prev = state?.steps.last, !prev.screenshot { startCapture(stepId: prev.id) }
         let id = "s-" + String(format: "%08x", UInt32.random(in: .min ... .max))
         state?.steps.append(Step(id: id, action: .press(key), target: target, screenshot: false, ts: ts))
@@ -117,7 +151,7 @@ actor Recorder {
     }
 
     func focusChanged(udid: String) async {
-        guard let s = state, s.udid == udid, let last = s.steps.last, !last.screenshot else { return }
+        guard let s = state, s.udid == udid, !s.paused, let last = s.steps.last, !last.screenshot else { return }
         restartSettle()
     }
 
@@ -140,7 +174,7 @@ actor Recorder {
         // tabs only re-fetch once test.json is on disk. The session ends either way.
         let saved: Result<UITestCase, Error> = Result {
             var test = try store.load(bundleId: final.bundleId, id: final.testId)
-            test.steps.append(contentsOf: final.steps)
+            test.steps = Array(test.steps.prefix(final.keep)) + final.steps
             try store.save(test)
             // Return what is on disk, including the updatedAt that save stamped.
             return try store.load(bundleId: final.bundleId, id: final.testId)

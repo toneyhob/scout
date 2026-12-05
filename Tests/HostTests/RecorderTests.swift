@@ -325,4 +325,113 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(s?.steps.first?.screenshot, false)
         XCTAssertFalse(try imageExists(s!.steps[0].id))
     }
+
+    private func saveSteps(_ n: Int) throws {
+        var t = try store.load(bundleId: bundle, id: test.id)
+        t.steps = (0..<n).map { Step(id: "old\($0)", action: .press(.right), target: nil, screenshot: false, ts: Double($0)) }
+        try store.save(t)
+    }
+
+    private func takeOver(keep: Int) async throws {
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: keep)
+    }
+
+    func testPausedPressesAreIgnored() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        _ = try await recorder.pause()
+        let r = recorder!
+        _ = await poll { await r.state?.steps.first?.screenshot == true }
+        let calls = shots.calls
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 2)
+        await recorder.focusChanged(udid: udid)
+        try await Task.sleep(for: .milliseconds(100))
+        let s = await recorder.state
+        XCTAssertEqual(s?.paused, true)
+        XCTAssertEqual(s?.steps.count, 1)
+        XCTAssertEqual(shots.calls, calls)
+    }
+
+    func testResumeAddsCheckToLastStep() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 2)
+        let ts = try await recorder.pause()
+        XCTAssertEqual(ts, 2)
+        XCTAssertEqual(changes.all.last??.paused, true)
+        let check = Check(id: "c-00000001", kind: .noApiErrors)
+        try await recorder.resume(check: check)
+        let s = await recorder.state
+        XCTAssertEqual(s?.paused, false)
+        XCTAssertEqual(s?.steps[1].checks.count, 1)
+        XCTAssertEqual(s?.steps[0].checks.count, 0)
+        XCTAssertEqual(changes.all.last??.paused, false)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps[1].checks, [check])
+    }
+
+    func testResumeWithoutCheckJustUnpauses() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        _ = try await recorder.pause()
+        try await recorder.resume(check: nil)
+        let s = await recorder.state
+        XCTAssertEqual(s?.paused, false)
+        XCTAssertEqual(s?.steps[0].checks.count, 0)
+    }
+
+    func testPauseWithoutStepThrows() async throws {
+        try await startRecording()
+        do {
+            _ = try await recorder.pause()
+            XCTFail("expected throw")
+        } catch RecorderError.noStep {}
+        let s = await recorder.state
+        XCTAssertEqual(s?.paused, false)
+    }
+
+    func testPauseAndResumeWhenNotRecordingThrow() async throws {
+        do { _ = try await recorder.pause(); XCTFail("expected throw") } catch RecorderError.notRecording {}
+        do { try await recorder.resume(check: nil); XCTFail("expected throw") } catch RecorderError.notRecording {}
+    }
+
+    func testTakeOverKeepsPrefix() async throws {
+        try saveSteps(3)
+        try await takeOver(keep: 1)
+        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start"])
+        let s = await recorder.state
+        XCTAssertEqual(s?.connected, true)
+        XCTAssertEqual(s?.keep, 1)
+        XCTAssertEqual(changes.all.last??.connected, true)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 11)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.count, 3)
+        XCTAssertEqual(saved.steps[0].id, "old0")
+        XCTAssertEqual(saved.steps.dropFirst().map(\.action), [.press(.down), .press(.select)])
+    }
+
+    func testTakeOverKeepsNoStepsFromFirst() async throws {
+        try saveSteps(3)
+        try await takeOver(keep: 0)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.map(\.action), [.press(.down)])
+    }
+
+    func testTakeOverWhileRecordingThrows() async throws {
+        try await startRecording()
+        do { try await takeOver(keep: 0); XCTFail("expected throw") } catch RecorderError.alreadyRecording {}
+    }
+
+    func testStartStillAppends() async throws {
+        try saveSteps(2)
+        try await startRecording()
+        let s = await recorder.state
+        XCTAssertEqual(s?.keep, 2)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 5)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.count, 3)
+        XCTAssertEqual(saved.steps.prefix(2).map(\.id), ["old0", "old1"])
+    }
 }
