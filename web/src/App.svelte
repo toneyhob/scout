@@ -27,7 +27,7 @@
   <Header />
 
   {#if !net.connected}
-    <div class="note err banner" role="alert">ติดต่อ SCOUT Host ไม่ได้ — กำลังเชื่อมต่อใหม่ ตรวจว่า <span class="mono">scout run</span> ยังรันอยู่</div>
+    <div class="note err banner" role="alert"><span>ติดต่อ SCOUT Host ไม่ได้ — กำลังเชื่อมต่อใหม่ ตรวจว่า <span class="mono">scout run</span> ยังรันอยู่</span></div>
   {/if}
   {#if s.error}
     <div class="note err banner" role="alert">
