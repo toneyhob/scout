@@ -46,6 +46,9 @@ struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
 struct RecordStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String }
 
+/// The app could not be launched for a recording; wraps the launcher's own error.
+struct LaunchFailed: Error { var underlying: Error }
+
 extension Detail: ResponseEncodable {}
 extension UITestCase: ResponseEncodable {}
 
@@ -198,13 +201,21 @@ enum Server {
         }
         api.post("record/start") { req, ctx in
             let r = try await req.decode(as: RecordStartRequest.self, context: ctx)
-            try await mapTestError {
-                _ = try store.load(bundleId: r.bundleId, id: r.testId)
-                try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
-                    _ = try await Launcher.launch(
-                        LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: false),
-                        hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+            do {
+                try await mapTestError {
+                    _ = try store.load(bundleId: r.bundleId, id: r.testId)
+                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
+                        do {
+                            _ = try await Launcher.launch(
+                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: false),
+                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                        } catch { throw LaunchFailed(underlying: error) }
+                    }
                 }
+            } catch let failed as LaunchFailed {
+                let detail = (failed.underlying as? HTTPError)?.body ?? String(describing: failed.underlying)
+                throw HTTPError(.badGateway, message: "เปิดแอปไม่สำเร็จ — ตรวจว่าติดตั้งแอปนี้ใน Simulator แล้ว"
+                                + (detail.isEmpty ? "" : ": \(detail)"))
             }
             return HTTPResponse.Status.noContent
         }

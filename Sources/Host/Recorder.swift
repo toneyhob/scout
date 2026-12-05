@@ -121,7 +121,8 @@ actor Recorder {
         var test = try store.load(bundleId: final.bundleId, id: final.testId)
         test.steps.append(contentsOf: final.steps)
         try store.save(test)
-        return test
+        // Return what is on disk, including the updatedAt that save stamped.
+        return try store.load(bundleId: final.bundleId, id: final.testId)
     }
 
     private func abort(_ mine: UUID) {

@@ -186,7 +186,7 @@ final class RecorderTests: XCTestCase {
         let saved = try await recorder.stop()
         XCTAssertEqual(saved.steps.count, 2)
         let loaded = try store.load(bundleId: bundle, id: test.id)
-        XCTAssertEqual(loaded.steps, saved.steps)
+        XCTAssertEqual(loaded, saved)
         XCTAssertTrue(try imageExists(saved.steps[1].id))
         XCTAssertEqual(link.sent.last, "cmd.record.stop")
         let s = await recorder.state
