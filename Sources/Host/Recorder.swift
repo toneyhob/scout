@@ -25,8 +25,10 @@ struct RecordingState: Codable, Sendable {
 
 enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld }
 
-/// Turns probe events into test steps. A step's screenshot is taken once the screen has been
-/// quiet for `settle`, and only for the latest step.
+/// Turns probe events into test steps. Every step gets a screenshot: the latest one once the
+/// screen has been quiet for `settle`, the previous one at once if a new press comes before
+/// that, and the last one at stop if it still has none. A capture that finishes after a newer
+/// press still belongs to its own step.
 actor Recorder {
     private let store: TestStore
     private let link: ProbeLink
@@ -39,6 +41,8 @@ actor Recorder {
     private var session = UUID()
     private var helloWaiter: CheckedContinuation<Bool, Never>?
     private var settleTask: Task<Void, Never>?
+    /// Captures in flight, by step id: at most one per step.
+    private var captures: [String: Task<Void, Never>] = [:]
     private var stopping = false
     private var probeOld = false
 
@@ -105,6 +109,7 @@ actor Recorder {
 
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
         guard state?.udid == udid else { return }
+        if let prev = state?.steps.last, !prev.screenshot { startCapture(stepId: prev.id) }
         let id = "s-" + String(format: "%08x", UInt32.random(in: .min ... .max))
         state?.steps.append(Step(id: id, action: .press(key), target: target, screenshot: false, ts: ts))
         onChange(state)
@@ -123,10 +128,12 @@ actor Recorder {
         defer { stopping = false }
         settleTask?.cancel()
         await settleTask?.value
-        // A press that arrived during the await may have started a new timer.
+        while let inFlight = captures.values.first { await inFlight.value }
+        if let last = state?.steps.last, !last.screenshot { await startCapture(stepId: last.id)?.value }
+        // A press that arrived during the awaits may have started a new timer.
         settleTask?.cancel()
         settleTask = nil
-        // Re-read: a capture that was in flight may have finished.
+        // Re-read: the captures above have marked their steps.
         guard let final = state else { throw RecorderError.notRecording }
         resumeWaiter(false)
         // Save while the session is still announced, so a failure loses no steps and other
@@ -148,6 +155,8 @@ actor Recorder {
         guard session == mine, state != nil else { return }
         settleTask?.cancel()
         settleTask = nil
+        captures.values.forEach { $0.cancel() }
+        captures = [:]
         helloWaiter = nil
         state = nil
         onChange(nil)
@@ -169,13 +178,30 @@ actor Recorder {
         let delay = settle
         settleTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
-            await self?.captureLatest(mine)
+            await self?.captureLast(mine)
         }
     }
 
-    private func captureLatest(_ mine: UUID) async {
-        guard session == mine, let s = state, let step = s.steps.last, !step.screenshot,
-              let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: step.id)
+    private func captureLast(_ mine: UUID) async {
+        guard session == mine, let id = state?.steps.last?.id else { return }
+        await startCapture(stepId: id)?.value
+    }
+
+    /// Starts a capture for the step unless it has a screenshot or one is already in flight.
+    @discardableResult
+    private func startCapture(stepId: String) -> Task<Void, Never>? {
+        if let inFlight = captures[stepId] { return inFlight }
+        guard state?.steps.contains(where: { $0.id == stepId && !$0.screenshot }) == true else { return nil }
+        let mine = session
+        let task = Task { [weak self] () -> Void in await self?.capture(stepId: stepId, mine: mine) }
+        captures[stepId] = task
+        return task
+    }
+
+    private func capture(stepId: String, mine: UUID) async {
+        defer { captures[stepId] = nil }
+        guard session == mine, let s = state,
+              let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: stepId)
         else { return }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -190,9 +216,8 @@ actor Recorder {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        // A newer press (or a stop) during the capture makes this image stale.
-        guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == step.id }),
-              state?.steps.last?.id == step.id else {
+        // The session may have ended (abort) while the capture ran.
+        guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else {
             try? FileManager.default.removeItem(at: url)
             return
         }

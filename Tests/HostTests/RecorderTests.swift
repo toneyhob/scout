@@ -22,6 +22,15 @@ final class FakeShots: Screenshotter, @unchecked Sendable {
     }
 }
 
+final class SlowShots: Screenshotter {
+    let delay: Duration
+    init(delay: Duration) { self.delay = delay }
+    func capture(udid: String, to url: URL) async throws {
+        try await Task.sleep(for: delay)
+        try Data([1]).write(to: url)
+    }
+}
+
 final class EmptyShots: Screenshotter {
     func capture(udid: String, to url: URL) async throws {}
 }
@@ -145,19 +154,56 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(shots.calls, 1)
     }
 
-    func testFastPressesKeepOrderAndSkipStaleScreenshot() async throws {
+    func testFastPressesGiveEveryStepAScreenshot() async throws {
         try await startRecording()
         await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
         try await Task.sleep(for: .milliseconds(10))
         await recorder.press(udid: udid, key: .right, target: nil, ts: 2)
         let r = recorder!
-        let ok = await poll { await r.state?.steps.last?.screenshot == true }
+        let ok = await poll { await r.state?.steps.allSatisfy(\.screenshot) == true }
         XCTAssertTrue(ok)
         let s = await recorder.state!
         XCTAssertEqual(s.steps.map(\.action), [.press(.right), .press(.right)])
-        XCTAssertEqual(s.steps.map(\.screenshot), [false, true])
-        XCTAssertEqual(shots.calls, 1)
-        XCTAssertFalse(try imageExists(s.steps[0].id))
+        XCTAssertEqual(shots.calls, 2)
+        XCTAssertTrue(try imageExists(s.steps[0].id))
+        XCTAssertTrue(try imageExists(s.steps[1].id))
+    }
+
+    func testCaptureFinishingAfterNextPressIsKept() async throws {
+        let slow = Recorder(store: store, link: link, shots: SlowShots(delay: .milliseconds(150)),
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200), onChange: { _ in })
+        recorder = slow
+        try await startRecording()
+        await slow.press(udid: udid, key: .down, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(80))   // settled, capture of step 1 in flight
+        await slow.press(udid: udid, key: .down, target: nil, ts: 2)
+        let ok = await poll { await slow.state?.steps.allSatisfy(\.screenshot) == true }
+        XCTAssertTrue(ok)
+        let s = await slow.state!
+        XCTAssertTrue(try imageExists(s.steps[0].id))
+    }
+
+    func testStopCapturesLastStepWithoutScreenshot() async throws {
+        let slow = Recorder(store: store, link: link, shots: shots,
+                            settle: .seconds(5), helloTimeout: .milliseconds(200), onChange: { _ in })
+        recorder = slow
+        try await startRecording()
+        await slow.press(udid: udid, key: .select, target: nil, ts: 1)
+        let saved = try await slow.stop()
+        XCTAssertEqual(saved.steps.map(\.screenshot), [true])
+        XCTAssertTrue(try imageExists(saved.steps[0].id))
+    }
+
+    func testStopWaitsForCaptureInFlight() async throws {
+        let slow = Recorder(store: store, link: link, shots: SlowShots(delay: .milliseconds(150)),
+                            settle: .milliseconds(10), helloTimeout: .milliseconds(200), onChange: { _ in })
+        recorder = slow
+        try await startRecording()
+        await slow.press(udid: udid, key: .select, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(50))   // capture in flight
+        let saved = try await slow.stop()
+        XCTAssertEqual(saved.steps.map(\.screenshot), [true])
+        XCTAssertTrue(try imageExists(saved.steps[0].id))
     }
 
     func testResendsCommandsOnReconnect() async throws {
