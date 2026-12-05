@@ -20,11 +20,6 @@ struct ProbeInfo: Codable, Sendable {
     var replay: Bool = false
 }
 
-struct AXSnapshot: Sendable {
-    var nodes: [AXNode]
-    var focus: Rect?
-}
-
 /// Host → Web push message. Only row metadata is pushed; details are fetched on demand.
 struct UIEvent: Encodable {
     var t: String

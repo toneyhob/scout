@@ -32,6 +32,15 @@ public struct AXNode: Codable, Sendable, Equatable {
     }
 }
 
+public struct AXSnapshot: Sendable {
+    public var nodes: [AXNode]
+    public var focus: Rect?
+
+    public init(nodes: [AXNode], focus: Rect?) {
+        self.nodes = nodes; self.focus = focus
+    }
+}
+
 public enum RemoteKey: String, Codable, Sendable, Equatable {
     case up, down, left, right, select, menu, playPause
 }
@@ -86,10 +95,22 @@ public struct Step: Codable, Sendable, Equatable, Identifiable {
     /// Whether `steps/<id>.png` exists.
     public var screenshot: Bool
     public var ts: Double
+    public var checks: [Check]
 
-    public init(id: String, action: StepAction, target: StepTarget? = nil, screenshot: Bool = false, ts: Double = 0) {
+    public init(id: String, action: StepAction, target: StepTarget? = nil, screenshot: Bool = false, ts: Double = 0,
+                checks: [Check] = []) {
         self.id = id; self.action = action; self.target = target
-        self.screenshot = screenshot; self.ts = ts
+        self.screenshot = screenshot; self.ts = ts; self.checks = checks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        action = try c.decode(StepAction.self, forKey: .action)
+        target = try c.decodeIfPresent(StepTarget.self, forKey: .target)
+        screenshot = try c.decode(Bool.self, forKey: .screenshot)
+        ts = try c.decode(Double.self, forKey: .ts)
+        checks = try c.decodeIfPresent([Check].self, forKey: .checks) ?? []
     }
 }
 
@@ -109,6 +130,25 @@ public struct TestSettings: Codable, Sendable, Equatable {
                 launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = []) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
+    }
+
+    /// Thai text for the first value outside its range (or not finite); nil when all are valid.
+    public var validationError: String? {
+        let limits: [(label: String, value: Double, range: ClosedRange<Double>)] = [
+            ("รอหน้าจอนิ่งต่อ step", stepTimeout, 1...120),
+            ("ถือว่านิ่งเมื่อไม่ขยับ", quiet, 0.1...5),
+            ("เว้นก่อนกด select", selectGap, 0...5),
+            ("รอแอปเปิด", launchTimeout, 5...300),
+            ("รอหน้าจอถึงสภาพที่บันทึกไว้ได้นานสุด", focusRecheck, 1...120),
+        ]
+        for l in limits where !l.value.isFinite || !l.range.contains(l.value) {
+            return "\(l.label) ต้องอยู่ระหว่าง \(Self.format(l.range.lowerBound))–\(Self.format(l.range.upperBound)) วินาที"
+        }
+        return nil
+    }
+
+    private static func format(_ v: Double) -> String {
+        v == v.rounded() ? String(Int(v)) : String(v)
     }
 }
 
@@ -180,13 +220,31 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var actual: String?
     public var requests: [RunRequest]
     public var events: [String]
+    public var checks: [CheckResult]
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
                 settled: Bool = true, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
-                actual: String? = nil, requests: [RunRequest] = [], events: [String] = []) {
+                actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
+                checks: [CheckResult] = []) {
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
         self.settled = settled; self.screenshot = screenshot; self.error = error; self.expected = expected
-        self.actual = actual; self.requests = requests; self.events = events
+        self.actual = actual; self.requests = requests; self.events = events; self.checks = checks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stepId = try c.decode(String.self, forKey: .stepId)
+        status = try c.decode(StepStatus.self, forKey: .status)
+        startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        settled = try c.decode(Bool.self, forKey: .settled)
+        screenshot = try c.decode(Bool.self, forKey: .screenshot)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        expected = try c.decodeIfPresent(String.self, forKey: .expected)
+        actual = try c.decodeIfPresent(String.self, forKey: .actual)
+        requests = try c.decode([RunRequest].self, forKey: .requests)
+        events = try c.decode([String].self, forKey: .events)
+        checks = try c.decodeIfPresent([CheckResult].self, forKey: .checks) ?? []
     }
 }
 
