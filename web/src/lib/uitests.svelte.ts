@@ -14,6 +14,10 @@ class UITests {
   runs = $state<RunSummary[]>([])
   /** The run shown in the open test's report. */
   report = $state<TestRun | null>(null)
+  /** A recording or run is (re)launching the app, so its probe is briefly not connected. */
+  relaunching = $derived(
+    (!!this.recording && !this.recording.connected) || (!!this.run && this.run.phase !== 'playing'),
+  )
   /** Host error text (Thai), shown as it came back. */
   error = $state('')
   busy = $state(false)

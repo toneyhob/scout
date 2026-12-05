@@ -1,8 +1,10 @@
 <script lang="ts">
   import { session as s } from '../lib/session.svelte'
+  import { uitests as u } from '../lib/uitests.svelte'
 
   const label = $derived(
     s.state === 'connected' ? 'แอปเชื่อมต่อแล้ว'
+      : u.relaunching ? 'กำลังเปิดแอป…'
       : s.state === 'running' ? 'แอปยังไม่เชื่อมต่อ'
       : s.state === 'idle' ? 'แอปยังไม่ได้เปิด'
       : 'ยังไม่ได้เลือกแอป',
