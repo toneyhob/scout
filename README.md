@@ -30,7 +30,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 
 **UI Tests (recording, tvOS)**
 - A "UI Tests" tab (UI Tests) where you create a test with "+ Test ใหม่" (New test), press "● บันทึก" (Record), use the app, and press "■ หยุดบันทึก" (Stop recording)
-- Each remote press (up, down, left, right, select) becomes a step, labelled from the accessibility tree, with a screenshot taken once focus has been still for 300 ms
+- Each remote press (up, down, left, right, select, menu, play/pause) becomes a step, labelled from the accessibility tree, with a screenshot taken once focus has been still for 300 ms
 - Tests are saved on your Mac as JSON and PNG files; only tvOS is supported for now
 - Replay, checks, export and iOS come in later milestones
 
