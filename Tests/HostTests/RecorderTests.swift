@@ -194,6 +194,21 @@ final class RecorderTests: XCTestCase {
         XCTAssertNil(changes.all.last!)
     }
 
+    func testConcurrentStopsSaveOnce() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 2)
+        let r = recorder!
+        async let a: UITestCase? = try? await r.stop()
+        async let b: UITestCase? = try? await r.stop()
+        let results = await [a, b].compactMap { $0 }
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results.first?.steps.count, 2)
+        let loaded = try store.load(bundleId: bundle, id: test.id)
+        XCTAssertEqual(loaded.steps.count, 2)
+        XCTAssertEqual(link.sent.filter { $0 == "cmd.record.stop" }.count, 1)
+    }
+
     func testStopWhenNotRecordingThrows() async throws {
         do {
             _ = try await recorder.stop()

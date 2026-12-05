@@ -39,6 +39,7 @@ actor Recorder {
     private var session = UUID()
     private var helloWaiter: CheckedContinuation<Bool, Never>?
     private var settleTask: Task<Void, Never>?
+    private var stopping = false
 
     init(store: TestStore, link: ProbeLink, shots: Screenshotter,
          settle: Duration = .milliseconds(300), helloTimeout: Duration = .seconds(15),
@@ -102,14 +103,19 @@ actor Recorder {
     }
 
     func stop() async throws -> UITestCase {
-        guard let s = state else { throw RecorderError.notRecording }
+        // Claim the session before the first suspension so an overlapping stop() cannot save it twice.
+        guard state != nil, !stopping else { throw RecorderError.notRecording }
+        stopping = true
         settleTask?.cancel()
         await settleTask?.value
+        // A press that arrived during the await may have started a new timer.
+        settleTask?.cancel()
         settleTask = nil
         // Re-read: a capture that was in flight may have finished.
-        let final = state ?? s
+        guard let final = state else { throw RecorderError.notRecording }
         resumeWaiter(false)
         state = nil
+        stopping = false
         onChange(nil)
         _ = await link.send(udid: final.udid, bundleId: final.bundleId, type: "cmd.record.stop")
         var test = try store.load(bundleId: final.bundleId, id: final.testId)
