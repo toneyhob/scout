@@ -50,8 +50,8 @@ final class TestStoreTests: XCTestCase {
         var t = try make()
         t.steps = [Step(id: "a", action: .press(.up), screenshot: true), Step(id: "b", action: .press(.down), screenshot: true)]
         try store.save(t)
-        let a = store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "a")
-        let b = store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "b")
+        let a = try store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "a")
+        let b = try store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "b")
         try FileManager.default.createDirectory(at: a.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([1]).write(to: a)
         try Data([2]).write(to: b)
@@ -68,6 +68,25 @@ final class TestStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.load(bundleId: bundle, id: "../../etc")) {
             XCTAssertEqual($0 as? TestStoreError, .invalidId)
         }
+    }
+
+    private func assertInvalid(_ body: @autoclosure () throws -> Any, line: UInt = #line) {
+        XCTAssertThrowsError(try body(), line: line) { XCTAssertEqual($0 as? TestStoreError, .invalidId, line: line) }
+    }
+
+    func testRejectsPathLikeIdsOnOtherOperations() throws {
+        var t = try make()
+        t.id = "../x"
+        assertInvalid(try store.save(t))
+        t.id = "t-00000000"
+        t.bundleId = "../x"
+        assertInvalid(try store.save(t))
+        assertInvalid(try store.delete(bundleId: "../x", id: "t-00000000"))
+        assertInvalid(try store.delete(bundleId: bundle, id: "../../etc"))
+        assertInvalid(try store.create(name: "n", bundleId: "../x", platform: "tvOS", device: "d", osVersion: "1"))
+        assertInvalid(try store.stepImageURL(bundleId: bundle, testId: "../../x", stepId: "a"))
+        assertInvalid(try store.stepImageURL(bundleId: "../x", testId: "t-00000000", stepId: "a"))
+        assertInvalid(try store.stepImageURL(bundleId: bundle, testId: "t-00000000", stepId: "../../foo"))
     }
 
     func testDeleteRemovesFolder() throws {

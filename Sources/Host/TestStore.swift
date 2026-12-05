@@ -60,8 +60,9 @@ struct TestStore: Sendable {
         try FileManager.default.removeItem(at: dir)
     }
 
-    func stepImageURL(bundleId: String, testId: String, stepId: String) -> URL {
-        bundleDir(bundleId).appendingPathComponent(testId).appendingPathComponent("steps")
+    func stepImageURL(bundleId: String, testId: String, stepId: String) throws -> URL {
+        guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        return try testDir(bundleId, testId).appendingPathComponent("steps")
             .appendingPathComponent("\(stepId).png")
     }
 
