@@ -19,6 +19,7 @@ import {
   groupEntries,
   entryTitle,
   prettyJson,
+  dataPanelNote,
 } from '../src/lib/ui.ts'
 import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -229,4 +230,11 @@ test('prettyJson only changes whitespace outside strings', () => {
   assert.deepEqual(prettyJson('{ "a" : [ ] , "b":{}, "s":"x, {y}: \\"z\\" \\u0e2a\\/"}'),
     { text: '{\n  "a": [],\n  "b": {},\n  "s": "x, {y}: \\"z\\" \\u0e2a\\/"\n}', ok: true })
   assert.deepEqual(prettyJson('[1,[2]]'), { text: '[\n  1,\n  [\n    2\n  ]\n]', ok: true })
+})
+
+test('dataPanelNote', () => {
+  const note = 'test นี้ใช้ข้อมูล API จริงอยู่ — ที่แก้ตรงนี้จะใช้ก็ต่อเมื่อตั้ง "ข้อมูล API" ในตั้งค่าของ test เป็น "ที่บันทึกไว้"'
+  assert.equal(dataPanelNote(undefined), note)
+  assert.equal(dataPanelNote('real'), note)
+  assert.equal(dataPanelNote('recorded'), null)
 })

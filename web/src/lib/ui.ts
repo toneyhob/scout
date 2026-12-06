@@ -202,3 +202,8 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
   }
   return { text: out, ok: true }
 }
+
+/** Shown over the recorded data while the test plays on the real API, where edits here have no effect. */
+export function dataPanelNote(mode?: DataMode): string | null {
+  return mode === 'recorded' ? null : 'test นี้ใช้ข้อมูล API จริงอยู่ — ที่แก้ตรงนี้จะใช้ก็ต่อเมื่อตั้ง "ข้อมูล API" ในตั้งค่าของ test เป็น "ที่บันทึกไว้"'
+}

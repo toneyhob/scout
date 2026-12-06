@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
-  import type { DataEntrySummary, RecordedEntry, Step } from '../lib/types'
+  import { dataPanelNote, entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
+  import type { DataEntrySummary, DataMode, RecordedEntry, Step } from '../lib/types'
   import Icon from './Icon.svelte'
 
   /** The recorded API data of one test: the list grouped by step, and an editor for the chosen response. */
@@ -18,6 +18,7 @@
 
   let dlg = $state<HTMLDialogElement>()
   let steps = $state<Step[]>([])
+  let mode = $state<DataMode | undefined>()
   let entries = $state<DataEntrySummary[]>([])
   let loaded = $state(false)
   let error = $state('')
@@ -38,6 +39,7 @@
     try {
       const [t, items] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id)])
       steps = t.steps
+      mode = t.settings?.dataMode
       entries = items
     } catch (e) {
       error = message(e)
@@ -103,6 +105,7 @@
       <button class="icon-btn" aria-label="ปิด" title="ปิด" onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
     </div>
     {#if error}<div class="note err" role="alert">{error}</div>{/if}
+    {#if loaded && entries.length && dataPanelNote(mode)}<div class="note warn">{dataPanelNote(mode)}</div>{/if}
     {#if loaded && !entries.length}
       <p class="empty muted">ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test เพื่อเก็บข้อมูล API</p>
     {:else if loaded}
