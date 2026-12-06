@@ -437,6 +437,84 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(a.focused, next)
     }
 
+    private var twoNodes: AXSnapshot {
+        AXSnapshot(nodes: [AXNode(label: "Play", value: nil, identifier: nil, traits: 0, frame: Rect(x: 0, y: 0, w: 10, h: 10)),
+                           AXNode(label: "More", value: nil, identifier: nil, traits: 0, frame: Rect(x: 0, y: 20, w: 10, h: 10))],
+                   focus: Rect(x: 0, y: 20, w: 10, h: 10))
+    }
+
+    func testFocusChangeAfterScreenshotRetakesScreen() async throws {
+        // A page that finishes appearing after the first capture moves focus on its own.
+        screens.snapshot = playNode
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!, shots = shots!
+        let first = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(first)
+        screens.snapshot = twoNodes
+        await recorder.focusChanged(udid: udid)
+        let again = await poll { shots.calls == 2 }
+        XCTAssertTrue(again)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 5)
+        let wrote = await poll { await r.state?.steps.first?.screen == true }
+        XCTAssertTrue(wrote)
+        let id = await recorder.state!.steps[0].id
+        let a = try screenOf(id)
+        XCTAssertEqual(a.snapshot?.nodes.count, 2)
+        XCTAssertTrue(try imageExists(id))
+    }
+
+    func testStopRetakesLastStepScreen() async throws {
+        screens.snapshot = playNode
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!
+        let first = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(first)
+        screens.snapshot = twoNodes
+        let saved = try await recorder.stop()
+        XCTAssertEqual(shots.calls, 2)
+        let a = try screenOf(saved.steps[0].id)
+        XCTAssertEqual(a.snapshot?.nodes.count, 2)
+        XCTAssertEqual(a.focused?.label, "More")
+        XCTAssertTrue(saved.steps[0].screenshot)
+        XCTAssertTrue(try imageExists(saved.steps[0].id))
+    }
+
+    func testRetakeWithoutSnapshotKeepsFirstScreen() async throws {
+        screens.snapshot = playNode
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!
+        let first = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(first)
+        screens.snapshot = nil
+        let saved = try await recorder.stop()
+        let a = try screenOf(saved.steps[0].id)
+        XCTAssertEqual(a.snapshot?.nodes.count, 1)
+        XCTAssertTrue(try imageExists(saved.steps[0].id))
+    }
+
+    func testNextPressDuringRetakeKeepsFirstScreen() async throws {
+        screens.snapshot = playNode
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!
+        let first = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(first)
+        screens.snapshot = twoNodes
+        screens.snapshotDelay = .milliseconds(150)
+        await recorder.focusChanged(udid: udid)
+        try await Task.sleep(for: .milliseconds(80))   // settled, retake's snapshot in flight
+        let next = StepTarget(label: "Next", frame: Rect(x: 50, y: 50, w: 10, h: 10))
+        await recorder.press(udid: udid, key: .down, target: next, ts: 2)
+        let saved = try await recorder.stop()
+        let a = try screenOf(saved.steps[0].id)
+        XCTAssertEqual(a.snapshot?.nodes.count, 1)
+        XCTAssertEqual(a.focused, next)
+        XCTAssertTrue(try imageExists(saved.steps[0].id))
+    }
+
     func testLastScreenWindowEndsAtStop() async throws {
         try await startRecording()
         await recorder.press(udid: udid, key: .right, target: nil, ts: 1)

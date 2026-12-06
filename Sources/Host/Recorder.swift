@@ -40,6 +40,11 @@ enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecordin
 /// that, and the last one at stop if it still has none. A capture that finishes after a newer
 /// press still belongs to its own step.
 ///
+/// A page can keep appearing after its first capture. While a step is the last one, it is
+/// captured again (screenshot and AX snapshot) once the screen is quiet after a focus change
+/// with no press, and once more at stop. A retake replaces the earlier capture only if it got
+/// a snapshot and no newer press came while it ran.
+///
 /// Each step also keeps its screen data (`steps/<id>.json`): the AX snapshot taken just before
 /// its screenshot (only while the step is still the last one, else none), and the activity
 /// between its press and the next press (or stop). When a next step exists, the focused element
@@ -155,7 +160,7 @@ actor Recorder {
     }
 
     func focusChanged(udid: String) async {
-        guard let s = state, s.udid == udid, let last = s.steps.last, !last.screenshot else { return }
+        guard let s = state, s.udid == udid, s.steps.last != nil else { return }
         restartSettle()
     }
 
@@ -167,7 +172,10 @@ actor Recorder {
         settleTask?.cancel()
         await settleTask?.value
         while let inFlight = captures.values.first { await inFlight.value }
-        if let last = state?.steps.last, !last.screenshot { await startCapture(stepId: last.id)?.value }
+        if let last = state?.steps.last {
+            // The screen QA is looking at when they stop is the step's screen at rest.
+            await startCapture(stepId: last.id, again: last.screenshot)?.value
+        }
         // A press that arrived during the awaits may have started a new timer.
         settleTask?.cancel()
         settleTask = nil
@@ -231,51 +239,63 @@ actor Recorder {
     }
 
     private func captureLast(_ mine: UUID) async {
-        guard session == mine, let id = state?.steps.last?.id else { return }
-        await startCapture(stepId: id)?.value
+        guard session == mine, let last = state?.steps.last else { return }
+        await startCapture(stepId: last.id, again: last.screenshot)?.value
     }
 
-    /// Starts a capture for the step unless it has a screenshot or one is already in flight.
+    /// Starts a capture for the step unless one is already in flight. A step that has a
+    /// screenshot is only captured `again`.
     @discardableResult
-    private func startCapture(stepId: String) -> Task<Void, Never>? {
+    private func startCapture(stepId: String, again: Bool = false) -> Task<Void, Never>? {
         if let inFlight = captures[stepId] { return inFlight }
-        guard state?.steps.contains(where: { $0.id == stepId && !$0.screenshot }) == true else { return nil }
+        guard let step = state?.steps.first(where: { $0.id == stepId }), again || !step.screenshot else { return nil }
         let mine = session
-        let task = Task { [weak self] () -> Void in await self?.capture(stepId: stepId, mine: mine) }
+        let task = Task { [weak self] () -> Void in await self?.capture(stepId: stepId, again: again, mine: mine) }
         captures[stepId] = task
         return task
     }
 
-    private func capture(stepId: String, mine: UUID) async {
+    private func capture(stepId: String, again: Bool, mine: UUID) async {
         defer { captures[stepId] = nil }
         guard session == mine, let s = state,
               let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: stepId)
         else { return }
         // The snapshot only describes this step's screen while no newer press has happened.
+        let count = s.steps.count
         var snapshot: AXSnapshot?
         if s.steps.last?.id == stepId {
-            let count = s.steps.count
             snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
             if session != mine || state?.steps.count != count { snapshot = nil }
         }
-        guard session == mine else { return }
+        // A retake without a snapshot would only swap the screenshot; keep the first capture.
+        guard session == mine, !again || snapshot != nil else { return }
+        // A retake goes to its own file so a failure keeps the earlier screenshot.
+        let out = again ? url.deletingLastPathComponent().appendingPathComponent("\(stepId).retake.png") : url
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try await shots.capture(udid: s.udid, to: url)
+            try await shots.capture(udid: s.udid, to: out)
         } catch {
-            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: out)
             return
         }
         // A failed capture can leave nothing or a partial file; only a non-empty image counts.
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        let size = (try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int) ?? 0
         guard size > 0 else {
-            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: out)
             return
         }
-        // The session may have ended (abort) while the capture ran.
-        guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else {
-            try? FileManager.default.removeItem(at: url)
+        // The session may have ended (abort) while the capture ran; a retake also needs the
+        // step to still be the last one, or the screenshot may show the next step's screen.
+        guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }),
+              !again || state?.steps.count == count else {
+            try? FileManager.default.removeItem(at: out)
             return
+        }
+        if again {
+            guard (try? FileManager.default.replaceItemAt(url, withItemAt: out)) != nil else {
+                try? FileManager.default.removeItem(at: out)
+                return
+            }
         }
         state?.steps[idx].screenshot = true
         onChange(state)
