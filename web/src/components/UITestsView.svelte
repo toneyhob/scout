@@ -248,7 +248,7 @@
   .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .title { flex: 1 1 200px; min-width: 0; word-break: break-all; }
   .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
-  .step { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
+  .step { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
   .step:has(+ .check), .step:has(+ .adding) { border-bottom: 0; }
   .adding { padding: 0 12px 8px; }
   .check { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 0 12px 8px 56px; border-bottom: 1px solid var(--ink-100); }
@@ -257,6 +257,6 @@
   .steps > :last-child { border-bottom: 0; }
   .n { width: 32px; color: var(--fg-3); flex: none; }
   .thumb { width: 160px; height: 90px; flex: none; object-fit: cover; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--ink-100); }
-  .desc { flex: 1; min-width: 0; word-break: break-all; color: var(--fg-1); }
+  .desc { flex: 1 1 160px; min-width: 0; word-break: break-all; color: var(--fg-1); }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
 </style>

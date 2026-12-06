@@ -40,8 +40,10 @@ enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecordin
 /// that, and the last one at stop if it still has none. A capture that finishes after a newer
 /// press still belongs to its own step.
 ///
-/// Each step also keeps its screen data (`steps/<id>.json`): the AX snapshot taken after its
-/// screenshot, and the activity between its press and the next press (or stop).
+/// Each step also keeps its screen data (`steps/<id>.json`): the AX snapshot taken just before
+/// its screenshot (only while the step is still the last one, else none), and the activity
+/// between its press and the next press (or stop). When a next step exists, the focused element
+/// is that step's target: what replay sees before pressing it.
 actor Recorder {
     private let store: TestStore
     private let link: ProbeLink
@@ -185,6 +187,8 @@ actor Recorder {
             // Return what is on disk, including the updatedAt that save stamped.
             return try store.load(bundleId: final.bundleId, id: final.testId)
         }
+        snapshots = [:]
+        windowed = []
         state = nil
         onChange(nil)
         _ = await link.send(udid: final.udid, bundleId: final.bundleId, type: "cmd.record.stop")
@@ -247,6 +251,14 @@ actor Recorder {
         guard session == mine, let s = state,
               let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: stepId)
         else { return }
+        // The snapshot only describes this step's screen while no newer press has happened.
+        var snapshot: AXSnapshot?
+        if s.steps.last?.id == stepId {
+            let count = s.steps.count
+            snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
+            if session != mine || state?.steps.count != count { snapshot = nil }
+        }
+        guard session == mine else { return }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try await shots.capture(udid: s.udid, to: url)
@@ -267,8 +279,7 @@ actor Recorder {
         }
         state?.steps[idx].screenshot = true
         onChange(state)
-        let snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
-        if session == mine, let snapshot { snapshots[stepId] = snapshot }
+        if let snapshot { snapshots[stepId] = snapshot }
     }
 
     /// Ends the step's window at `end` and writes its screen file once its capture is done.
@@ -288,7 +299,8 @@ actor Recorder {
         let activity = await screens.stepActivity(udid: s.udid, from: step.ts, to: end)
         // The session may have ended (abort) while the activity was read.
         guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else { return }
-        let focused = snapshot?.focus.map { AXMatch.target(forFocus: $0, in: snapshot?.nodes ?? []) }
+        let next = state?.steps.dropFirst(idx + 1).first
+        let focused = next?.target ?? snapshot?.focus.map { AXMatch.target(forFocus: $0, in: snapshot?.nodes ?? []) }
         let screen = StepScreen(snapshot: snapshot, focused: focused, requests: activity.requests, events: activity.events)
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true

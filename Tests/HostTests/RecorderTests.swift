@@ -41,7 +41,11 @@ final class FakeScreens: ScreenSource, @unchecked Sendable {
     var windows: [(from: Double, to: Double)] { lock.withLock { _windows } }
     var snapshot: AXSnapshot? = AXSnapshot(nodes: [], focus: nil)
     var requests = [RunRequest(method: "GET", path: "/home", status: 200)]
-    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? { snapshot }
+    var snapshotDelay: Duration = .zero
+    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
+        if snapshotDelay > .zero { try? await Task.sleep(for: snapshotDelay) }
+        return snapshot
+    }
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent]) {
         lock.withLock { _windows.append((from, to)) }
         return (requests, [])
@@ -376,6 +380,61 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(screen.requests, screens.requests)
         let s = await recorder.state
         XCTAssertEqual(s?.steps[1].screen, false)
+    }
+
+    private var playNode: AXSnapshot {
+        AXSnapshot(nodes: [AXNode(label: "Play", value: nil, identifier: nil, traits: 0, frame: Rect(x: 0, y: 0, w: 10, h: 10))],
+                   focus: Rect(x: 0, y: 0, w: 10, h: 10))
+    }
+
+    private func screenOf(_ stepId: String) throws -> StepScreen {
+        try store.stepScreen(bundleId: bundle, testId: test.id, stepId: stepId)
+    }
+
+    func testNextPressDuringSnapshotDiscardsSnapshotAndUsesNextTarget() async throws {
+        screens.snapshot = playNode
+        screens.snapshotDelay = .milliseconds(150)
+        try await startRecording()
+        let next = StepTarget(label: "Next", frame: Rect(x: 50, y: 50, w: 10, h: 10))
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(80))   // settled, snapshot in flight
+        await recorder.press(udid: udid, key: .right, target: next, ts: 2)
+        let saved = try await recorder.stop()
+        let a = try screenOf(saved.steps[0].id)
+        XCTAssertNil(a.snapshot)
+        XCTAssertEqual(a.focused, next)
+    }
+
+    func testNextPressBeforeSettleSkipsSnapshot() async throws {
+        screens.snapshot = playNode
+        try await startRecording()
+        let next = StepTarget(label: "Next", frame: Rect(x: 50, y: 50, w: 10, h: 10))
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await recorder.press(udid: udid, key: .right, target: next, ts: 2)
+        let saved = try await recorder.stop()
+        let a = try screenOf(saved.steps[0].id)
+        XCTAssertNil(a.snapshot)
+        XCTAssertEqual(a.focused, next)
+        // The last step is still the last one: it keeps its snapshot.
+        let b = try screenOf(saved.steps[1].id)
+        XCTAssertEqual(b.snapshot?.nodes.count, 1)
+        XCTAssertEqual(b.focused?.label, "Play")
+    }
+
+    func testSnapshotTakenBeforeScreenshotSurvivesNextPress() async throws {
+        let slow = Recorder(store: store, link: link, shots: SlowShots(delay: .milliseconds(150)), screens: screens,
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200), onChange: { _ in })
+        recorder = slow
+        screens.snapshot = playNode
+        try await startRecording()
+        let next = StepTarget(label: "Next", frame: Rect(x: 50, y: 50, w: 10, h: 10))
+        await slow.press(udid: udid, key: .right, target: nil, ts: 1)
+        try await Task.sleep(for: .milliseconds(80))   // snapshot done, screenshot in flight
+        await slow.press(udid: udid, key: .right, target: next, ts: 2)
+        let saved = try await slow.stop()
+        let a = try screenOf(saved.steps[0].id)
+        XCTAssertEqual(a.snapshot?.nodes.count, 1)
+        XCTAssertEqual(a.focused, next)
     }
 
     func testLastScreenWindowEndsAtStop() async throws {

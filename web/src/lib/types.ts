@@ -221,8 +221,6 @@ export interface RecordingState {
   testId: string
   connected: boolean
   steps: Step[]
-  /** Paused so a check can be added to the last step. */
-  paused: boolean
   /** Saved steps kept in front of the recorded ones. */
   keep: number
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { api as host } from '../lib/api'
   import { eventText } from '../lib/format'
   import { uitests as u } from '../lib/uitests.svelte'
@@ -11,16 +12,28 @@
   let loadError = $state('')
   const screen = $derived(loaded ?? EMPTY)
 
-  // Fetched once per open panel: the component is created when the panel opens.
+  // Read once: the panel is created when it opens, and reassigning `u.current` (a save) must not re-fetch.
+  const { bundleId, testId, hasShot } = untrack(() => ({
+    bundleId: u.current?.bundleId ?? '',
+    testId: u.current?.id ?? '',
+    hasShot: u.current?.steps.find((x) => x.id === stepId)?.screenshot === true,
+  }))
+
   $effect(() => {
-    const t = u.current
-    if (!t) return
-    host.tests.stepScreen(t.bundleId, t.id, stepId).then((r) => (loaded = r), (e) => (loadError = e instanceof Error ? e.message : String(e)))
+    loadError = ''
+    host.tests.stepScreen(bundleId, testId, stepId).then((r) => (loaded = r), (e) => (loadError = e instanceof Error ? e.message : String(e)))
   })
 
+  let saving = $state(false)
   async function add() {
     const c = build()
-    if (c && (await u.addCheckTo(stepId, c))) onclose()
+    if (!c || saving) return
+    saving = true
+    try {
+      if (await u.addCheckTo(stepId, c)) onclose()
+    } finally {
+      saving = false
+    }
   }
 
   type Pick = { type: 'node'; i: number } | { type: 'request'; i: number } | { type: 'noErrors' } | { type: 'event'; i: number }
@@ -97,7 +110,9 @@
     <span class="small muted">กำลังโหลด…</span>
   {:else}
   <div class="body">
-  <img class="shot" src={host.tests.stepImage(u.current!.bundleId, u.current!.id, stepId)} alt="หน้าจอหลัง step {n}" />
+  {#if hasShot}
+    <img class="shot" src={host.tests.stepImage(bundleId, testId, stepId)} alt="หน้าจอหลัง step {n}" />
+  {/if}
   <div class="col">
   <h4>บนหน้าจอ</h4>
   {#if screen.snapshot}
@@ -124,7 +139,7 @@
     <div class="note warn">อ่านหน้าจอไม่ได้ — ลองใหม่</div>
   {/if}
 
-  <h4>API และ event ตั้งแต่ step ก่อน</h4>
+  <h4>API และ event หลังกด step นี้</h4>
   <div class="list">
     {#each screen.requests as r, i}
       <button class="item mono" aria-pressed={pick?.type === 'request' && pick.i === i} onclick={() => choose({ type: 'request', i })}>{requestText(r)}</button>
@@ -152,7 +167,7 @@
   {/if}
 
   <div class="btns">
-    <button class="btn sm primary" onclick={add} disabled={u.busy || !loaded || !canAdd}>เพิ่ม</button>
+    <button class="btn sm primary" onclick={add} disabled={u.busy || saving || !loaded || !canAdd}>เพิ่ม</button>
     <button class="btn sm" onclick={onclose}>ยกเลิก</button>
   </div>
 </section>
