@@ -185,6 +185,20 @@ scripts/package.sh                                # release build of the npm pac
 
 Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step and play on recorded API data. Snapshot checks and export/import are not done yet.
 
+## Changelog
+
+### 0.2.0
+
+- UI Tests on tvOS: record remote presses, replay them with checks (text, visibility, focus, API calls, API errors, Firebase events), re-record from any step, and see each run's report with screenshots
+- Recorded API data: a test can play on the responses captured while recording, and each response can be edited
+- The web UI switches between English and Thai (English by default)
+- `scout run` opens the web UI in your browser (`--no-open` to skip)
+- MIT license
+
+### 0.1.0
+
+- First release: live network inspector and Firebase events for tvOS and iOS Simulator apps
+
 ## License
 
 SCOUT is released under the [MIT License](LICENSE). Copyright (c) 2026 Damrongdech.
