@@ -72,7 +72,7 @@
 </div>
 
 <style>
-  .page { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .page { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .layout { display: flex; min-height: 0; }
   .side {
     flex: none;
