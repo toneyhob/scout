@@ -29,6 +29,18 @@ class UITests {
   private bundleId = ''
   private udid = ''
 
+  /** The queue's result wins over the stored one; the test being played reads as running. */
+  lastResult(t: TestSummary): RunSummary | undefined {
+    const done = this.run?.finished[t.id]
+    if (done) return done
+    const cur = this.run?.current
+    if (cur?.testId === t.id) {
+      const count = (s: string) => cur.steps.filter((x) => x.status === s).length
+      return { id: cur.id, status: 'running', startedAt: cur.startedAt, finishedAt: cur.finishedAt, passed: count('passed'), failed: count('failed'), unsettled: cur.steps.filter((x) => x.status === 'passed' && !x.settled).length }
+    }
+    return t.lastRun
+  }
+
   /** Reload the test list for an app; drops the open test when it belongs to another app. */
   async load(bundleId: string, udid: string) {
     this.bundleId = bundleId

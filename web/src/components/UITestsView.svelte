@@ -41,12 +41,8 @@
     return name + `กำลังเล่น step ${pending < 0 ? n : pending + 1} จาก ${n}`
   })
 
-  /** The queue's result wins over the stored one; the test being played shows `กำลังเล่น`. */
   function lastResult(t: TestSummary) {
-    const done = u.run?.finished[t.id]
-    if (done) return { ...RUN_STATUS[done.status], ts: done.finishedAt ?? done.startedAt }
-    if (u.run?.current?.testId === t.id) return { ...RUN_STATUS.running, ts: u.run.current.startedAt }
-    const last = t.lastRun
+    const last = u.lastResult(t)
     return last ? { ...RUN_STATUS[last.status], ts: last.finishedAt ?? last.startedAt } : null
   }
 

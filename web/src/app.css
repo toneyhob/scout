@@ -19,6 +19,7 @@
   --topbar-bg: #00103c;
   --topbar-fg: #ffffff;
   --topbar-hover: rgba(255, 255, 255, 0.12);
+  --topbar-line: transparent;
 
   --accent: #1737c8;
   --accent-hover: #1229a8;
@@ -91,6 +92,7 @@
   --topbar-bg: #0b1020;
   --topbar-fg: #e6e9f2;
   --topbar-hover: rgba(255, 255, 255, 0.1);
+  --topbar-line: var(--border);
 
   /* White on #4c6fff is 4.18:1, so the primary button carries dark text (4.53:1). */
   --accent: #4c6fff;
@@ -134,6 +136,29 @@
 * { box-sizing: border-box; }
 
 html, body, #app { margin: 0; min-height: 100%; }
+
+/* Borderless icon button (rail, toolbars). */
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background 120ms;
+}
+.icon-btn:hover:not(:disabled) { background: var(--surface-raised); color: var(--text-1); }
+.icon-btn:disabled { opacity: 0.5; cursor: default; }
+.icon-btn.primary { background: var(--accent); color: var(--on-accent); }
+.icon-btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}
 
 body {
   font: 14px/1.5 var(--font);
@@ -200,7 +225,8 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 .seg > button:hover:not([aria-pressed='true']):not(:disabled) { background: var(--seg-hover); }
 .seg > button[aria-pressed='true'] { background: var(--seg-on-bg); color: var(--accent-fg); font-weight: 600; box-shadow: var(--seg-on-shadow); }
 .seg > button:disabled { color: var(--text-3); cursor: default; }
-.seg .n { opacity: 0.7; font-variant-numeric: tabular-nums; margin-left: 2px; }
+/* Counts were opacity 0.7: 4.28:1 (light) and 3.34:1 (dark) on the selected segment. Full colour, lighter weight instead. */
+.seg .n { font-weight: 400; font-variant-numeric: tabular-nums; margin-left: 2px; }
 
 .card {
   background: var(--surface);
