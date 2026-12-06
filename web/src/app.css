@@ -267,7 +267,7 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 .tbar .seg > button { height: 32px; padding: 0 7px; font-size: 12px; }
 .tbar select.field { flex: none; padding: 0 28px 0 10px; background-position: right 8px center; }
 /* The side-list select can hold a very long name: it shrinks and truncates instead of widening the toolbar. */
-.tbar select.field.host-select { flex: 0 1 220px; min-width: 0; max-width: 100%; }
+.tbar select.field.side-select { flex: 0 1 220px; min-width: 0; max-width: 100%; }
 .tbar .tool {
   position: relative;
   width: 40px;
@@ -334,6 +334,9 @@ select.field:disabled { cursor: default; opacity: 0.6; }
   .only-narrow { display: block; }
   .col-detail { position: absolute; inset: 0; z-index: 4; min-width: 0; border-left: 0; }
 }
+
+/* Wrapper of an icon button and its popover. */
+.info { position: relative; display: inline-block; }
 
 /* A small popover opened from an icon button; the parent is position: relative. */
 .popover {

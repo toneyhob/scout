@@ -215,7 +215,7 @@
 
 <div class="net">
   <div class="tbar">
-    <select class="field only-narrow host-select" aria-label="กรองตาม host" value={hostFilter == null ? '' : `h:${hostFilter}`}
+    <select class="field only-narrow side-select" aria-label="กรองตาม host" value={hostFilter == null ? '' : `h:${hostFilter}`}
             onchange={(e) => { const v = e.currentTarget.value; hostFilter = v ? v.slice(2) : null }}>
       <option value="">ทุก host ({netRows.length})</option>
       {#each hosts as [host, n] (host)}<option value="h:{host}">{host || '(ไม่มี host)'} ({n})</option>{/each}
@@ -342,7 +342,6 @@
   .n { flex: none; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
   .host[aria-pressed='true'] .n { color: inherit; }
 
-  .info { position: relative; display: inline-block; }
   .count { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border); }
   .dropped { color: var(--warn-fg); font-weight: 600; }
 </style>
