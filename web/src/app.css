@@ -9,7 +9,8 @@
   --surface: #ffffff;
   --surface-raised: #f2f4fa;
   --border: #e3e6f0;
-  --border-strong: #c6cbdc;
+  /* Field outlines: 3:1 or better on surface, page, raised and soft backgrounds (WCAG 1.4.11). */
+  --border-strong: #7c85a8;
   --text-1: #00103c;
   --text-1b: #1b2a5c;
   --text-2: #4a5680;
@@ -82,7 +83,7 @@
   --surface: #10172b;
   --surface-raised: #151d33;
   --border: #1e2742;
-  --border-strong: #2a3556;
+  --border-strong: #5f6fa3;
   --text-1: #e6e9f2;
   --text-1b: #cdd3e8;
   --text-2: #a3abc8;
@@ -157,7 +158,7 @@ h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-3); }
   white-space: nowrap;
   cursor: pointer;
 }
-.btn:hover:not(:disabled) { background: var(--ink-050); border-color: var(--text-3); }
+.btn:hover:not(:disabled) { background: var(--ink-050); border-color: var(--text-2); }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.sm { height: 36px; padding: 0 12px; font-size: 12px; border-radius: var(--radius-md); }
 .btn.primary { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 500; }
@@ -172,7 +173,7 @@ h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-3); }
   font-size: 14px;
   min-width: 0;
 }
-.field:hover { border-color: var(--text-3); }
+.field:hover { border-color: var(--text-2); }
 /* The native arrow sits flush with the right edge; draw our own chevron with room around it. */
 select.field {
   appearance: none;
