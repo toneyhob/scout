@@ -94,7 +94,7 @@ npm uninstall -g @toneyhob/scout        # uninstall
 2. Open http://127.0.0.1:7420.
 3. Pick a simulator and an app: an app already installed in the simulator, or a build found in DerivedData.
 4. Tick "เปิด Firebase DebugView" (Turn on Firebase DebugView) if you also want the SDK's automatic events.
-5. Press **เปิดแอปผ่าน SCOUT** (Launch through SCOUT). SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
+5. Press **เปิดแอปผ่าน SCOUT** (Launch through SCOUT) at the bottom of the แอป (App) card in the sidebar. The connection status sits above the button. SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
 6. Use the app in Simulator.app as usual. Requests and events appear live in the Network and Firebase Events tabs.
 7. Stop SCOUT with Ctrl-C.
 
@@ -136,7 +136,7 @@ xcrun simctl list devices booted                            # find a simulator's
 |---|---|
 | The simulator list is empty | Install a tvOS or iOS Simulator runtime in Xcode (Settings → Components) |
 | `scout run` fails because the port is in use | Another SCOUT is running, or use `--port` with another port |
-| The app runs but the header says "แอปยังไม่เชื่อมต่อ" (App not connected yet) | The app was opened outside SCOUT. Press "เปิดแอปใหม่ผ่าน SCOUT" (Relaunch through SCOUT) |
+| The app runs but a yellow warning says "แอปยังไม่เชื่อมต่อ" (App not connected yet) | The app was opened outside SCOUT. Press "เปิดแอปใหม่ผ่าน SCOUT" (Relaunch through SCOUT) |
 | Some requests are missing | Requests through `URLSession.shared` or a non-URLSession library are not captured (see below) |
 | `session_start` / `user_engagement` don't appear | Tick "เปิด Firebase DebugView" before launching the app |
 | A local build is not in the app list | It is built for the other platform, or it is outside DerivedData: add its folder with `--builds` |

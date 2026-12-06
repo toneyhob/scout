@@ -1,14 +1,5 @@
 <script lang="ts">
   import { session as s } from '../lib/session.svelte'
-  import { uitests as u } from '../lib/uitests.svelte'
-
-  const label = $derived(
-    s.state === 'connected' ? 'แอปเชื่อมต่อแล้ว'
-      : u.relaunching ? 'กำลังเปิดแอป…'
-      : s.state === 'running' ? 'แอปยังไม่เชื่อมต่อ'
-      : s.state === 'idle' ? 'แอปยังไม่ได้เปิด'
-      : 'ยังไม่ได้เลือกแอป',
-  )
 </script>
 
 <header>
@@ -24,17 +15,7 @@
     <img src="/logo.svg" width="28" height="28" alt="" />
     <span class="name">SCOUT</span>
     <span class="tagline">Scenario Capture, Observation &amp; UI Testing</span>
-    <span class="conn" role="status" title={s.probe ? `pid ${s.probe.pid}` : undefined}>
-      <span class="dot {s.state}" aria-hidden="true"></span>
-      {label}
-      {#if s.probe}<span class="meta">· {s.probe.appVersion} ({s.probe.appBuild}) · {s.platform ?? ''} {s.probe.osVersion}</span>{/if}
-    </span>
-    {#if !s.sidebarOpen && s.sim}
-      <!-- the sidebar is hidden, so say which simulator and app the launch button acts on -->
-      <span class="target">{s.sim.name} · {s.sim.runtime}{s.bundleId ? ` · ${s.app?.name ?? s.bundleId}` : ''}</span>
-    {/if}
   </div>
-  <button class="btn primary" onclick={() => s.launch()} disabled={s.busy || !s.udid || !s.choice}>{s.launchLabel}</button>
 </header>
 
 <style>
@@ -50,17 +31,6 @@
   .brand { display: flex; align-items: center; gap: 10px; flex-grow: 1; flex-wrap: wrap; min-width: 0; }
   .name { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
   .tagline { font-size: 12px; opacity: 0.75; }
-  .conn {
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.12);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .meta, .target { opacity: 0.75; }
-  .target { font-size: 12px; }
   .toggle {
     width: 36px;
     height: 36px;
@@ -73,9 +43,4 @@
     cursor: pointer;
   }
   .toggle:hover { background: rgba(255, 255, 255, 0.12); }
-  /* The dot marks the probe connection state; no glow, no pulse. */
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-400); }
-  .dot.connected { background: var(--air); }
-  .dot.running { background: #ffb020; }
-  header .btn.primary { font-size: 14px; padding: 0 16px; }
 </style>
