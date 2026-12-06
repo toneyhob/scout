@@ -12,6 +12,9 @@ import {
   historyOrder,
   initialTheme,
   connectionText,
+  looksLikeImage,
+  nodeGroup,
+  NODE_GROUPS,
 } from '../src/lib/ui.ts'
 import type { RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -163,4 +166,28 @@ test('connectionText', () => {
   assert.equal(connectionText('running', false), 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ')
   assert.equal(connectionText('idle', false), 'ยังไม่ได้เปิด')
   assert.equal(connectionText('none', false), 'ยังไม่ได้เลือกแอป')
+})
+
+test('looksLikeImage', () => {
+  assert.equal(looksLikeImage('logo_tvs_now_white', 0x4), true)
+  assert.equal(looksLikeImage('img_avatar_placeholder', 0x1), true)
+  assert.equal(looksLikeImage('ic_edit', 0x1), true)
+  assert.equal(looksLikeImage('img_only_now', 0x101), true)
+  assert.equal(looksLikeImage('Logo', 0x4), true)
+  for (const t of ['Profile1', 'Kids', 'ton3', '224', 'เลือกผู้ชม', 'เหลืออีก 2 น., รักนี้บังคับแต่ง [ E1 ]', 'The Voice 2026 LIVE']) {
+    assert.equal(looksLikeImage(t, 0x1), false, t)
+    assert.equal(looksLikeImage(t, 0x40), false, t)
+  }
+})
+
+test('nodeGroup', () => {
+  assert.equal(nodeGroup(0x1), 'ปุ่ม')
+  assert.equal(nodeGroup(0x101), 'ปุ่ม')
+  assert.equal(nodeGroup(0x10000001), 'ปุ่ม')
+  assert.equal(nodeGroup(0x40), 'ข้อความ')
+  assert.equal(nodeGroup(0x140), 'ข้อความ')
+  assert.equal(nodeGroup(0x10040), 'หัวข้อ')
+  assert.equal(nodeGroup(0x2), 'ลิงก์')
+  assert.equal(nodeGroup(0x0), 'อื่น ๆ')
+  assert.deepEqual(NODE_GROUPS, ['ปุ่ม', 'ลิงก์', 'หัวข้อ', 'ข้อความ', 'อื่น ๆ'])
 })

@@ -136,19 +136,19 @@
 
 <svelte:window onkeydown={onwindowkey} onpointerdown={onwindowpointer} />
 
+<!-- API calls only: the step's Firebase events are analytics noise here (eventSent checks still show theirs). -->
 {#snippet traffic(result: RunStep)}
-  {#if result.requests.length || result.events.length}
+  {#if result.requests.length}
     <details class="traffic">
-      <summary class="small muted">request {result.requests.length} · event {result.events.length}</summary>
+      <summary class="small muted">API {result.requests.length}</summary>
       <ul class="mono">
         {#each result.requests as r}
           <li>{r.method ?? ''} {r.path ?? r.op ?? ''} {r.status ?? r.error ?? ''}</li>
         {/each}
-        {#each result.events as name}
-          <li>{name}</li>
-        {/each}
       </ul>
     </details>
+  {:else if result.status === 'passed' || result.status === 'failed'}
+    <p class="small muted no-api">ไม่มีการเรียก API ใน step นี้</p>
   {/if}
 {/snippet}
 
@@ -403,6 +403,7 @@
   .edit .field { flex: 1 1 160px; height: 36px; }
 
   .traffic summary { cursor: pointer; width: fit-content; }
+  .no-api { margin: 0; }
   .traffic ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; color: var(--text-1b); }
 
   /* The last line of the description column, beside the thumbnail, so they never cover the thumbnail or the

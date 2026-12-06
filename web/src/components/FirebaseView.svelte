@@ -218,9 +218,9 @@
     </div>
 
     <div class="col-main" inert={narrow && selected != null}>
-      <div class="list">
+      <div class="list" class:compact={selected != null}>
         <div class="row head" role="row">
-          <span role="columnheader">Time</span><span role="columnheader">Event</span><span role="columnheader">Params</span>
+          <span role="columnheader">Time</span><span role="columnheader">Event</span><span role="columnheader" class="params">Params</span>
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="rows" role="grid" tabindex="0" onkeydown={onlistkey} aria-rowcount={visible.length}
@@ -343,6 +343,12 @@
   .ts { color: var(--text-2); font-variant-numeric: tabular-nums; }
   .ev { color: var(--accent-fg); font-weight: 600; }
   .params { color: var(--text-1b); }
+  .head .params { color: inherit; }
+  /* A docked detail shows the params in full; the list drops its Params column so Time and Event keep their room. */
+  @container cols (width >= 1000px) {
+    .compact .row { grid-template-columns: 96px minmax(0, 1fr); }
+    .compact .params { display: none; }
+  }
   .auto {
     margin-left: 6px;
     padding: 1px 6px;

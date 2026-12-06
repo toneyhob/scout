@@ -2,6 +2,7 @@
   import { untrack } from 'svelte'
   import { api as host } from '../lib/api'
   import { eventText } from '../lib/format'
+  import { looksLikeImage, NODE_GROUPS, nodeGroup } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { AXNode, Check, CheckKind, StepScreen } from '../lib/types'
 
@@ -57,6 +58,13 @@
       if (f.label) return f.label === x.label
       return close(f.frame.x, x.frame.x) && close(f.frame.y, x.frame.y) && close(f.frame.w, x.frame.w) && close(f.frame.h, x.frame.h)
     })
+  })
+
+  /** The element list: images and icons hidden (the focused node stays, so a focus check on an icon button is
+      still possible), grouped by component type. `i` stays the index into `nodes`, which `pick` and `focusedIndex` use. */
+  const groups = $derived.by(() => {
+    const shown = nodes.map((x, i) => ({ x, i })).filter(({ x, i }) => i === focusedIndex || !looksLikeImage(nodeText(x), x.traits))
+    return NODE_GROUPS.map((name) => ({ name, items: shown.filter(({ x }) => nodeGroup(x.traits) === name) })).filter((g) => g.items.length)
   })
 
   const requestText = (r: StepScreen['requests'][number]) => `${r.method ?? ''} ${r.op ?? r.path ?? ''} ${r.status ?? r.error ?? ''}`.trim()
@@ -116,11 +124,18 @@
   <div class="col">
   <h4>บนหน้าจอ</h4>
   {#if screen.snapshot}
-    <div class="list">
-      {#each nodes as x, i}
-        <button class="item" aria-pressed={pick?.type === 'node' && pick.i === i} onclick={() => choose({ type: 'node', i })}>
-          {nodeText(x)}{#if i === focusedIndex} <span class="muted">(โฟกัส)</span>{/if}
-        </button>
+    <div class="groups">
+      {#each groups as g (g.name)}
+        <div class="group" role="group" aria-label={g.name}>
+          <span class="group-h" aria-hidden="true">{g.name}</span>
+          <div class="list">
+            {#each g.items as { x, i } (i)}
+              <button class="item" aria-pressed={pick?.type === 'node' && pick.i === i} onclick={() => choose({ type: 'node', i })}>
+                {nodeText(x)}{#if i === focusedIndex} <span class="muted">(โฟกัส)</span>{/if}
+              </button>
+            {/each}
+          </div>
+        </div>
       {:else}
         <span class="small muted">ไม่มี element ที่มีข้อความ</span>
       {/each}
@@ -179,6 +194,11 @@
   .col { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
   h4 { margin: 4px 0 0; font-size: 12px; color: var(--fg-3); font-weight: 600; }
   .list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
+  /* The element groups scroll together; each group's own list does not. */
+  .groups { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
+  .group { display: flex; flex-direction: column; gap: 4px; }
+  .group .list { max-height: none; overflow: visible; }
+  .group-h { font-size: 11px; font-weight: 600; color: var(--text-2); }
   .item { min-height: 32px; padding: 2px 10px; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--surface); cursor: pointer; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
   .item:hover:not([aria-pressed='true']) { background: var(--ink-050); }
   .item[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); border-color: var(--brand-blue); }

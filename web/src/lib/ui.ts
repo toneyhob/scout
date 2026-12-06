@@ -111,3 +111,30 @@ export function connectionText(state: 'none' | 'connected' | 'running' | 'idle',
 /** Width of the Network and Firebase view below which the detail covers the list instead of docking beside it.
  *  app.css and NetList.svelte use the same value in their `@container cols` queries. */
 export const COLS_DOCK_MIN = 1000
+
+const TRAIT_BUTTON = 0x1
+const TRAIT_LINK = 0x2
+const TRAIT_IMAGE = 0x4
+const TRAIT_STATIC_TEXT = 0x40
+const TRAIT_HEADER = 0x10000
+/** Asset names such as `ic_edit` or `img_avatar_placeholder`: lowercase snake_case with at least one underscore. */
+const ASSET_NAME = /^[a-z0-9]+(_[a-z0-9]+)+$/
+
+/** An image or icon on screen, which a text check has no use for. Traits alone miss icon buttons, so the
+ *  asset-like name counts too. */
+export function looksLikeImage(text: string, traits: number): boolean {
+  return (traits & TRAIT_IMAGE) !== 0 || ASSET_NAME.test(text)
+}
+
+export type NodeGroup = 'ปุ่ม' | 'ลิงก์' | 'หัวข้อ' | 'ข้อความ' | 'อื่น ๆ'
+/** Display order of the groups in AddCheck's element list. */
+export const NODE_GROUPS: NodeGroup[] = ['ปุ่ม', 'ลิงก์', 'หัวข้อ', 'ข้อความ', 'อื่น ๆ']
+
+/** The component type of an accessibility node, by its UIAccessibility traits; the first match wins. */
+export function nodeGroup(traits: number): NodeGroup {
+  if (traits & TRAIT_BUTTON) return 'ปุ่ม'
+  if (traits & TRAIT_LINK) return 'ลิงก์'
+  if (traits & TRAIT_HEADER) return 'หัวข้อ'
+  if (traits & TRAIT_STATIC_TEXT) return 'ข้อความ'
+  return 'อื่น ๆ'
+}
