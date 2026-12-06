@@ -132,6 +132,20 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Step.self, from: Data(json.utf8)).checks, [])
     }
 
+    func testDecodesStepWithoutScreen() throws {
+        let json = #"{"id":"s-1","action":{"press":"select"},"screenshot":true,"ts":1}"#
+        let step = try JSONDecoder().decode(Step.self, from: Data(json.utf8))
+        XCTAssertFalse(step.screen)
+    }
+
+    func testStepScreenEncodesMissingSnapshotAsNull() throws {
+        let data = try JSONEncoder().encode(StepScreen(requests: [RunRequest(path: "/a")]))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertTrue(json["snapshot"] is NSNull)
+        XCTAssertTrue(json["focused"] is NSNull)
+        XCTAssertEqual(try JSONDecoder().decode(StepScreen.self, from: data).requests.first?.path, "/a")
+    }
+
     func testDecodesRunStepWithoutChecks() throws {
         let json = #"{"stepId":"s1","status":"passed","settled":true,"screenshot":false,"requests":[],"events":[]}"#
         XCTAssertEqual(try JSONDecoder().decode(RunStep.self, from: Data(json.utf8)).checks, [])

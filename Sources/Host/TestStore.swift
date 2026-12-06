@@ -50,8 +50,10 @@ struct TestStore: Sendable {
         try write(t)
         let steps = try testDir(t.bundleId, t.id).appendingPathComponent("steps")
         let keep = Set(t.steps.map(\.id))
-        for f in (try? FileManager.default.contentsOfDirectory(atPath: steps.path)) ?? [] where f.hasSuffix(".png") {
-            if !keep.contains(String(f.dropLast(4))) {
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: steps.path)) ?? [] {
+            let ext = f.hasSuffix(".png") ? ".png" : f.hasSuffix(".json") ? ".json" : nil
+            guard let ext else { continue }
+            if !keep.contains(String(f.dropLast(ext.count))) {
                 try? FileManager.default.removeItem(at: steps.appendingPathComponent(f))
             }
         }
@@ -67,6 +69,23 @@ struct TestStore: Sendable {
         guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
         return try testDir(bundleId, testId).appendingPathComponent("steps")
             .appendingPathComponent("\(stepId).png")
+    }
+
+    func saveStepScreen(_ s: StepScreen, bundleId: String, testId: String, stepId: String) throws {
+        let url = try stepScreenURL(bundleId: bundleId, testId: testId, stepId: stepId)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(s).write(to: url, options: .atomic)
+    }
+
+    func stepScreen(bundleId: String, testId: String, stepId: String) throws -> StepScreen {
+        let url = try stepScreenURL(bundleId: bundleId, testId: testId, stepId: stepId)
+        guard let data = try? Data(contentsOf: url) else { throw TestStoreError.notFound }
+        return try JSONDecoder().decode(StepScreen.self, from: data)
+    }
+
+    private func stepScreenURL(bundleId: String, testId: String, stepId: String) throws -> URL {
+        try stepImageURL(bundleId: bundleId, testId: testId, stepId: stepId).deletingPathExtension()
+            .appendingPathExtension("json")
     }
 
     static let maxRuns = 10

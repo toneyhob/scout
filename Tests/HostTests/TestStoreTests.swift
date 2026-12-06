@@ -1,5 +1,7 @@
 import XCTest
 import UITest
+import HTTPTypes
+import Hummingbird
 @testable import Host
 
 final class TestStoreTests: XCTestCase {
@@ -162,5 +164,36 @@ final class TestStoreTests: XCTestCase {
         try store.delete(bundleId: bundle, id: t.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("tests/\(bundle)/\(t.id)").path))
         XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t.id), [])
+    }
+
+    func testSavePrunesScreenFiles() throws {
+        var t = try make()
+        t.steps = [Step(id: "a", action: .press(.up)), Step(id: "b", action: .press(.down))]
+        try store.save(t)
+        for id in ["a", "b"] { try store.saveStepScreen(StepScreen(), bundleId: bundle, testId: t.id, stepId: id) }
+        t.steps = [t.steps[1]]
+        try store.save(t)
+        XCTAssertThrowsError(try store.stepScreen(bundleId: bundle, testId: t.id, stepId: "a")) {
+            XCTAssertEqual($0 as? TestStoreError, .notFound)
+        }
+        XCTAssertNoThrow(try store.stepScreen(bundleId: bundle, testId: t.id, stepId: "b"))
+    }
+
+    func testPutAssignsCheckIds() throws {
+        var t = try make()
+        t.steps = [Step(id: "a", action: .press(.up), checks: [
+            Check(id: "", kind: .noApiErrors), Check(id: "c-00000001", kind: .noApiErrors)])]
+        try prepareChecks(&t)
+        let ids = t.steps[0].checks.map(\.id)
+        XCTAssertNotNil(ids[0].range(of: "^c-[0-9a-f]{8}$", options: .regularExpression))
+        XCTAssertEqual(ids[1], "c-00000001")
+    }
+
+    func testPutRejectsBlankApiCheck() throws {
+        var t = try make()
+        t.steps = [Step(id: "a", action: .press(.up), checks: [Check(id: "c-00000001", kind: .apiCalled, api: "  ")])]
+        XCTAssertThrowsError(try prepareChecks(&t)) {
+            XCTAssertEqual(($0 as? HTTPError)?.status, .badRequest)
+        }
     }
 }

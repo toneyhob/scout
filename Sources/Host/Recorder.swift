@@ -9,6 +9,14 @@ protocol Screenshotter: Sendable {
     func capture(udid: String, to url: URL) async throws
 }
 
+/// What the Recorder reads from the app to keep each step's screen: the Hub in production.
+protocol ScreenSource: Sendable {
+    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
+    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
+}
+
+extension Hub: ScreenSource {}
+
 struct SnapshotScreenshotter: Screenshotter {
     func capture(udid: String, to url: URL) async throws {
         _ = try Snapshot.capture(udid: udid, to: url)
@@ -21,22 +29,24 @@ struct RecordingState: Codable, Sendable {
     var testId: String
     var connected: Bool
     var steps: [Step]
-    /// Recording is paused so the user can add a check to the last step.
-    var paused = false
     /// Saved steps kept in front of the recorded ones: all of them for a plain start, the first N for a re-record.
     var keep = 0
 }
 
-enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld, noStep }
+enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld }
 
 /// Turns probe events into test steps. Every step gets a screenshot: the latest one once the
 /// screen has been quiet for `settle`, the previous one at once if a new press comes before
 /// that, and the last one at stop if it still has none. A capture that finishes after a newer
 /// press still belongs to its own step.
+///
+/// Each step also keeps its screen data (`steps/<id>.json`): the AX snapshot taken after its
+/// screenshot, and the activity between its press and the next press (or stop).
 actor Recorder {
     private let store: TestStore
     private let link: ProbeLink
     private let shots: Screenshotter
+    private let screens: ScreenSource
     private let settle: Duration
     private let helloTimeout: Duration
     private let onChange: @Sendable (RecordingState?) -> Void
@@ -47,13 +57,18 @@ actor Recorder {
     private var settleTask: Task<Void, Never>?
     /// Captures in flight, by step id: at most one per step.
     private var captures: [String: Task<Void, Never>] = [:]
+    /// AX snapshots waiting for their step's window to close, by step id.
+    private var snapshots: [String: AXSnapshot] = [:]
+    /// Steps whose window has closed; each one has a task writing its screen file.
+    private var windowed: Set<String> = []
+    private var screenTasks: [Task<Void, Never>] = []
     private var stopping = false
     private var probeOld = false
 
-    init(store: TestStore, link: ProbeLink, shots: Screenshotter,
+    init(store: TestStore, link: ProbeLink, shots: Screenshotter, screens: ScreenSource,
          settle: Duration = .milliseconds(300), helloTimeout: Duration = .seconds(15),
          onChange: @escaping @Sendable (RecordingState?) -> Void) {
-        self.store = store; self.link = link; self.shots = shots
+        self.store = store; self.link = link; self.shots = shots; self.screens = screens
         self.settle = settle; self.helloTimeout = helloTimeout; self.onChange = onChange
     }
 
@@ -125,25 +140,12 @@ actor Recorder {
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
     }
 
-    /// Stops adding steps so a check can be built. Returns the start `ts` of the last step.
-    func pause() throws -> Double {
-        guard state != nil else { throw RecorderError.notRecording }
-        guard let last = state?.steps.last else { throw RecorderError.noStep }
-        state?.paused = true
-        onChange(state)
-        return last.ts
-    }
-
-    func resume(check: Check?) throws {
-        guard state != nil else { throw RecorderError.notRecording }
-        if let check, let idx = state?.steps.indices.last { state?.steps[idx].checks.append(check) }
-        state?.paused = false
-        onChange(state)
-    }
-
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
-        guard state?.udid == udid, state?.paused != true else { return }
-        if let prev = state?.steps.last, !prev.screenshot { startCapture(stepId: prev.id) }
+        guard state?.udid == udid else { return }
+        if let prev = state?.steps.last {
+            if !prev.screenshot { startCapture(stepId: prev.id) }
+            closeWindow(stepId: prev.id, to: ts)
+        }
         let id = "s-" + String(format: "%08x", UInt32.random(in: .min ... .max))
         state?.steps.append(Step(id: id, action: .press(key), target: target, screenshot: false, ts: ts))
         onChange(state)
@@ -151,7 +153,7 @@ actor Recorder {
     }
 
     func focusChanged(udid: String) async {
-        guard let s = state, s.udid == udid, !s.paused, let last = s.steps.last, !last.screenshot else { return }
+        guard let s = state, s.udid == udid, let last = s.steps.last, !last.screenshot else { return }
         restartSettle()
     }
 
@@ -167,6 +169,9 @@ actor Recorder {
         // A press that arrived during the awaits may have started a new timer.
         settleTask?.cancel()
         settleTask = nil
+        // The last step's window ends now; every screen file is written before the test is saved.
+        if let last = state?.steps.last { closeWindow(stepId: last.id, to: Date().timeIntervalSince1970) }
+        while let task = screenTasks.popLast() { await task.value }
         // Re-read: the captures above have marked their steps.
         guard let final = state else { throw RecorderError.notRecording }
         resumeWaiter(false)
@@ -192,6 +197,10 @@ actor Recorder {
         settleTask = nil
         captures.values.forEach { $0.cancel() }
         captures = [:]
+        screenTasks.forEach { $0.cancel() }
+        screenTasks = []
+        snapshots = [:]
+        windowed = []
         helloWaiter = nil
         state = nil
         onChange(nil)
@@ -257,6 +266,32 @@ actor Recorder {
             return
         }
         state?.steps[idx].screenshot = true
+        onChange(state)
+        let snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
+        if session == mine, let snapshot { snapshots[stepId] = snapshot }
+    }
+
+    /// Ends the step's window at `end` and writes its screen file once its capture is done.
+    private func closeWindow(stepId: String, to end: Double) {
+        guard windowed.insert(stepId).inserted else { return }
+        let mine = session
+        let pending = captures[stepId]
+        screenTasks.append(Task { [weak self] in
+            await pending?.value
+            await self?.writeScreen(stepId: stepId, to: end, mine: mine)
+        })
+    }
+
+    private func writeScreen(stepId: String, to end: Double, mine: UUID) async {
+        guard session == mine, let s = state, let step = s.steps.first(where: { $0.id == stepId }) else { return }
+        let snapshot = snapshots.removeValue(forKey: stepId)
+        let activity = await screens.stepActivity(udid: s.udid, from: step.ts, to: end)
+        // The session may have ended (abort) while the activity was read.
+        guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else { return }
+        let focused = snapshot?.focus.map { AXMatch.target(forFocus: $0, in: snapshot?.nodes ?? []) }
+        let screen = StepScreen(snapshot: snapshot, focused: focused, requests: activity.requests, events: activity.events)
+        guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
+        state?.steps[idx].screen = true
         onChange(state)
     }
 }

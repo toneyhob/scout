@@ -32,7 +32,7 @@ public struct AXNode: Codable, Sendable, Equatable {
     }
 }
 
-public struct AXSnapshot: Codable, Sendable {
+public struct AXSnapshot: Codable, Sendable, Equatable {
     public var nodes: [AXNode]
     public var focus: Rect?
 
@@ -107,13 +107,15 @@ public struct Step: Codable, Sendable, Equatable, Identifiable {
     public var target: StepTarget?
     /// Whether `steps/<id>.png` exists.
     public var screenshot: Bool
+    /// Whether `steps/<id>.json` (a `StepScreen`) exists.
+    public var screen: Bool
     public var ts: Double
     public var checks: [Check]
 
-    public init(id: String, action: StepAction, target: StepTarget? = nil, screenshot: Bool = false, ts: Double = 0,
-                checks: [Check] = []) {
+    public init(id: String, action: StepAction, target: StepTarget? = nil, screenshot: Bool = false,
+                screen: Bool = false, ts: Double = 0, checks: [Check] = []) {
         self.id = id; self.action = action; self.target = target
-        self.screenshot = screenshot; self.ts = ts; self.checks = checks
+        self.screenshot = screenshot; self.screen = screen; self.ts = ts; self.checks = checks
     }
 
     public init(from decoder: Decoder) throws {
@@ -122,8 +124,34 @@ public struct Step: Codable, Sendable, Equatable, Identifiable {
         action = try c.decode(StepAction.self, forKey: .action)
         target = try c.decodeIfPresent(StepTarget.self, forKey: .target)
         screenshot = try c.decode(Bool.self, forKey: .screenshot)
+        screen = try c.decodeIfPresent(Bool.self, forKey: .screen) ?? false
         ts = try c.decode(Double.self, forKey: .ts)
         checks = try c.decodeIfPresent([Check].self, forKey: .checks) ?? []
+    }
+}
+
+/// What the app showed and did during one recorded step, kept so checks can be built after recording.
+public struct StepScreen: Codable, Sendable, Equatable {
+    public var snapshot: AXSnapshot?
+    /// The node CheckEval treats as focused.
+    public var focused: StepTarget?
+    public var requests: [RunRequest]
+    public var events: [RunEvent]
+
+    public init(snapshot: AXSnapshot? = nil, focused: StepTarget? = nil, requests: [RunRequest] = [],
+                events: [RunEvent] = []) {
+        self.snapshot = snapshot; self.focused = focused; self.requests = requests; self.events = events
+    }
+
+    // `nil` must encode as `null`, not be left out.
+    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(snapshot, forKey: .snapshot)
+        try c.encode(focused, forKey: .focused)
+        try c.encode(requests, forKey: .requests)
+        try c.encode(events, forKey: .events)
     }
 }
 
