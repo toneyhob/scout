@@ -98,7 +98,7 @@ struct EntryEditRequest: Decodable { var status: Int; var body: String }
 /// its runs then end with an error that says so.
 func dataModeError(new: TestSettings?, stored: TestSettings?, hasData: Bool) -> String? {
     guard new?.dataMode == .recorded, stored?.dataMode != .recorded, !hasData else { return nil }
-    return "ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่เพื่อเก็บข้อมูล"
+    return "No recorded data yet — record the test to capture data"
 }
 
 /// Recorded bodies are kept whole (a homepage can be several MB), past the router's 2 MB default.
@@ -109,7 +109,7 @@ func decodeEntryEdit(_ req: Request) async throws -> EntryEditRequest {
     do {
         return try JSONDecoder().decode(EntryEditRequest.self, from: buffer)
     } catch {
-        throw HTTPError(.badRequest, message: "ข้อมูลที่ส่งมาไม่ถูกต้อง")
+        throw HTTPError(.badRequest, message: "Invalid data")
     }
 }
 
@@ -118,17 +118,17 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
     do {
         return try await body()
     } catch TestStoreError.notFound {
-        throw HTTPError(.notFound, message: "ไม่พบ test นี้")
+        throw HTTPError(.notFound, message: "Couldn't find this test")
     } catch TestStoreError.invalidId {
-        throw HTTPError(.badRequest, message: "id ไม่ถูกต้อง")
+        throw HTTPError(.badRequest, message: "Invalid id")
     } catch RecorderError.alreadyRecording {
-        throw HTTPError(.conflict, message: "กำลังบันทึกอยู่แล้ว")
+        throw HTTPError(.conflict, message: "Already recording")
     } catch RecorderError.appDidNotConnect {
-        throw HTTPError(.gatewayTimeout, message: "แอปไม่เชื่อมต่อภายใน 15 วินาที — ลองเปิดแอปใหม่ผ่าน SCOUT")
+        throw HTTPError(.gatewayTimeout, message: "The app didn't connect within 15 seconds — try launching it again through SCOUT")
     } catch RecorderError.probeTooOld {
-        throw HTTPError(.conflict, message: "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วเปิดแอปใหม่ผ่าน SCOUT")
+        throw HTTPError(.conflict, message: "The probe in the app is out of date — run scripts/build-probe.sh and launch the app again through SCOUT")
     } catch RecorderError.notRecording {
-        throw HTTPError(.conflict, message: "ไม่ได้บันทึกอยู่")
+        throw HTTPError(.conflict, message: "Not recording")
     }
 }
 
@@ -141,7 +141,7 @@ func prepareChecks(_ t: inout UITestCase) throws {
             }
             let c = t.steps[i].checks[j]
             if c.kind == .apiCalled, c.api?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
-                throw HTTPError(.badRequest, message: "ระบุ API ที่ต้องการตรวจ")
+                throw HTTPError(.badRequest, message: "Specify the API to check")
             }
         }
     }
@@ -152,9 +152,9 @@ func mapRunError<T>(_ body: () async throws -> T) async throws -> T {
     do {
         return try await body()
     } catch RunnerError.busy {
-        throw HTTPError(.conflict, message: "กำลังเล่น test อยู่")
+        throw HTTPError(.conflict, message: "Already playing a test")
     } catch RunnerError.notRunning {
-        throw HTTPError(.conflict, message: "ไม่ได้เล่นอยู่")
+        throw HTTPError(.conflict, message: "Not playing")
     }
 }
 
@@ -300,14 +300,14 @@ enum Server {
         // MARK: UI tests and recording
         api.get("tests") { req, _ in
             guard let bundleId = req.uri.queryParameters.get("bundleId") else {
-                throw HTTPError(.badRequest, message: "ต้องระบุแอป")
+                throw HTTPError(.badRequest, message: "An app is required")
             }
             return try await mapTestError { Items(items: try store.list(bundleId: bundleId)) }
         }
         api.post("tests") { req, ctx in
             let r = try await req.decode(as: CreateTestRequest.self, context: ctx)
             guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
-                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+                throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
             }
             // "tvOS 27.0" → platform "tvOS", osVersion "27.0"
             let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
@@ -325,13 +325,13 @@ enum Server {
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             var t = try await req.decode(as: UITestCase.self, context: ctx)
             if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
-                throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
             }
             if await isQueued(bundleId: bundleId, id: id) {
-                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
             guard t.bundleId == bundleId, t.id == id else {
-                throw HTTPError(.badRequest, message: "id ไม่ตรงกับ URL")
+                throw HTTPError(.badRequest, message: "id doesn't match the URL")
             }
             if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
             if t.settings?.dataMode == .recorded {
@@ -351,10 +351,10 @@ enum Server {
         api.delete("tests/:bundleId/:id") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
-                throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
             }
             if await isQueued(bundleId: bundleId, id: id) {
-                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
             try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
             return HTTPResponse.Status.noContent
@@ -362,18 +362,18 @@ enum Server {
         /// Data can't change under a test that is recording or queued.
         @Sendable func checkDataIdle(_ bundleId: String, _ id: String) async throws {
             if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
-                throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
             }
             if await isQueued(bundleId: bundleId, id: id) {
-                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
         }
         @Sendable func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
             guard entryId.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil else {
-                throw HTTPError(.badRequest, message: "id ไม่ถูกต้อง")
+                throw HTTPError(.badRequest, message: "Invalid id")
             }
             guard let i = data.entries.firstIndex(where: { $0.id == entryId }) else {
-                throw HTTPError(.notFound, message: "ไม่พบข้อมูลรายการนี้")
+                throw HTTPError(.notFound, message: "Couldn't find this entry")
             }
             return i
         }
@@ -394,7 +394,7 @@ enum Server {
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             let edit = try await decodeEntryEdit(req)
             guard (100...599).contains(edit.status) else {
-                throw HTTPError(.badRequest, message: "status ต้องอยู่ระหว่าง 100–599")
+                throw HTTPError(.badRequest, message: "status must be between 100–599")
             }
             try await checkDataIdle(bundleId, id)
             var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
@@ -421,7 +421,7 @@ enum Server {
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             let stepId = try ctx.parameters.require("stepId")
             let url = try await mapTestError { try store.stepImageURL(bundleId: bundleId, testId: id, stepId: stepId) }
-            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "ไม่พบรูปของ step นี้") }
+            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "Couldn't find the image for this step") }
             var headers = HTTPFields()
             headers[.contentType] = "image/png"
             return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
@@ -434,22 +434,22 @@ enum Server {
                     try store.stepScreen(bundleId: bundleId, testId: id, stepId: stepId)
                 }
             } catch let e as HTTPError where e.status == .notFound {
-                throw HTTPError(.notFound, message: "ยังไม่มีข้อมูลหน้าจอของ step นี้")
+                throw HTTPError(.notFound, message: "No screen data for this step yet")
             }
         }
         api.post("record/start") { req, ctx in
             let r = try await req.decode(as: RecordStartRequest.self, context: ctx)
             if await runner.progress != nil {
-                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
             if let fromStepId = r.fromStepId {
-                if await recorder.state != nil { throw HTTPError(.conflict, message: "กำลังบันทึกอยู่แล้ว") }
+                if await recorder.state != nil { throw HTTPError(.conflict, message: "Already recording") }
                 let test = try await mapTestError { try store.load(bundleId: r.bundleId, id: r.testId) }
                 guard let k = test.steps.firstIndex(where: { $0.id == fromStepId }) else {
-                    throw HTTPError(.badRequest, message: "ไม่พบ step นี้")
+                    throw HTTPError(.badRequest, message: "Couldn't find this step")
                 }
                 guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
-                    throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+                    throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
                 }
                 let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
                 let lead = try await mapRunError {
@@ -460,7 +460,7 @@ enum Server {
                 }
                 if lead.status == .stopped { return Response(status: .noContent) }
                 if lead.status == .error {
-                    throw HTTPError(.badGateway, message: lead.error ?? "เล่นก่อนบันทึกไม่สำเร็จ")
+                    throw HTTPError(.badGateway, message: lead.error ?? "Couldn't play before recording")
                 }
                 // After a failed lead-in, QA's catch-up presses replace the saved steps from the first one not replayed.
                 let keep = Runner.keep(after: lead)
@@ -490,7 +490,7 @@ enum Server {
                 }
             } catch let failed as LaunchFailed {
                 let detail = (failed.underlying as? HTTPError)?.body ?? String(describing: failed.underlying)
-                throw HTTPError(.badGateway, message: "เปิดแอปไม่สำเร็จ — ตรวจว่าติดตั้งแอปนี้ใน Simulator แล้ว"
+                throw HTTPError(.badGateway, message: "Couldn't open the app — check that it's installed in the Simulator"
                                 + (detail.isEmpty ? "" : ": \(detail)"))
             }
             return Response(status: .noContent)
@@ -503,15 +503,15 @@ enum Server {
         api.post("run/start") { req, ctx in
             let r = try await req.decode(as: RunStartRequest.self, context: ctx)
             if await recorder.state != nil {
-                throw HTTPError(.conflict, message: "กำลังบันทึกอยู่ — หยุดบันทึกก่อน")
+                throw HTTPError(.conflict, message: "Recording in progress — stop recording first")
             }
             let tests = try await mapTestError {
                 let ids = try r.testIds.flatMap { $0.isEmpty ? nil : $0 } ?? store.list(bundleId: r.bundleId).map(\.id)
                 return try ids.map { try store.load(bundleId: r.bundleId, id: $0) }
             }
-            guard !tests.isEmpty else { throw HTTPError(.badRequest, message: "ยังไม่มี test ของแอปนี้") }
+            guard !tests.isEmpty else { throw HTTPError(.badRequest, message: "This app has no tests yet") }
             guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
-                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+                throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
             }
             // "tvOS 27.0" → "27.0"
             let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
@@ -542,7 +542,7 @@ enum Server {
             let url = try await mapTestError {
                 try store.runImageURL(bundleId: bundleId, testId: id, runId: runId, stepId: stepId)
             }
-            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "ไม่พบรูปของ step นี้") }
+            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "Couldn't find the image for this step") }
             var headers = HTTPFields()
             headers[.contentType] = "image/png"
             return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
@@ -552,7 +552,7 @@ enum Server {
         api.post("probe/ping") { req, ctx in
             let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
             guard await hub.send(udid: r.udid, bundleId: r.bundleId, type: "cmd.ping") else {
-                throw HTTPError(.notFound, message: "แอปยังไม่เชื่อมต่อ")
+                throw HTTPError(.notFound, message: "The app isn't connected yet")
             }
             return HTTPResponse.Status.noContent
         }
@@ -562,7 +562,7 @@ enum Server {
             let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
             guard let type = r.type, type.hasPrefix("cmd."),
                   await hub.send(udid: r.udid, bundleId: r.bundleId, type: type) else {
-                throw HTTPError(.notFound, message: "แอปยังไม่เชื่อมต่อ")
+                throw HTTPError(.notFound, message: "The app isn't connected yet")
             }
             return HTTPResponse.Status.noContent
         }
@@ -570,7 +570,7 @@ enum Server {
         // MARK: Network (F-NET-09/10/18)
         api.get("net/:id") { _, ctx in
             guard let d = await hub.detail(try ctx.parameters.require("id", as: Int.self)) else {
-                throw HTTPError(.notFound, message: "รายการนี้ถูกลบออกจาก buffer แล้ว")
+                throw HTTPError(.notFound, message: "This entry was dropped from the buffer")
             }
             return d
         }

@@ -14,12 +14,12 @@ enum DriverError: Error {
 
     var message: String {
         switch self {
-        case .xcodeMissing: return "ไม่พบ Xcode — ติดตั้ง Xcode แล้วลองใหม่"
-        case .sourceMissing: return "ไม่พบซอร์สของ driver (ScoutDriverUITests.swift)"
-        case .buildFailed(let tail): return "สร้าง driver ไม่สำเร็จ: \(tail)"
-        case .didNotConnect(let log): return "driver เริ่มทำงานแล้วแต่ไม่เชื่อมต่อกับ SCOUT: \(log)"
-        case .exited(let log): return "driver หยุดทำงานกลางคัน: \(log)"
-        case .noReply: return "driver ไม่ตอบกลับ"
+        case .xcodeMissing: return "Couldn't find Xcode — install Xcode and try again"
+        case .sourceMissing: return "Couldn't find the driver source (ScoutDriverUITests.swift)"
+        case .buildFailed(let tail): return "Couldn't build the driver: \(tail)"
+        case .didNotConnect(let log): return "The driver started but didn't connect to SCOUT: \(log)"
+        case .exited(let log): return "The driver stopped unexpectedly: \(log)"
+        case .noReply: return "The driver didn't reply"
         }
     }
 }

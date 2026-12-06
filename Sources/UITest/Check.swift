@@ -40,13 +40,13 @@ public struct Check: Codable, Sendable, Equatable, Identifiable {
     /// Thai, ready to show.
     public var describe: String {
         switch kind {
-        case .textIs: return "ข้อความเป็น \"\(text ?? "")\""
-        case .textContains: return "ข้อความมีคำว่า \"\(text ?? "")\""
-        case .visible: return "เห็น \(element?.describe ?? "")"
-        case .focusIs: return "โฟกัสอยู่ที่ \(element?.describe ?? "")"
-        case .apiCalled: return "เรียก API \(api ?? "")"
-        case .noApiErrors: return "ไม่มี API error"
-        case .eventSent: return "ส่ง event \(CheckEval.eventText(event ?? "", params ?? [:]))"
+        case .textIs: return "Text is \"\(text ?? "")\""
+        case .textContains: return "Text contains \"\(text ?? "")\""
+        case .visible: return "Shows \(element?.describe ?? "")"
+        case .focusIs: return "Focus is on \(element?.describe ?? "")"
+        case .apiCalled: return "Calls API \(api ?? "")"
+        case .noApiErrors: return "No API errors"
+        case .eventSent: return "Sends event \(CheckEval.eventText(event ?? "", params ?? [:]))"
         }
     }
 }
@@ -85,24 +85,24 @@ public enum CheckEval {
             let expected = "\"\(want)\""
             guard let snapshot else { return result(false, expected, unreadable) }
             guard let found = textNode(for: c, in: snapshot).flatMap(text(of:)) else {
-                return result(false, expected, "ไม่พบ element นี้บนจอ")
+                return result(false, expected, "Couldn't find this element on screen")
             }
             let passed = c.kind == .textIs ? found == want : found.contains(want)
             return result(passed, expected, "\"\(found)\"")
 
         case .visible:
-            let expected = "เห็น \(c.element?.describe ?? "")"
+            let expected = "Shows \(c.element?.describe ?? "")"
             guard let snapshot else { return result(false, expected, unreadable) }
             let shown = c.element.flatMap { visibleNode($0, in: snapshot.nodes) }.map { n in
                 let f = n.frame
                 return f.w > 0 && f.h > 0 && f.x + f.w > 0 && f.y + f.h > 0
             } ?? false
-            return result(shown, expected, shown ? "เห็น" : "ไม่เห็น")
+            return result(shown, expected, shown ? "Visible" : "Not visible")
 
         case .focusIs:
             let expected = c.element?.describe ?? ""
             guard let snapshot else { return result(false, expected, unreadable) }
-            guard let focus = snapshot.focus else { return result(false, expected, "ไม่มีอะไรถูกโฟกัส") }
+            guard let focus = snapshot.focus else { return result(false, expected, "Nothing is focused") }
             let actual = AXMatch.target(forFocus: focus, in: snapshot.nodes)
             return result(c.element?.sameElement(as: actual) ?? false, expected, actual.describe)
 
@@ -110,14 +110,14 @@ public enum CheckEval {
             let api = c.api ?? ""
             let passed = requests.contains { $0.op == api || ($0.path?.contains(api) ?? false) }
             let shown = requests.prefix(5).map(line).joined(separator: ", ")
-            return result(passed, api, requests.isEmpty ? "ไม่มี request" : shown)
+            return result(passed, api, requests.isEmpty ? "No requests" : shown)
 
         case .noApiErrors:
             let bad = requests.filter { ($0.status ?? 0) >= 400 || $0.error != nil }
             let shown = bad.map { r in
                 [line(r), r.status.map(String.init) ?? r.error].compactMap { $0 }.joined(separator: " ")
             }.joined(separator: ", ")
-            return result(bad.isEmpty, "ไม่มี API error", bad.isEmpty ? "ไม่มี" : shown)
+            return result(bad.isEmpty, "No API errors", bad.isEmpty ? "None" : shown)
 
         case .eventSent:
             let name = c.event ?? ""
@@ -127,11 +127,11 @@ public enum CheckEval {
             let passed = named.contains { e in want.allSatisfy { e.params[$0.key] == $0.value } }
             // The closest event is the one sharing the most expected params.
             let closest = named.max { a, b in matches(a, want) < matches(b, want) }
-            return result(passed, expected, closest.map { eventText($0.name, $0.params) } ?? "ไม่มี event นี้")
+            return result(passed, expected, closest.map { eventText($0.name, $0.params) } ?? "No such event")
         }
     }
 
-    private static let unreadable = "อ่านหน้าจอไม่ได้"
+    private static let unreadable = "Couldn't read the screen"
 
     /// `name`, plus ` (k=v, …)` with params sorted by key.
     static func eventText(_ name: String, _ params: [String: String]) -> String {

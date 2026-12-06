@@ -90,15 +90,15 @@ struct TestStore: Sendable {
         return url
     }
 
-    /// Copies the test with its steps, screens, settings and data (not its runs) as "<name> (สำเนา)".
+    /// Copies the test with its steps, screens, settings and data (not its runs) as "<name> (copy)".
     func duplicate(bundleId: String, id: String) throws -> UITestCase {
         let source = try load(bundleId: bundleId, id: id)
         let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: bundleDir(bundleId).path)) ?? [])
             .compactMap { try? load(bundleId: bundleId, id: $0).name })
-        var name = "\(source.name) (สำเนา)"
+        var name = "\(source.name) (copy)"
         var n = 2
         while names.contains(name) {
-            name = "\(source.name) (สำเนา \(n))"
+            name = "\(source.name) (copy \(n))"
             n += 1
         }
         var copy = source

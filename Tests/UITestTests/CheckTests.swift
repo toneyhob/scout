@@ -28,13 +28,13 @@ final class CheckTests: XCTestCase {
         let far = Rect(x: f.x + 40, y: f.y, w: f.w, h: f.h)
         let r = eval(check(.textIs, element: StepTarget(frame: f), text: "Play"), snap([node("Play", far)]))
         XCTAssertFalse(r.passed)
-        XCTAssertEqual(r.actual, "ไม่พบ element นี้บนจอ")
+        XCTAssertEqual(r.actual, "Couldn't find this element on screen")
     }
 
     func testTextCheckNoSnapshot() {
         let r = eval(check(.visible, element: StepTarget(frame: f)))
         XCTAssertFalse(r.passed)
-        XCTAssertEqual(r.actual, "อ่านหน้าจอไม่ได้")
+        XCTAssertEqual(r.actual, "Couldn't read the screen")
     }
 
     func testTextCheckOnFocusReadsFocusedNode() {
@@ -61,8 +61,8 @@ final class CheckTests: XCTestCase {
         let flat = Rect(x: 100, y: 200, w: 0, h: 68)
         let r = eval(check(.visible, element: StepTarget(label: "Play", frame: f)), snap([node("Play", flat)]))
         XCTAssertFalse(r.passed)
-        XCTAssertEqual(r.expected, "เห็น \"Play\"")
-        XCTAssertEqual(r.actual, "ไม่เห็น")
+        XCTAssertEqual(r.expected, "Shows \"Play\"")
+        XCTAssertEqual(r.actual, "Not visible")
         XCTAssertTrue(eval(check(.visible, element: StepTarget(label: "Play", frame: f)), snap([node("Play", f)])).passed)
     }
 
@@ -73,7 +73,7 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(r.expected, "\"Watch Now\"")
         XCTAssertEqual(r.actual, "\"Play\"")
         let none = eval(check(.focusIs, element: StepTarget(label: "Watch Now", frame: f)), snap([node("Play", f)]))
-        XCTAssertEqual(none.actual, "ไม่มีอะไรถูกโฟกัส")
+        XCTAssertEqual(none.actual, "Nothing is focused")
     }
 
     func testApiCalledMatchesOpOrPath() {
@@ -85,7 +85,7 @@ final class CheckTests: XCTestCase {
         XCTAssertFalse(miss.passed)
         XCTAssertEqual(miss.expected, "nope")
         XCTAssertEqual(miss.actual, "GET /v2/x")
-        XCTAssertEqual(eval(check(.apiCalled, api: "nope")).actual, "ไม่มี request")
+        XCTAssertEqual(eval(check(.apiCalled, api: "nope")).actual, "No requests")
     }
 
     func testNoApiErrors() {
@@ -97,7 +97,7 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(timeout.actual, "GET /v2/x timeout")
         let ok = eval(check(.noApiErrors), requests: [RunRequest(method: "GET", path: "/v2/x", status: 200)])
         XCTAssertTrue(ok.passed)
-        XCTAssertEqual(ok.actual, "ไม่มี")
+        XCTAssertEqual(ok.actual, "None")
     }
 
     func testEventSentParamsSubset() {
@@ -107,19 +107,19 @@ final class CheckTests: XCTestCase {
         XCTAssertFalse(r.passed)
         XCTAssertEqual(r.expected, "select_content (type=series)")
         XCTAssertEqual(r.actual, "select_content (id=7, type=movie)")
-        XCTAssertEqual(eval(check(.eventSent, event: "other"), events: ev).actual, "ไม่มี event นี้")
+        XCTAssertEqual(eval(check(.eventSent, event: "other"), events: ev).actual, "No such event")
     }
 
     func testDescribe() {
         let el = StepTarget(label: "Play", frame: f)
-        XCTAssertEqual(check(.textIs, text: "X").describe, "ข้อความเป็น \"X\"")
-        XCTAssertEqual(check(.textContains, text: "X").describe, "ข้อความมีคำว่า \"X\"")
-        XCTAssertEqual(check(.visible, element: el).describe, "เห็น \"Play\"")
-        XCTAssertEqual(check(.focusIs, element: el).describe, "โฟกัสอยู่ที่ \"Play\"")
-        XCTAssertEqual(check(.apiCalled, api: "GetHome").describe, "เรียก API GetHome")
-        XCTAssertEqual(check(.noApiErrors).describe, "ไม่มี API error")
-        XCTAssertEqual(check(.eventSent, event: "e", params: ["b": "2", "a": "1"]).describe, "ส่ง event e (a=1, b=2)")
-        XCTAssertEqual(check(.eventSent, event: "e").describe, "ส่ง event e")
+        XCTAssertEqual(check(.textIs, text: "X").describe, "Text is \"X\"")
+        XCTAssertEqual(check(.textContains, text: "X").describe, "Text contains \"X\"")
+        XCTAssertEqual(check(.visible, element: el).describe, "Shows \"Play\"")
+        XCTAssertEqual(check(.focusIs, element: el).describe, "Focus is on \"Play\"")
+        XCTAssertEqual(check(.apiCalled, api: "GetHome").describe, "Calls API GetHome")
+        XCTAssertEqual(check(.noApiErrors).describe, "No API errors")
+        XCTAssertEqual(check(.eventSent, event: "e", params: ["b": "2", "a": "1"]).describe, "Sends event e (a=1, b=2)")
+        XCTAssertEqual(check(.eventSent, event: "e").describe, "Sends event e")
     }
 
     func testCheckRoundTrip() throws {
@@ -153,8 +153,8 @@ final class CheckTests: XCTestCase {
 
     func testSettingsValidation() {
         XCTAssertNil(TestSettings().validationError)
-        XCTAssertEqual(TestSettings(stepTimeout: 0).validationError, "รอหน้าจอนิ่งต่อ step ต้องอยู่ระหว่าง 1–120 วินาที")
-        XCTAssertEqual(TestSettings(quiet: 9).validationError, "ถือว่านิ่งเมื่อไม่ขยับ ต้องอยู่ระหว่าง 0.1–5 วินาที")
+        XCTAssertEqual(TestSettings(stepTimeout: 0).validationError, "Wait for the screen to settle per step must be between 1–120 seconds")
+        XCTAssertEqual(TestSettings(quiet: 9).validationError, "Settled when still for must be between 0.1–5 seconds")
         XCTAssertNotNil(TestSettings(quiet: .nan).validationError)
     }
 }

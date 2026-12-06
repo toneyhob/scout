@@ -213,7 +213,7 @@ actor Runner {
                           device: device, osVersion: osVersion, startedAt: now(), status: .running,
                           steps: steps.map { RunStep(stepId: $0.id) })
         guard test.platform == "tvOS" else {
-            return finish(&run, .error, error: "เล่นซ้ำรองรับ tvOS ก่อน — iOS ตามมาภายหลัง", save: save, onUpdate: onUpdate)
+            return finish(&run, .error, error: "Replay supports tvOS first — iOS comes later", save: save, onUpdate: onUpdate)
         }
         onUpdate(run)
 
@@ -222,11 +222,11 @@ actor Runner {
             do {
                 dataFile = try store.writeServed(test)
             } catch {
-                return finish(&run, .error, error: "เขียนข้อมูลที่บันทึกไว้ไม่สำเร็จ", save: save, onUpdate: onUpdate)
+                return finish(&run, .error, error: "Couldn't write the recorded data", save: save, onUpdate: onUpdate)
             }
             // Playing on the real API while the test says Recorded would hide that the data is gone.
             guard dataFile != nil else {
-                return finish(&run, .error, error: "ไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่ หรือเปลี่ยนเป็นข้อมูล API จริง",
+                return finish(&run, .error, error: "No recorded data — record the test again or switch to the real API",
                               save: save, onUpdate: onUpdate)
             }
         }
@@ -281,7 +281,7 @@ actor Runner {
                 let done = await runChecks(step.checks, test: test, udid: udid, since: since, settings: s)
                 result.checks = done.results
                 checked = done.activity
-                if done.results.contains(where: { !$0.passed }) { result.error = "check ไม่ผ่าน" }
+                if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
             }
             let final: (requests: [RunRequest], events: [RunEvent])
             if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: since, to: now()) }
@@ -374,9 +374,9 @@ actor Runner {
                 actual = snap.flatMap { sn in sn.focus.map { AXMatch.target(forFocus: $0, in: sn.nodes) } }
                 if let actual, target.sameElement(as: actual) { await focusReady(); break }
                 if now() >= deadline {
-                    result.error = snap == nil ? "อ่านหน้าจอไม่ได้" : "โฟกัสไม่ได้อยู่ที่ที่บันทึกไว้"
+                    result.error = snap == nil ? "Couldn't read the screen" : "Focus isn't on the recorded element"
                     result.expected = target.describe
-                    result.actual = actual?.describe ?? "ไม่มีอะไรถูกโฟกัส"
+                    result.actual = actual?.describe ?? "Nothing is focused"
                     return nil
                 }
                 try? await Task.sleep(for: .milliseconds(300))
@@ -446,29 +446,29 @@ actor Runner {
 
     private static func launchMessage(_ error: Error) -> String {
         switch error {
-        case RunnerError.appDidNotConnect: return "แอปไม่เชื่อมต่อภายในเวลาที่กำหนด"
-        case RunnerError.probeTooOld: return "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วลองใหม่"
+        case RunnerError.appDidNotConnect: return "The app didn't connect in time"
+        case RunnerError.probeTooOld: return "The probe in the app is out of date — run scripts/build-probe.sh and try again"
         // Launcher answers with Thai HTTP errors.
-        case let e as HTTPError: return "เปิดแอปไม่สำเร็จ: \(e.body ?? "")"
-        default: return "เปิดแอปไม่สำเร็จ: \(String(describing: error))"
+        case let e as HTTPError: return "Couldn't open the app: \(e.body ?? "")"
+        default: return "Couldn't open the app: \(String(describing: error))"
         }
     }
 
     private static func driverStartMessage(_ error: Error) -> String {
         switch error {
         case let e as DriverError: return e.message
-        case RunnerError.appNotInstalled: return "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน"
-        case RunnerError.bootFailed(let detail): return "เปิด Simulator ไม่สำเร็จ: \(detail)"
-        default: return "เริ่ม driver ไม่สำเร็จ: \(String(describing: error))"
+        case RunnerError.appNotInstalled: return "Couldn't find this app in the Simulator — install the app first"
+        case RunnerError.bootFailed(let detail): return "Couldn't boot the Simulator: \(detail)"
+        default: return "Couldn't start the driver: \(String(describing: error))"
         }
     }
 
     private static func pressMessage(_ error: Error) -> String {
         switch error {
-        // Its message already starts with "กดปุ่มไม่สำเร็จ: ".
+        // Its message already starts with "Couldn't press the button: ".
         case let e as DriverPressFailed: return e.message
-        case let e as DriverError: return "กดปุ่มไม่สำเร็จ: \(e.message)"
-        default: return "กดปุ่มไม่สำเร็จ: \(String(describing: error))"
+        case let e as DriverError: return "Couldn't press the button: \(e.message)"
+        default: return "Couldn't press the button: \(String(describing: error))"
         }
     }
 }

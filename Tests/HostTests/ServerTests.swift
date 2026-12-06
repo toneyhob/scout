@@ -19,9 +19,9 @@ final class ServerTests: XCTestCase {
     func testRecordedModeRejectedOnlyWhenSwitching() {
         let real = TestSettings(), recorded = TestSettings(dataMode: .recorded)
         XCTAssertEqual(dataModeError(new: recorded, stored: real, hasData: false),
-                       "ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่เพื่อเก็บข้อมูล")
+                       "No recorded data yet — record the test to capture data")
         XCTAssertEqual(dataModeError(new: recorded, stored: nil, hasData: false),
-                       "ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่เพื่อเก็บข้อมูล")
+                       "No recorded data yet — record the test to capture data")
         XCTAssertNil(dataModeError(new: recorded, stored: recorded, hasData: false))
         XCTAssertNil(dataModeError(new: recorded, stored: real, hasData: true))
         XCTAssertNil(dataModeError(new: real, stored: recorded, hasData: false))

@@ -6,25 +6,25 @@ enum Launcher {
     static func launch(_ r: LaunchRequest, hub: Hub, firebaseLog: FirebaseLog,
                        probePath: (String) -> String?, port: Int) async throws -> LaunchResult {
         guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
-            throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
+            throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
         }
         guard let probe = probePath(sim.runtime) else {
-            throw HTTPError(.badRequest, message: "SCOUT รองรับเฉพาะ tvOS และ iOS Simulator (เครื่องนี้เป็น \(sim.runtime))")
+            throw HTTPError(.badRequest, message: "SCOUT only supports tvOS and iOS Simulators (this one is \(sim.runtime))")
         }
         guard FileManager.default.fileExists(atPath: probe) else {
-            throw HTTPError(.internalServerError, message: "ไม่พบ ScoutProbe.dylib ที่ \(probe) — รัน scripts/build-probe.sh")
+            throw HTTPError(.internalServerError, message: "Couldn't find ScoutProbe.dylib at \(probe) — run scripts/build-probe.sh")
         }
         var bundleId = r.bundleId
         try await Simctl.boot(r.udid)
         await Simctl.showWindow(r.udid)
         if let path = r.appPath, !path.isEmpty {
             guard let info = Simctl.appInfo(at: path) else {
-                throw HTTPError(.badRequest, message: "ไม่ใช่ไฟล์ .app ที่ถูกต้อง: \(path)")
+                throw HTTPError(.badRequest, message: "Not a valid .app file: \(path)")
             }
             try await Simctl.simctl(["install", r.udid, path])
             bundleId = info.bundleId
         }
-        guard let bundleId else { throw HTTPError(.badRequest, message: "ต้องระบุแอป") }
+        guard let bundleId else { throw HTTPError(.badRequest, message: "An app is required") }
         if r.clear ?? false {
             await hub.clear(udid: r.udid)
             await hub.clearAnalytics(udid: r.udid)

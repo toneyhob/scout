@@ -117,12 +117,12 @@ final class TestStoreTests: XCTestCase {
                                   startedAt: 1, status: .passed, steps: []))
         let copy = try store.duplicate(bundleId: bundle, id: t.id)
         XCTAssertNotEqual(copy.id, t.id)
-        XCTAssertEqual(copy.name, "Home (สำเนา)")
+        XCTAssertEqual(copy.name, "Home (copy)")
         XCTAssertEqual(copy.steps.map(\.id), ["s1"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: try store.stepImageURL(bundleId: bundle, testId: copy.id, stepId: "s1").path))
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: copy.id).entries.count, 1)
         XCTAssertTrue(try store.listRuns(bundleId: bundle, testId: copy.id).isEmpty)
-        XCTAssertEqual(try store.duplicate(bundleId: bundle, id: t.id).name, "Home (สำเนา 2)")
+        XCTAssertEqual(try store.duplicate(bundleId: bundle, id: t.id).name, "Home (copy 2)")
     }
 
     func testRejectsPathLikeIds() {

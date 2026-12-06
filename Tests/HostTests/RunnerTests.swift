@@ -202,7 +202,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: driver)
 
         XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
-        XCTAssertEqual(run.steps[1].error, "โฟกัสไม่ได้อยู่ที่ที่บันทึกไว้")
+        XCTAssertEqual(run.steps[1].error, "Focus isn't on the recorded element")
         XCTAssertEqual(run.steps[1].expected, "\"Watch Now\"")
         XCTAssertEqual(run.steps[1].actual, "\"Play\"")
         XCTAssertTrue(run.steps[1].screenshot)
@@ -239,7 +239,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: FakeDriver())
 
         XCTAssertEqual(run.steps[0].status, .failed)
-        XCTAssertEqual(run.steps[0].error, "อ่านหน้าจอไม่ได้")
+        XCTAssertEqual(run.steps[0].error, "Couldn't read the screen")
     }
 
     func testUnsettledStepPassesAsNotSettled() async throws {
@@ -258,7 +258,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: FakeDriver(throwOn: 1))
 
         XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
-        XCTAssertTrue(run.steps[0].error?.hasPrefix("กดปุ่มไม่สำเร็จ") ?? false)
+        XCTAssertTrue(run.steps[0].error?.hasPrefix("Couldn't press the button") ?? false)
         XCTAssertEqual(run.status, .failed)
     }
 
@@ -268,7 +268,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: driver, launcher: FakeLauncher(error: RunnerError.appDidNotConnect))
 
         XCTAssertEqual(run.status, .error)
-        XCTAssertEqual(run.error, "แอปไม่เชื่อมต่อภายในเวลาที่กำหนด")
+        XCTAssertEqual(run.error, "The app didn't connect in time")
         XCTAssertEqual(run.steps.map(\.status), [.pending, .pending])
         XCTAssertEqual(driver.keys, [])
         XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 1)
@@ -280,7 +280,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: FakeDriver(), launcher: launcher)
 
         XCTAssertEqual(run.status, .error)
-        XCTAssertEqual(run.error, "เปิดแอปไม่สำเร็จ: simctl launch failed: crashed")
+        XCTAssertEqual(run.error, "Couldn't open the app: simctl launch failed: crashed")
     }
 
     func testOldProbeIsRunError() async throws {
@@ -288,7 +288,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: FakeDriver(), launcher: FakeLauncher(error: RunnerError.probeTooOld))
 
         XCTAssertEqual(run.status, .error)
-        XCTAssertEqual(run.error, "probe ในแอปเป็นรุ่นเก่า — รัน scripts/build-probe.sh แล้วลองใหม่")
+        XCTAssertEqual(run.error, "The probe in the app is out of date — run scripts/build-probe.sh and try again")
     }
 
     func testStopSkipsRemainingSteps() async throws {
@@ -320,7 +320,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: FakeDriver(), launcher: launcher)
 
         XCTAssertEqual(run.status, .error)
-        XCTAssertEqual(run.error, "เล่นซ้ำรองรับ tvOS ก่อน — iOS ตามมาภายหลัง")
+        XCTAssertEqual(run.error, "Replay supports tvOS first — iOS comes later")
         XCTAssertEqual(launcher.calls, 0)
         XCTAssertEqual(run.steps.map(\.status), [.pending])
     }
@@ -351,7 +351,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
         XCTAssertEqual(run.steps[0].checks.map(\.passed), [false])
         XCTAssertEqual(run.steps[0].checks[0].actual, "\"Play\"")
-        XCTAssertEqual(run.steps[0].error, "check ไม่ผ่าน")
+        XCTAssertEqual(run.steps[0].error, "A check failed")
         XCTAssertEqual(run.status, .failed)
     }
 
@@ -527,8 +527,8 @@ final class RunnerTests: XCTestCase {
 
     func testOtherDriverStartFailuresGetThaiErrors() async throws {
         let cases: [(Error, String)] = [
-            (RunnerError.appNotInstalled, "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน"),
-            (CommandError(description: "boom"), "เริ่ม driver ไม่สำเร็จ: boom"),
+            (RunnerError.appNotInstalled, "Couldn't find this app in the Simulator — install the app first"),
+            (CommandError(description: "boom"), "Couldn't start the driver: boom"),
         ]
         let runner = makeRunner()
         for (error, expected) in cases {
@@ -567,7 +567,7 @@ final class RunnerTests: XCTestCase {
         let factory = simulatorFactory(boot: { _ in throw CommandError(description: "simctl bootstatus failed: x") },
                                        appContainer: { _, _ in XCTFail("container looked up"); return "" })
         let error = try await driverStartError(factory)
-        XCTAssertEqual(error, "เปิด Simulator ไม่สำเร็จ: simctl bootstatus failed: x")
+        XCTAssertEqual(error, "Couldn't boot the Simulator: simctl bootstatus failed: x")
     }
 
     func testMissingAppAfterBootIsNotInstalled() async throws {
@@ -578,7 +578,7 @@ final class RunnerTests: XCTestCase {
                                            throw CommandError(description: "simctl get_app_container failed: x")
                                        })
         let error = try await driverStartError(factory)
-        XCTAssertEqual(error, "ไม่พบแอปนี้ใน Simulator — ติดตั้งแอปก่อน")
+        XCTAssertEqual(error, "Couldn't find this app in the Simulator — install the app first")
         XCTAssertEqual(order.all, ["boot:\(udid)", "container:\(udid):\(bundle)"])
     }
 
@@ -834,7 +834,7 @@ final class RunnerTests: XCTestCase {
         let run = await play(test, driver: FakeDriver(), launcher: launcher)
 
         XCTAssertEqual(run.status, .error)
-        XCTAssertEqual(run.error, "ไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่ หรือเปลี่ยนเป็นข้อมูล API จริง")
+        XCTAssertEqual(run.error, "No recorded data — record the test again or switch to the real API")
         XCTAssertEqual(launcher.calls, 0)
     }
 }

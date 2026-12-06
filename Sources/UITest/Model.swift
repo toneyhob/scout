@@ -204,14 +204,14 @@ public struct TestSettings: Codable, Sendable, Equatable {
     /// Thai text for the first value outside its range (or not finite); nil when all are valid.
     public var validationError: String? {
         let limits: [(label: String, value: Double, range: ClosedRange<Double>)] = [
-            ("รอหน้าจอนิ่งต่อ step", stepTimeout, 1...120),
-            ("ถือว่านิ่งเมื่อไม่ขยับ", quiet, 0.1...5),
-            ("เว้นก่อนกด select", selectGap, 0...5),
-            ("รอแอปเปิด", launchTimeout, 5...300),
-            ("รอหน้าจอถึงสภาพที่บันทึกไว้ได้นานสุด", focusRecheck, 1...120),
+            ("Wait for the screen to settle per step", stepTimeout, 1...120),
+            ("Stillness needed to count as settled", quiet, 0.1...5),
+            ("Pause before pressing select", selectGap, 0...5),
+            ("Wait for the app to open", launchTimeout, 5...300),
+            ("Longest wait for the screen to reach its recorded state", focusRecheck, 1...120),
         ]
         for l in limits where !l.value.isFinite || !l.range.contains(l.value) {
-            return "\(l.label) ต้องอยู่ระหว่าง \(Self.format(l.range.lowerBound))–\(Self.format(l.range.upperBound)) วินาที"
+            return "\(l.label) must be between \(Self.format(l.range.lowerBound))–\(Self.format(l.range.upperBound)) seconds"
         }
         return nil
     }

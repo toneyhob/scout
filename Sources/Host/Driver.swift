@@ -15,7 +15,7 @@ protocol DriverSpawner: Sendable {
 /// The driver answered a press with `ok:false`.
 struct DriverPressFailed: Error {
     var reason: String
-    var message: String { "กดปุ่มไม่สำเร็จ: \(reason)" }
+    var message: String { "Couldn't press the button: \(reason)" }
 }
 
 /// Runs `xcodebuild test-without-building` with stdout and stderr appended to the log.
