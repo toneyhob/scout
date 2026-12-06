@@ -1,0 +1,80 @@
+import type { RunStep, RunSummary, Step, TestRun } from './types'
+
+export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
+export type MethodTone = 'get' | 'write' | 'neutral'
+export interface Badge {
+  label: string
+  tone: Tone
+}
+
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+export function methodTone(method?: string): MethodTone {
+  const m = method?.toUpperCase()
+  if (m === 'GET') return 'get'
+  if (m && WRITE_METHODS.has(m)) return 'write'
+  return 'neutral'
+}
+
+export function statusTone(status?: number, error?: string): Tone {
+  if (status === undefined) return error === 'timed out' ? 'err' : 'neutral'
+  if (status >= 500) return 'err'
+  if (status >= 400) return 'warn'
+  if (status >= 200 && status < 300) return 'ok'
+  return 'neutral'
+}
+
+/** Bar width in percent; durations past 3000 ms all fill the bar. */
+export function durationWidth(ms: number | undefined, slowest: number): number {
+  if (ms === undefined) return 0
+  const scale = Math.min(Math.max(slowest, 1), 3000)
+  return Math.round((Math.min(ms, scale) / scale) * 1000) / 10
+}
+
+const TEST_BADGES: Record<RunSummary['status'], Badge> = {
+  passed: { label: 'ผ่าน', tone: 'ok' },
+  failed: { label: 'ไม่ผ่าน', tone: 'err' },
+  error: { label: 'ผิดพลาด', tone: 'err' },
+  stopped: { label: 'หยุด', tone: 'neutral' },
+  running: { label: 'กำลังเล่น', tone: 'neutral' },
+}
+
+export function testBadge(r?: RunSummary): Badge {
+  return r ? { ...TEST_BADGES[r.status] } : { label: 'ยังไม่เล่น', tone: 'neutral' }
+}
+
+export function tabBadge(
+  results: (RunSummary | undefined)[],
+  recording: boolean,
+  playing: boolean,
+): Badge | null {
+  if (recording) return { label: 'กำลังบันทึก', tone: 'err' }
+  if (playing) return { label: 'กำลังเล่น', tone: 'neutral' }
+  const failed = results.filter((r) => r?.status === 'failed' || r?.status === 'error').length
+  if (failed > 0) return { label: `${failed} ไม่ผ่าน`, tone: 'err' }
+  const passed = results.filter((r) => r?.status === 'passed').length
+  if (passed > 0) return { label: `${passed} ผ่าน`, tone: 'ok' }
+  return null
+}
+
+/** Pairs each step with its result; `stale` when the run no longer matches the steps. */
+export function joinRun(
+  steps: Step[],
+  run?: TestRun | null,
+): { rows: { step: Step; result?: RunStep }[]; stale: boolean } {
+  if (!run) return { rows: steps.map((step) => ({ step })), stale: false }
+  const byId = new Map(run.steps.map((s) => [s.stepId, s]))
+  const rows = steps.map((step) => ({ step, result: byId.get(step.id) }))
+  const stale = rows.some((r) => !r.result) || run.steps.some((s) => !steps.some((t) => t.id === s.stepId))
+  return { rows, stale }
+}
+
+/** Takes the newest `limit` runs from a newest-first list and returns them oldest first. */
+export function historyOrder(runs: RunSummary[], limit = 20): RunSummary[] {
+  return runs.slice(0, limit).reverse()
+}
+
+export function initialTheme(saved: string | null, prefersDark: boolean): 'light' | 'dark' {
+  if (saved === 'light' || saved === 'dark') return saved
+  return prefersDark ? 'dark' : 'light'
+}

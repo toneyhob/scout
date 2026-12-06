@@ -1,0 +1,136 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  methodTone,
+  statusTone,
+  durationWidth,
+  testBadge,
+  tabBadge,
+  joinRun,
+  historyOrder,
+  initialTheme,
+} from '../src/lib/ui.ts'
+import type { RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
+
+const summary = (status: RunStatus, id = 'r'): RunSummary => ({
+  id,
+  status,
+  startedAt: 0,
+  passed: 0,
+  failed: 0,
+  unsettled: 0,
+})
+const step = (id: string): Step => ({
+  id,
+  action: { press: 'select' } as Step['action'],
+  screenshot: false,
+  screen: false,
+  ts: 0,
+})
+const runStep = (stepId: string): RunStep => ({
+  stepId,
+  status: 'passed',
+  settled: true,
+  screenshot: false,
+  requests: [],
+  events: [],
+})
+const run = (ids: string[]): TestRun => ({
+  schema: 1,
+  id: 'r-00000000',
+  testId: 't',
+  bundleId: 'b',
+  udid: 'u',
+  device: 'd',
+  osVersion: '1',
+  startedAt: 0,
+  status: 'passed',
+  steps: ids.map(runStep),
+})
+
+test('methodTone', () => {
+  assert.equal(methodTone('GET'), 'get')
+  assert.equal(methodTone('get'), 'get')
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE']) assert.equal(methodTone(m), 'write')
+  for (const m of ['HEAD', 'OPTIONS', undefined]) assert.equal(methodTone(m), 'neutral')
+})
+
+test('statusTone', () => {
+  assert.equal(statusTone(200), 'ok')
+  assert.equal(statusTone(204), 'ok')
+  assert.equal(statusTone(301), 'neutral')
+  assert.equal(statusTone(404), 'warn')
+  assert.equal(statusTone(500), 'err')
+  assert.equal(statusTone(503), 'err')
+  assert.equal(statusTone(undefined, 'timed out'), 'err')
+  assert.equal(statusTone(undefined, 'cancelled'), 'neutral')
+  assert.equal(statusTone(undefined, undefined), 'neutral')
+})
+
+test('durationWidth', () => {
+  assert.equal(durationWidth(150, 300), 50)
+  assert.equal(durationWidth(300, 300), 100)
+  assert.equal(durationWidth(5000, 8000), 100)
+  assert.equal(durationWidth(1500, 8000), 50)
+  assert.equal(durationWidth(undefined, 300), 0)
+  assert.equal(durationWidth(10, 0), 100)
+})
+
+test('testBadge', () => {
+  assert.deepEqual(testBadge(undefined), { label: 'ยังไม่เล่น', tone: 'neutral' })
+  assert.deepEqual(testBadge(summary('passed')), { label: 'ผ่าน', tone: 'ok' })
+  assert.deepEqual(testBadge(summary('failed')), { label: 'ไม่ผ่าน', tone: 'err' })
+  assert.deepEqual(testBadge(summary('error')), { label: 'ผิดพลาด', tone: 'err' })
+  assert.deepEqual(testBadge(summary('stopped')), { label: 'หยุด', tone: 'neutral' })
+  assert.deepEqual(testBadge(summary('running')), { label: 'กำลังเล่น', tone: 'neutral' })
+})
+
+test('tabBadge', () => {
+  const p = summary('passed')
+  const f = summary('failed')
+  const e = summary('error')
+  assert.deepEqual(tabBadge([p], true, true), { label: 'กำลังบันทึก', tone: 'err' })
+  assert.deepEqual(tabBadge([f], true, false), { label: 'กำลังบันทึก', tone: 'err' })
+  assert.deepEqual(tabBadge([f], false, true), { label: 'กำลังเล่น', tone: 'neutral' })
+  assert.deepEqual(tabBadge([f, e, p], false, false), { label: '2 ไม่ผ่าน', tone: 'err' })
+  assert.deepEqual(tabBadge([p, p, undefined], false, false), { label: '2 ผ่าน', tone: 'ok' })
+  assert.equal(tabBadge([summary('stopped'), undefined], false, false), null)
+  assert.equal(tabBadge([], false, false), null)
+})
+
+test('joinRun', () => {
+  const steps = [step('a'), step('b'), step('c')]
+  const full = joinRun(steps, run(['a', 'b', 'c']))
+  assert.equal(full.stale, false)
+  assert.deepEqual(full.rows.map((r) => r.result?.stepId), ['a', 'b', 'c'])
+
+  const none = joinRun(steps, null)
+  assert.equal(none.stale, false)
+  assert.deepEqual(none.rows.map((r) => r.result), [undefined, undefined, undefined])
+  assert.equal(joinRun(steps).stale, false)
+
+  const missing = joinRun(steps, run(['a', 'c']))
+  assert.equal(missing.stale, true)
+  assert.deepEqual(missing.rows.map((r) => r.result?.stepId), ['a', undefined, 'c'])
+
+  const extra = joinRun(steps, run(['a', 'b', 'c', 'x']))
+  assert.equal(extra.stale, true)
+  assert.deepEqual(extra.rows.map((r) => r.step.id), ['a', 'b', 'c'])
+})
+
+test('historyOrder', () => {
+  const mk = (n: number) => Array.from({ length: n }, (_, i) => summary('passed', `r${n - i}`))
+  assert.deepEqual(historyOrder(mk(5), 3).map((r) => r.id), ['r3', 'r4', 'r5'])
+  const all = historyOrder(mk(25))
+  assert.equal(all.length, 20)
+  assert.equal(all[0].id, 'r6')
+  assert.equal(all[19].id, 'r25')
+})
+
+test('initialTheme', () => {
+  assert.equal(initialTheme('dark', false), 'dark')
+  assert.equal(initialTheme('light', true), 'light')
+  assert.equal(initialTheme(null, true), 'dark')
+  assert.equal(initialTheme(null, false), 'light')
+  assert.equal(initialTheme('junk', true), 'dark')
+})
