@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { duration, size, statusText, time } from '../lib/format'
+  import { t } from '../lib/i18n'
   import type { Row } from '../lib/types'
   import { durationWidth, methodTone, statusTone } from '../lib/ui'
 
@@ -94,18 +95,18 @@
     <span role="columnheader">Method</span><span role="columnheader">Status</span>
     <span role="columnheader" aria-sort={newestFirst ? 'descending' : 'ascending'}>
       {showHost ? 'Host · Path' : 'Path'}
-      <button class="sort" onclick={toggleSort} title={newestFirst ? 'ล่าสุดอยู่บน — กดเพื่อให้ล่าสุดอยู่ล่าง' : 'ล่าสุดอยู่ล่าง — กดเพื่อให้ล่าสุดอยู่บน'}>
+      <button class="sort" onclick={toggleSort} title={newestFirst ? t('inspect.sortToOldestFirst') : t('inspect.sortToNewestFirst')}>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" class:flip={!newestFirst}>
           <path d="M5 1.5v7M2 5.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
-        <span class="sort-label">เรียงตามเวลา · {newestFirst ? 'ล่าสุดบน' : 'ล่าสุดล่าง'}</span>
+        <span class="sort-label">{t('inspect.sortByTime')} · {newestFirst ? t('inspect.newestTop') : t('inspect.newestBottom')}</span>
       </button>
     </span>
     <span role="columnheader" class="dur-h">Duration</span><span role="columnheader" class="r size">Size</span>
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div class="viewport" bind:this={viewport} bind:clientHeight={height} {onscroll} {onkeydown} tabindex="0"
-       role="grid" aria-rowcount={rows.length} aria-label="รายการ request — ใช้ลูกศรขึ้นลงเพื่อเลือก">
+       role="grid" aria-rowcount={rows.length} aria-label={t('inspect.listLabel')}>
     {#if rows.length === 0}
       <p class="empty muted">{empty}</p>
     {:else}
@@ -113,7 +114,7 @@
         {#each slice as r, i (r.id)}
           {#if r.kind === 'screen'}
             <div class="sep" style:top="{(start + i) * ROW_H}px">
-              <span class="rule short"></span>หน้า {r.screen}{#if r.hint}<span class="hint">{r.hint}</span>{/if}<span class="rule"></span>
+              <span class="rule short"></span>{t('inspect.screenLabel', { screen: r.screen ?? '' })}{#if r.hint}<span class="hint">{r.hint}</span>{/if}<span class="rule"></span>
             </div>
           {:else}
             <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -123,7 +124,7 @@
               <span class="ts mono">{time(r.ts)}</span>
               <span><span class="pill mono {methodTone(r.method)}">{r.method}</span></span>
               <span><span class="pill mono {statusTone(r.status, r.error)}">{statusText(r)}</span></span>
-              <span class="url mono" title={r.url}>{#if r.served}<span class="pill neutral served">บันทึกไว้</span>{/if}{#if showHost}<span class="host">{r.host}</span>{/if}<span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
+              <span class="url mono" title={r.url}>{#if r.served}<span class="pill neutral served">{t('inspect.recorded')}</span>{/if}{#if showHost}<span class="host">{r.host}</span>{/if}<span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
               <span class="dur mono">
                 <span class="track"><i class:fail={statusTone(r.status, r.error) === 'err'} style:width="{durationWidth(r.durationMs, slowest)}%"></i></span>
                 <span class="num">{duration(r.durationMs)}</span>

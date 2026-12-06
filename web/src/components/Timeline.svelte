@@ -1,10 +1,12 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { api } from '../lib/api'
+  import { t } from '../lib/i18n'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { joinRun, recordingText, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
+  import type { MessageKey } from '../lib/messages/index'
   import type { Check, CheckResult, RunStep, Step, TestRun, UITestCase } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
   import Icon from './Icon.svelte'
@@ -43,21 +45,22 @@
   const checkById = $derived(new Map<string, Check>(test.steps.flatMap((x) => x.checks ?? []).map((c) => [c.id, c])))
 
   type Node = StepNode | 'record'
-  const NODE: Record<Node, { glyph: string; label: string }> = {
-    number: { glyph: '', label: '' },
-    missing: { glyph: '●', label: 'ไม่มีผลในรอบนี้' },
-    pending: { glyph: '●', label: 'รอ' },
-    playing: { glyph: '●', label: 'กำลังเล่น' },
-    passed: { glyph: '✓', label: 'ผ่าน' },
-    unsettled: { glyph: '✓', label: 'ยังไม่นิ่ง' },
-    failed: { glyph: '✗', label: 'ไม่ผ่าน' },
-    skipped: { glyph: '○', label: 'ข้าม' },
-    record: { glyph: '', label: 'กำลังบันทึก' },
+  const NODE: Record<Node, { glyph: string; label?: MessageKey }> = {
+    number: { glyph: '' },
+    missing: { glyph: '●', label: 'uitests.nodeMissing' },
+    pending: { glyph: '●', label: 'uitests.nodePending' },
+    playing: { glyph: '●', label: 'common.playing' },
+    passed: { glyph: '✓', label: 'common.passed' },
+    unsettled: { glyph: '✓', label: 'uitests.nodeUnsettled' },
+    failed: { glyph: '✗', label: 'common.failed' },
+    skipped: { glyph: '○', label: 'uitests.nodeSkipped' },
+    record: { glyph: '', label: 'common.recording' },
   }
+  const nodeLabel = (n: Node) => { const k = NODE[n].label; return k ? t(k) : '' }
 
-  /** The step error the Host gives when only the step's checks failed; the failed checks spell it out. */
-  const CHECK_FAILED = 'check ไม่ผ่าน'
-  const NO_SCREEN = 'ยังไม่มีข้อมูลหน้าจอ — กด บันทึกใหม่จากตรงนี้ เพื่อเก็บ'
+  /** The step error the Host gives when only the step's checks failed; the failed checks spell it out.
+   *  The Thai text is what runs saved before the Host spoke English carry (data, not UI). */
+  const CHECK_FAILED = ['A check failed', 'check ไม่ผ่าน']
 
   function rerecord(stepId: string) {
     const n = test.steps.findIndex((x) => x.id === stepId) + 1
@@ -91,7 +94,7 @@
     if (step) u.saveChecks(stepId, (step.checks ?? []).filter((c) => c.id !== checkId))
   }
 
-  /** The check whose chip menu (แก้ / ลบ) is open. */
+  /** The check whose chip menu (edit / delete) is open. */
   let menuFor = $state<string | null>(null)
   let menuBtn: HTMLElement | undefined
   // The chips lose their menus while recording or playing; an open one must not come back afterwards.
@@ -148,11 +151,11 @@
       </ul>
     </details>
   {:else if result.status === 'passed' || result.status === 'failed'}
-    <p class="small muted no-api">ไม่มีการเรียก API ใน step นี้</p>
+    <p class="small muted no-api">{t('uitests.noApiCalls')}</p>
   {/if}
   {#if result.dataMisses?.length}
     <div class="note warn misses">
-      <strong>ไม่มีในข้อมูลที่บันทึกไว้ และเรียกจริงไม่สำเร็จ</strong>
+      <strong>{t('uitests.dataMiss')}</strong>
       <ul class="mono">
         {#each result.dataMisses as r}
           <li>{r.method ?? ''} {r.host ?? ''}{r.path ?? ''} {r.status ?? r.error ?? ''}</li>
@@ -170,24 +173,24 @@
         <strong>{recordingText(!!u.recording?.connected)}</strong>
         {#if u.leadNote}<span>{u.leadNote}</span>{/if}
       </div>
-      <button class="btn sm stop" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
+      <button class="btn sm stop" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
     </div>
   {/if}
 
   {#if shown && counts}
     <div class="run-meta">
       <span class="pill {RUN_STATUS[shown.status].pill}">{RUN_STATUS[shown.status].text}</span>
-      <span class="small muted">ผ่าน {counts.passed} · ไม่ผ่าน {counts.failed} · ยังไม่นิ่ง {counts.unsettled}</span>
+      <span class="small muted">{t('uitests.runCounts', { passed: counts.passed, failed: counts.failed, unsettled: counts.unsettled })}</span>
     </div>
     {#if mismatch}
-      <div class="note warn">บันทึกบน {test.device} {test.osVersion} — เล่นบน {shown.device} {shown.osVersion}</div>
+      <div class="note warn">{t('uitests.deviceMismatch', { recorded: `${test.device} ${test.osVersion}`, played: `${shown.device} ${shown.osVersion}` })}</div>
     {/if}
     {#if shown.error}
       <div class="note err">{shown.error}</div>
     {/if}
   {/if}
   {#if joined.stale}
-    <p class="small muted stale">รอบนี้เล่นก่อนแก้ test — บาง step ไม่มีผล</p>
+    <p class="small muted stale">{t('uitests.stale')}</p>
   {/if}
 
   {#if rows.length}
@@ -199,16 +202,16 @@
         {@const hasShot = step.screenshot || (!!shown && !!result?.screenshot)}
         <li class="row" class:failed class:skipped={node === 'skipped'}>
           <span class="node {node}" class:pulse={node === 'playing' || (node === 'record' && i === rows.length - 1)}
-                role={node === 'number' ? undefined : 'img'} aria-label={NODE[node].label || undefined} title={NODE[node].label || undefined}>
+                role={node === 'number' ? undefined : 'img'} aria-label={nodeLabel(node) || undefined} title={nodeLabel(node) || undefined}>
             {#if node === 'number'}{i + 1}{:else if node === 'record' || node === 'playing'}<span class="dot"></span>{:else}{NODE[node].glyph}{/if}
           </span>
 
           {#if hasShot}
-            <button class="thumb" aria-label="ดูภาพ step {i + 1}" title="ดูภาพ" onclick={(e) => openViewer(e, step, result)}>
+            <button class="thumb" aria-label={t('uitests.viewShot', { n: i + 1 })} title={t('uitests.viewShotShort')} onclick={(e) => openViewer(e, step, result)}>
               {#if step.screenshot}
                 <img src={api.tests.stepImage(test.bundleId, test.id, step.id)} alt="" loading="lazy" />
               {:else}
-                <span class="no-img">ไม่มีภาพ</span>
+                <span class="no-img">{t('uitests.shotNone')}</span>
               {/if}
             </button>
           {:else}
@@ -218,7 +221,7 @@
           <div class="body">
             <div class="line">
               <span class="mono desc">{node === 'number' ? '' : `#${i + 1} `}{describeStep(step)}</span>
-              {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'neutral' : 'warn'} small">{NODE[node].label}</span>{/if}
+              {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'neutral' : 'warn'} small">{nodeLabel(node)}</span>{/if}
               {#if result?.durationMs != null}<span class="mono small muted dur">{duration(result.durationMs)}</span>{/if}
             </div>
 
@@ -233,13 +236,13 @@
                         <input class="field mono" aria-label="API" bind:value={editing.api} />
                       {:else if c.kind === 'eventSent'}
                         {#each Object.keys(editing.params).sort() as k}
-                          <input class="field mono" aria-label="ค่าของ {k}" placeholder={k} bind:value={editing.params[k]} />
+                          <input class="field mono" aria-label={t('uitests.paramValue', { name: k })} placeholder={k} bind:value={editing.params[k]} />
                         {/each}
                       {:else}
-                        <input class="field" aria-label="ข้อความที่ต้องการตรวจ" bind:value={editing.text} />
+                        <input class="field" aria-label={t('uitests.checkTextLabel')} bind:value={editing.text} />
                       {/if}
-                      <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>บันทึก</button>
-                      <button class="btn sm" onclick={() => (editing = null)}>ยกเลิก</button>
+                      <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>{t('uitests.save')}</button>
+                      <button class="btn sm" onclick={() => (editing = null)}>{t('uitests.cancel')}</button>
                     </div>
                   {:else if saved && !locked}
                     <span class="chip-wrap" data-open={menuFor === c.id || undefined}>
@@ -247,11 +250,11 @@
                         {#if cr}<span aria-hidden="true">{cr.passed ? '✓' : '✗'}</span>{/if}{describeCheck(c)}
                       </button>
                       {#if menuFor === c.id}
-                        <div class="menu" role="menu" aria-label="check {describeCheck(c)}">
+                        <div class="menu" role="menu" aria-label={t('uitests.checkMenuLabel', { check: describeCheck(c) })}>
                           <button role="menuitem" class="item" disabled={!editable(c)}
-                                  onclick={() => { closeMenu(false); editing = { stepId: step.id, checkId: c.id, text: c.text ?? '', api: c.api ?? '', params: { ...c.params } } }}>แก้</button>
+                                  onclick={() => { closeMenu(false); editing = { stepId: step.id, checkId: c.id, text: c.text ?? '', api: c.api ?? '', params: { ...c.params } } }}>{t('uitests.edit')}</button>
                           <button role="menuitem" class="item danger" onclick={() => { closeMenu(false); removeCheck(step.id, c.id) }}>
-                            <Icon name="trash" size={16} />ลบ
+                            <Icon name="trash" size={16} />{t('uitests.delete')}
                           </button>
                         </div>
                       {/if}
@@ -267,33 +270,33 @@
 
             {#if saved}
               <div class="acts">
-                <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : NO_SCREEN}>+ เพิ่ม check</button>
-                <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
-                <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
+                <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : t('uitests.noScreen')}>{t('uitests.addCheckBtn')}</button>
+                <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>{t('uitests.rerecordHere')}</button>
+                <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>{t('uitests.delete')}</button>
               </div>
             {/if}
           </div>
 
           {#if result && failed}
             <div class="fail">
-              {#if result.error && result.error !== CHECK_FAILED}<div class="err-text">{result.error}</div>{/if}
-              {#if result.expected != null}<div>ควรเป็น <span class="mono">{result.expected}</span></div>{/if}
-              {#if result.actual != null}<div>แต่เป็น <span class="mono">{result.actual}</span></div>{/if}
+              {#if result.error && !CHECK_FAILED.includes(result.error)}<div class="err-text">{result.error}</div>{/if}
+              {#if result.expected != null}<div>{t('uitests.expected')} <span class="mono">{result.expected}</span></div>{/if}
+              {#if result.actual != null}<div>{t('uitests.actual')} <span class="mono">{result.actual}</span></div>{/if}
               {#each (result.checks ?? []).filter((cr) => !cr.passed) as cr (cr.checkId)}
                 {@const c = checkById.get(cr.checkId)}
                 <div class="bad-check">
                   <span class="mono err-text">✗ {c ? describeCheck(c) : cr.checkId}</span>
-                  <div>ควรเป็น <span class="mono">{cr.expected}</span></div>
-                  <div>แต่เป็น <span class="mono">{cr.actual}</span></div>
+                  <div>{t('uitests.expected')} <span class="mono">{cr.expected}</span></div>
+                  <div>{t('uitests.actual')} <span class="mono">{cr.actual}</span></div>
                 </div>
               {/each}
               {@render traffic(result)}
               {#if result.status === 'failed'}
                 <div class="fail-btns">
                   {#if shown && result.screenshot}
-                    <button class="btn sm" onclick={(e) => openViewer(e, step, result)}>ดูภาพตอนเล่น</button>
+                    <button class="btn sm" onclick={(e) => openViewer(e, step, result)}>{t('uitests.viewPlayedShot')}</button>
                   {/if}
-                  <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
+                  <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>{t('uitests.rerecordHere')}</button>
                 </div>
               {/if}
             </div>
@@ -307,10 +310,10 @@
     </ol>
   {:else}
     <div class="empty muted">
-      <span>กด บันทึก แล้วใช้รีโมทใน Simulator</span>
+      <span>{t('uitests.emptyRecordHint')}</span>
       {#if !live}
         <button class="btn rec-btn" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>
-          <Icon name="record" size={16} />บันทึก
+          <Icon name="record" size={16} />{t('uitests.record')}
         </button>
       {/if}
     </div>

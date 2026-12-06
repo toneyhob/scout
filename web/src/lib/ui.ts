@@ -1,3 +1,5 @@
+import { t } from './i18n.ts'
+import type { MessageKey } from './messages/index.ts'
 import type { DataEntrySummary, DataMode, RunStep, RunSummary, Step, TestRun } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
@@ -31,16 +33,18 @@ export function durationWidth(ms: number | undefined, slowest: number): number {
   return Math.round((Math.min(ms, scale) / scale) * 1000) / 10
 }
 
-const TEST_BADGES: Record<RunSummary['status'], Badge> = {
-  passed: { label: 'ผ่าน', tone: 'ok' },
-  failed: { label: 'ไม่ผ่าน', tone: 'err' },
-  error: { label: 'ผิดพลาด', tone: 'err' },
-  stopped: { label: 'หยุด', tone: 'neutral' },
-  running: { label: 'กำลังเล่น', tone: 'neutral' },
+const TEST_BADGES: Record<RunSummary['status'], { key: MessageKey; tone: Badge['tone'] }> = {
+  passed: { key: 'common.passed', tone: 'ok' },
+  failed: { key: 'common.failed', tone: 'err' },
+  error: { key: 'common.error', tone: 'err' },
+  stopped: { key: 'common.stopped', tone: 'neutral' },
+  running: { key: 'common.playing', tone: 'neutral' },
 }
 
 export function testBadge(r?: RunSummary): Badge {
-  return r ? { ...TEST_BADGES[r.status] } : { label: 'ยังไม่เล่น', tone: 'neutral' }
+  if (!r) return { label: t('common.notPlayed'), tone: 'neutral' }
+  const b = TEST_BADGES[r.status]
+  return { label: t(b.key), tone: b.tone }
 }
 
 export function tabBadge(
@@ -48,12 +52,12 @@ export function tabBadge(
   recording: boolean,
   playing: boolean,
 ): Badge | null {
-  if (recording) return { label: 'กำลังบันทึก', tone: 'err' }
-  if (playing) return { label: 'กำลังเล่น', tone: 'neutral' }
+  if (recording) return { label: t('common.recording'), tone: 'err' }
+  if (playing) return { label: t('common.playing'), tone: 'neutral' }
   const failed = results.filter((r) => r?.status === 'failed' || r?.status === 'error').length
-  if (failed > 0) return { label: `${failed} ไม่ผ่าน`, tone: 'err' }
+  if (failed > 0) return { label: t('common.nFailed', { n: failed }), tone: 'err' }
   const passed = results.filter((r) => r?.status === 'passed').length
-  if (passed > 0) return { label: `${passed} ผ่าน`, tone: 'ok' }
+  if (passed > 0) return { label: t('common.nPassed', { n: passed }), tone: 'ok' }
   return null
 }
 
@@ -86,7 +90,7 @@ export function stepNode(result: RunStep | undefined, hasRun: boolean, current =
 
 /** The recording banner: the app relaunches first, then QA uses it in Simulator. */
 export function recordingText(connected: boolean): string {
-  return connected ? 'กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย' : 'กำลังเปิดแอป…'
+  return connected ? t('common.recordingHint') : t('common.openingApp')
 }
 
 /** Takes the newest `limit` runs from a newest-first list and returns them oldest first. */
@@ -101,11 +105,11 @@ export function initialTheme(saved: string | null, prefersDark: boolean): 'light
 
 /** Status card and rail share this text, so the two never disagree. */
 export function connectionText(state: 'none' | 'connected' | 'running' | 'idle', relaunching: boolean): string {
-  return state === 'connected' ? 'เชื่อมต่อแล้ว'
-    : relaunching ? 'กำลังเปิดแอป…'
-    : state === 'running' ? 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ'
-    : state === 'idle' ? 'ยังไม่ได้เปิด'
-    : 'ยังไม่ได้เลือกแอป'
+  return t(state === 'connected' ? 'common.connected'
+    : relaunching ? 'common.openingApp'
+    : state === 'running' ? 'common.openNotConnected'
+    : state === 'idle' ? 'common.notOpen'
+    : 'common.noApp')
 }
 
 /** Width of the Network and Firebase view below which the detail covers the list instead of docking beside it.
@@ -126,27 +130,31 @@ export function looksLikeImage(text: string, traits: number): boolean {
   return (traits & TRAIT_IMAGE) !== 0 || ASSET_NAME.test(text)
 }
 
-export type NodeGroup = 'ปุ่ม' | 'ลิงก์' | 'หัวข้อ' | 'ข้อความ' | 'อื่น ๆ'
+export type NodeGroup = 'button' | 'link' | 'heading' | 'text' | 'other'
 /** Display order of the groups in AddCheck's element list. */
-export const NODE_GROUPS: NodeGroup[] = ['ปุ่ม', 'ลิงก์', 'หัวข้อ', 'ข้อความ', 'อื่น ๆ']
+export const NODE_GROUPS: NodeGroup[] = ['button', 'link', 'heading', 'text', 'other']
+const GROUP_KEYS: Record<NodeGroup, MessageKey> = {
+  button: 'common.groupButton', link: 'common.groupLink', heading: 'common.groupHeading', text: 'common.groupText', other: 'common.groupOther',
+}
+export const nodeGroupText = (g: NodeGroup) => t(GROUP_KEYS[g])
 
 /** The component type of an accessibility node, by its UIAccessibility traits; the first match wins. */
 export function nodeGroup(traits: number): NodeGroup {
-  if (traits & TRAIT_BUTTON) return 'ปุ่ม'
-  if (traits & TRAIT_LINK) return 'ลิงก์'
-  if (traits & TRAIT_HEADER) return 'หัวข้อ'
-  if (traits & TRAIT_STATIC_TEXT) return 'ข้อความ'
-  return 'อื่น ๆ'
+  if (traits & TRAIT_BUTTON) return 'button'
+  if (traits & TRAIT_LINK) return 'link'
+  if (traits & TRAIT_HEADER) return 'heading'
+  if (traits & TRAIT_STATIC_TEXT) return 'text'
+  return 'other'
 }
 
 export function dataModeText(mode?: DataMode): string {
-  return mode === 'recorded' ? 'ที่บันทึกไว้' : 'จริง'
+  return t(mode === 'recorded' ? 'common.dataRecorded' : 'common.dataReal')
 }
 
 /** Recorded entries grouped as the panel lists them: the launch first, then each step in order. Entries of steps
  *  the test no longer has are dropped; empty groups are left out. */
 export function groupEntries(entries: DataEntrySummary[], steps: { id: string }[]): { title: string; items: DataEntrySummary[] }[] {
-  const groups = [{ title: 'การเปิดแอป', items: entries.filter((e) => e.step == null) }]
+  const groups = [{ title: t('common.dataLaunch'), items: entries.filter((e) => e.step == null) }]
   steps.forEach((s, i) => groups.push({ title: `Step ${i + 1}`, items: entries.filter((e) => e.step === s.id) }))
   return groups.filter((g) => g.items.length)
 }
@@ -205,5 +213,5 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
 
 /** Shown over the recorded data while the test plays on the real API, where edits here have no effect. */
 export function dataPanelNote(mode?: DataMode): string | null {
-  return mode === 'recorded' ? null : 'test นี้ใช้ข้อมูล API จริงอยู่ — ที่แก้ตรงนี้จะใช้ก็ต่อเมื่อตั้ง "ข้อมูล API" ในตั้งค่าของ test เป็น "ที่บันทึกไว้"'
+  return mode === 'recorded' ? null : t('common.dataRealNote')
 }

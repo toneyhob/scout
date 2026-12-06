@@ -1,4 +1,5 @@
 import { api } from './api'
+import { t } from './i18n'
 import { session } from './session.svelte'
 import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
@@ -153,7 +154,7 @@ class UITests {
     this.leadNote = ''
     try {
       const r = await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
-      if (r?.leadFailed) this.leadNote = `เล่นนำไม่ผ่านที่ ${r.leadFailed} — บันทึกต่อจากหน้าจอตอนนี้ได้เลย step ${r.from} เป็นต้นไปจะถูกแทนที่`
+      if (r?.leadFailed) this.leadNote = t('common.leadFailed', { step: r.leadFailed, from: r.from ?? '' })
     } catch (e) {
       this.error = message(e)
     } finally {

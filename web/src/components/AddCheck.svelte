@@ -2,7 +2,9 @@
   import { untrack } from 'svelte'
   import { api as host } from '../lib/api'
   import { eventText } from '../lib/format'
-  import { looksLikeImage, NODE_GROUPS, nodeGroup } from '../lib/ui'
+  import { t } from '../lib/i18n'
+  import type { MessageKey } from '../lib/messages/index'
+  import { looksLikeImage, NODE_GROUPS, nodeGroup, nodeGroupText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { AXNode, Check, CheckKind, StepScreen } from '../lib/types'
 
@@ -41,11 +43,11 @@
 
   const nodeText = (x: AXNode) => x.label || x.value || ''
   const nodes = $derived((screen.snapshot?.nodes ?? []).filter((x) => nodeText(x)))
-  const KINDS: { kind: CheckKind; text: string }[] = [
-    { kind: 'textIs', text: 'ข้อความเป็น' },
-    { kind: 'textContains', text: 'ข้อความมีคำว่า' },
-    { kind: 'visible', text: 'มองเห็น' },
-    { kind: 'focusIs', text: 'มีโฟกัส' },
+  const KINDS: { kind: CheckKind; text: MessageKey }[] = [
+    { kind: 'textIs', text: 'uitests.kindTextIs' },
+    { kind: 'textContains', text: 'uitests.kindTextContains' },
+    { kind: 'visible', text: 'uitests.kindVisible' },
+    { kind: 'focusIs', text: 'uitests.kindFocusIs' },
   ]
 
   /** Same rule as StepTarget.sameElement on the Host; only the first match counts. */
@@ -110,59 +112,59 @@
   }
 </script>
 
-<section class="panel" aria-label="เพิ่ม check">
-  <strong>เพิ่ม check ให้ step #{n}</strong>
+<section class="panel" aria-label={t('uitests.addCheck')}>
+  <strong>{t('uitests.addCheckTo', { n })}</strong>
   {#if loadError}
     <div class="note err" role="alert">{loadError}</div>
   {:else if !loaded}
-    <span class="small muted">กำลังโหลด…</span>
+    <span class="small muted">{t('uitests.loading')}</span>
   {:else}
   <div class="body">
   {#if hasShot}
-    <img class="shot" src={host.tests.stepImage(bundleId, testId, stepId)} alt="หน้าจอหลัง step {n}" />
+    <img class="shot" src={host.tests.stepImage(bundleId, testId, stepId)} alt={t('uitests.screenAfter', { n })} />
   {/if}
   <div class="col">
-  <h4>บนหน้าจอ</h4>
+  <h4>{t('uitests.onScreen')}</h4>
   {#if screen.snapshot}
     <div class="groups">
       {#each groups as g (g.name)}
-        <div class="group" role="group" aria-label={g.name}>
-          <span class="group-h" aria-hidden="true">{g.name}</span>
+        <div class="group" role="group" aria-label={nodeGroupText(g.name)}>
+          <span class="group-h" aria-hidden="true">{nodeGroupText(g.name)}</span>
           <div class="list">
             {#each g.items as { x, i } (i)}
               <button class="item" aria-pressed={pick?.type === 'node' && pick.i === i} onclick={() => choose({ type: 'node', i })}>
-                {nodeText(x)}{#if i === focusedIndex} <span class="muted">(โฟกัส)</span>{/if}
+                {nodeText(x)}{#if i === focusedIndex} <span class="muted">{t('uitests.focusMark')}</span>{/if}
               </button>
             {/each}
           </div>
         </div>
       {:else}
-        <span class="small muted">ไม่มี element ที่มีข้อความ</span>
+        <span class="small muted">{t('uitests.noTextElements')}</span>
       {/each}
     </div>
     {#if pick?.type === 'node'}
       <div class="opts">
         {#each KINDS as k}
-          <label><input type="radio" name="check-kind" value={k.kind} bind:group={kind} /> {k.text}</label>
+          <label><input type="radio" name="check-kind" value={k.kind} bind:group={kind} /> {t(k.text)}</label>
         {/each}
       </div>
       {#if textKind}
-        <input class="field" aria-label="ข้อความที่ต้องการตรวจ" bind:value={text} />
+        <input class="field" aria-label={t('uitests.checkTextLabel')} bind:value={text} />
       {/if}
     {/if}
   {:else}
-    <div class="note warn">อ่านหน้าจอไม่ได้ — ลองใหม่</div>
+    <div class="note warn">{t('uitests.screenUnreadable')}</div>
   {/if}
 
-  <h4>API และ event หลังกด step นี้</h4>
+  <h4>{t('uitests.afterStep')}</h4>
   <div class="list">
     {#each screen.requests as r, i}
       <button class="item mono" aria-pressed={pick?.type === 'request' && pick.i === i} onclick={() => choose({ type: 'request', i })}>{requestText(r)}</button>
     {/each}
-    <button class="item" aria-pressed={pick?.type === 'noErrors'} onclick={() => choose({ type: 'noErrors' })}>ไม่มี API error</button>
+    <button class="item" aria-pressed={pick?.type === 'noErrors'} onclick={() => choose({ type: 'noErrors' })}>{t('common.checkNoApiErrors')}</button>
   </div>
   {#if pick?.type === 'request'}
-    <input class="field mono" aria-label="API ที่ต้องการตรวจ" bind:value={api} />
+    <input class="field mono" aria-label={t('uitests.checkApiLabel')} bind:value={api} />
   {/if}
   <div class="list">
     {#each screen.events as e, i}
@@ -173,7 +175,7 @@
     {#each Object.keys(screen.events[pick.i].params).sort() as k}
       <div class="param">
         <label class="mono"><input type="checkbox" bind:checked={on[k]} /> {k}</label>
-        <input class="field mono" aria-label="ค่าของ {k}" bind:value={values[k]} disabled={!on[k]} />
+        <input class="field mono" aria-label={t('uitests.paramValue', { name: k })} bind:value={values[k]} disabled={!on[k]} />
       </div>
     {/each}
   {/if}
@@ -182,8 +184,8 @@
   {/if}
 
   <div class="btns">
-    <button class="btn sm primary" onclick={add} disabled={u.busy || saving || !loaded || !canAdd}>เพิ่ม</button>
-    <button class="btn sm" onclick={onclose}>ยกเลิก</button>
+    <button class="btn sm primary" onclick={add} disabled={u.busy || saving || !loaded || !canAdd}>{t('uitests.add')}</button>
+    <button class="btn sm" onclick={onclose}>{t('uitests.cancel')}</button>
   </div>
 </section>
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { shortDate } from '../lib/format'
+  import { t } from '../lib/i18n'
   import { session as s } from '../lib/session.svelte'
   import { recordingText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
@@ -28,25 +29,25 @@
   const runText = $derived.by(() => {
     const r = u.run
     if (!r) return ''
-    const name = r.queue.length > 1 ? `${u.list.find((t) => t.id === r.queue[r.index])?.name ?? ''} (${r.index + 1}/${r.queue.length}) · ` : ''
-    if (r.phase === 'preparing') return 'กำลังเตรียมตัวควบคุม… (ครั้งแรกอาจใช้เวลาราว 15–30 วินาที)'
-    if (r.phase === 'launching' || !r.current) return name + 'กำลังเปิดแอป…'
+    const name = r.queue.length > 1 ? `${u.list.find((x) => x.id === r.queue[r.index])?.name ?? ''} (${r.index + 1}/${r.queue.length}) · ` : ''
+    if (r.phase === 'preparing') return t('uitests.runPreparing')
+    if (r.phase === 'launching' || !r.current) return name + t('common.openingApp')
     const n = r.current.steps.length
     const pending = r.current.steps.findIndex((x) => x.status === 'pending')
-    return name + `กำลังเล่น step ${pending < 0 ? n : pending + 1} จาก ${n}`
+    return name + t('uitests.runStepOf', { n: pending < 0 ? n : pending + 1, total: n })
   })
 
   /** The step number a test is on while it plays; undefined for the others. */
-  function playingStep(t: TestSummary): number | undefined {
+  function playingStep(test: TestSummary): number | undefined {
     const cur = u.run?.current
-    if (cur?.testId !== t.id) return undefined
+    if (cur?.testId !== test.id) return undefined
     const pending = cur.steps.findIndex((x) => x.status === 'pending')
     return pending < 0 ? cur.steps.length : pending + 1
   }
 
   const liveRun = $derived.by((): RunSummary | undefined => {
-    const t = playing && u.list.find((x) => x.id === u.current?.id)
-    const r = t ? u.lastResult(t) : undefined
+    const cur = playing && u.list.find((x) => x.id === u.current?.id)
+    const r = cur ? u.lastResult(cur) : undefined
     return r?.status === 'running' ? r : undefined
   })
   /** The run the header summary and the history strip point at: the live one while this test plays. */
@@ -55,14 +56,14 @@
 
   function span(sec: number): string {
     const s = Math.max(1, Math.round(sec))
-    return s >= 60 ? `${Math.floor(s / 60)} นาที ${s % 60} วินาที` : `${s} วินาที`
+    return s >= 60 ? t('uitests.spanMinSec', { m: Math.floor(s / 60), s: s % 60 }) : t('uitests.spanSec', { s })
   }
   const summary = $derived.by(() => {
     if (u.run) return runText
-    if (!shown) return 'ยังไม่เคยเล่น'
+    if (!shown) return t('uitests.neverPlayed')
     const dur = shown.finishedAt ? ` · ${span(shown.finishedAt - shown.startedAt)}` : ''
     const passed = shown.steps.filter((x) => x.status === 'passed').length
-    return `เล่นล่าสุด ${shortDate(shown.finishedAt ?? shown.startedAt)}${dur} · ผ่าน ${passed} ใน ${shown.steps.length}`
+    return t('uitests.lastPlayed', { date: shortDate(shown.finishedAt ?? shown.startedAt), dur, passed, n: shown.steps.length })
   })
 
   /** The test whose recorded API data is open. */
@@ -70,8 +71,8 @@
   /** Its data cannot change while it records or plays. */
   const dataLocked = $derived(!!dataOf && (u.recording?.testId === dataOf.id || !!u.run?.queue.includes(dataOf.id)))
 
-  function removeTest(t: { id: string; name: string }) {
-    if (window.confirm(`ลบ test "${t.name}"? step รูป และผลการเล่นทั้งหมดจะหายไป กู้คืนไม่ได้`)) u.remove(t.id)
+  function removeTest(test: { id: string; name: string }) {
+    if (window.confirm(t('uitests.confirmDelete', { name: test.name }))) u.remove(test.id)
   }
 
   /** The settings popover; closing it over unsaved edits asks first. */
@@ -83,7 +84,7 @@
   /** False when the user chose to keep editing. */
   function closeSettings(refocus: boolean): boolean {
     if (!settingsOpen) return true
-    if (settingsDirty && !window.confirm('ยังไม่ได้บันทึกการตั้งค่า — ปิดและทิ้งการแก้ไข?')) return false
+    if (settingsDirty && !window.confirm(t('uitests.confirmDiscardSettings'))) return false
     settingsOpen = false
     if (refocus) settingsBtn?.focus()
     return true
@@ -104,43 +105,43 @@
   })
 
   function newTest() {
-    const name = window.prompt('ชื่อ test')?.trim()
+    const name = window.prompt(t('uitests.promptName'))?.trim()
     if (name) u.create(name)
   }
 </script>
 
 {#snippet actions()}
-  <button class="btn" onclick={newTest} disabled={isIOS || locked}>+ Test ใหม่</button>
-  <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>▶ เล่นทั้งหมด</button>
+  <button class="btn" onclick={newTest} disabled={isIOS || locked}>{t('uitests.newTestPlus')}</button>
+  <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>{t('uitests.playAllBtn')}</button>
 {/snippet}
 
 <div class="ut">
 {#if u.run && !u.current}
   <div class="note info rec">
     <span>{runText}</span>
-    <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>■ หยุด</button>
+    <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>{t('uitests.stopBtn')}</button>
   </div>
 {/if}
 {#if u.recording && !live}
   <div class="note info rec">
     <span>{recordingText(u.recording.connected)}{u.leadNote ? ` — ${u.leadNote}` : ''}</span>
-    <button class="btn sm primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
+    <button class="btn sm primary" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
   </div>
 {/if}
 {#if !ready}
-  <p class="empty muted">เลือก Simulator และแอปก่อน</p>
+  <p class="empty muted">{t('uitests.pickApp')}</p>
 {:else}
   {#if isIOS}
-    <div class="note info">UI Tests รองรับ tvOS ก่อน — iOS ตามมาเร็วๆ นี้</div>
+    <div class="note info">{t('uitests.tvosOnly')}</div>
   {/if}
   {#if u.error}
     <div class="note err" role="alert">{u.error}</div>
   {/if}
 
   <div class="pick tbar">
-    <select class="field side-select" aria-label="เลือก test" value={u.current?.id ?? ''} onchange={(e) => { if (e.currentTarget.value) u.open(e.currentTarget.value) }}>
-      <option value="" disabled>{u.list.length ? 'เลือก test' : 'ยังไม่มี test'}</option>
-      {#each u.list as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+    <select class="field side-select" aria-label={t('uitests.pickTest')} value={u.current?.id ?? ''} onchange={(e) => { if (e.currentTarget.value) u.open(e.currentTarget.value) }}>
+      <option value="" disabled>{u.list.length ? t('uitests.pickTest') : t('uitests.noTests')}</option>
+      {#each u.list as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
     </select>
     {@render actions()}
   </div>
@@ -148,15 +149,15 @@
   <div class="layout">
     <div class="side">
       <div class="actions">{@render actions()}</div>
-      <ul class="tests" aria-label="รายการ test">
-        {#each u.list as t (t.id)}
+      <ul class="tests" aria-label={t('uitests.testList')}>
+        {#each u.list as x (x.id)}
           <li>
-            <TestCard test={t} result={u.lastResult(t)} selected={u.current?.id === t.id} {locked} playingStep={playingStep(t)}
-                      onopen={() => u.open(t.id)} ondelete={() => removeTest(t)} onduplicate={() => u.duplicate(t)}
-                      ondata={() => (dataOf = t)} />
+            <TestCard test={x} result={u.lastResult(x)} selected={u.current?.id === x.id} {locked} playingStep={playingStep(x)}
+                      onopen={() => u.open(x.id)} ondelete={() => removeTest(x)} onduplicate={() => u.duplicate(x)}
+                      ondata={() => (dataOf = x)} />
           </li>
         {:else}
-          <li class="empty muted">ยังไม่มี test — กด + Test ใหม่</li>
+          <li class="empty muted">{t('uitests.emptyList')}</li>
         {/each}
       </ul>
     </div>
@@ -167,29 +168,29 @@
           <div class="top">
             <strong class="title" title={u.current.name}>{u.current.name}</strong>
             {#if u.run}
-              <button class="btn primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>■ หยุด</button>
+              <button class="btn primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>{t('uitests.stopBtn')}</button>
             {:else if live}
-              <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
+              <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
             {:else}
               <button class="btn rec-btn" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>
-                <Icon name="record" size={16} />บันทึก
+                <Icon name="record" size={16} />{t('uitests.record')}
               </button>
               <button class="btn primary" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>
-                <Icon name="play" size={16} />เล่น
+                <Icon name="play" size={16} />{t('uitests.play')}
               </button>
             {/if}
             <!-- The card list (and its ⋯ menu) is hidden below 900 px, so the open test gets its own delete button there. -->
-            <button class="icon-btn bordered only-fold" aria-label="ลบ test {u.current.name}" title="ลบ test"
+            <button class="icon-btn bordered only-fold" aria-label={t('uitests.deleteTestLabel', { name: u.current.name })} title={t('uitests.deleteTest')}
                     onclick={() => removeTest(u.current!)} disabled={locked}>
               <Icon name="trash" size={20} />
             </button>
             <span class="settings" bind:this={settingsWrap}>
-              <button bind:this={settingsBtn} class="icon-btn bordered" aria-label="ตั้งค่า test" title="ตั้งค่า test" aria-haspopup="dialog"
+              <button bind:this={settingsBtn} class="icon-btn bordered" aria-label={t('uitests.testSettings')} title={t('uitests.testSettings')} aria-haspopup="dialog"
                       aria-expanded={settingsOpen} onclick={() => (settingsOpen ? closeSettings(false) : (settingsOpen = true))}>
                 <Icon name="settings" size={20} />
               </button>
               {#if settingsOpen}
-                <div class="popover pop" role="dialog" aria-label="ตั้งค่า test">
+                <div class="popover pop" role="dialog" aria-label={t('uitests.testSettings')}>
                   <TestSettings test={u.current} {locked} bind:dirty={settingsDirty} />
                 </div>
               {/if}
@@ -205,11 +206,11 @@
         </div>
       {:else if !u.list.length}
         <div class="empty muted nosteps">
-          <span>ยังไม่มี test — บันทึกการกดรีโมตใน Simulator แล้วเล่นซ้ำเพื่อตรวจว่าผ่านหรือไม่</span>
-          <button class="btn primary" onclick={newTest} disabled={isIOS || locked}><Icon name="plus" size={16} />Test ใหม่</button>
+          <span>{t('uitests.emptyHint')}</span>
+          <button class="btn primary" onclick={newTest} disabled={isIOS || locked}><Icon name="plus" size={16} />{t('uitests.newTest')}</button>
         </div>
       {:else}
-        <p class="empty muted">เลือก test ทางซ้าย หรือสร้างใหม่</p>
+        <p class="empty muted">{t('uitests.pickOrCreate')}</p>
       {/if}
     </div>
   </div>

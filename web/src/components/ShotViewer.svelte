@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n'
   import Icon from './Icon.svelte'
 
   /** Image URLs of one step: as recorded, and from the selected run. A missing one shows a neutral box. */
@@ -16,21 +17,21 @@
     {#if src}
       <img {src} alt={caption} />
     {:else}
-      <div class="none small muted">ไม่มีภาพ</div>
+      <div class="none small muted">{t('uitests.shotNone')}</div>
     {/if}
   </figure>
 {/snippet}
 
 <!-- A click on the scrim (the dialog itself, outside the panel) closes it, as Esc does. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dlg} aria-label="ภาพหน้าจอ" onclose={onclose} onclick={(e) => { if (e.target === dlg) dlg?.close() }}>
+<dialog bind:this={dlg} aria-label={t('uitests.shotLabel')} onclose={onclose} onclick={(e) => { if (e.target === dlg) dlg?.close() }}>
   <div class="panel">
     <div class="bar">
-      <button class="icon-btn" aria-label="ปิด" title="ปิด" onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
+      <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
     </div>
     <div class="shots">
-      {@render shot('ภาพตอนบันทึก', recorded)}
-      {@render shot('ภาพตอนเล่น', played)}
+      {@render shot(t('uitests.shotRecorded'), recorded)}
+      {@render shot(t('uitests.shotPlayed'), played)}
     </div>
   </div>
 </dialog>

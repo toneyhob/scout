@@ -4,6 +4,8 @@
   import { net } from '../lib/net.svelte'
   import { session as s } from '../lib/session.svelte'
   import { theme } from '../lib/theme.svelte'
+  import { t } from '../lib/i18n'
+  import { lang } from '../lib/lang.svelte'
   import { tabBadge } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import Icon from './Icon.svelte'
@@ -29,8 +31,9 @@
     document.getElementById(`tab-${tabs[next].id}`)?.focus()
   }
 
-  const toggleLabel = $derived(s.sidebarOpen ? 'ซ่อนแผง Simulator / แอป' : 'แสดงแผง Simulator / แอป')
-  const themeLabel = $derived(theme.value === 'dark' ? 'สลับเป็นธีมสว่าง' : 'สลับเป็นธีมมืด')
+  const toggleLabel = $derived(t(s.sidebarOpen ? 'common.sidebarHide' : 'common.sidebarShow'))
+  const themeLabel = $derived(t(theme.value === 'dark' ? 'common.themeToLight' : 'common.themeToDark'))
+  const langLabel = $derived(t(lang.value === 'en' ? 'common.langToThai' : 'common.langToEnglish'))
 </script>
 
 <header>
@@ -51,14 +54,17 @@
           <span class="count">{t.count}</span>
         {:else if badge}
           <span class="pill {badge.tone}">
-            {#if badge.label === 'กำลังบันทึก'}<span class="rec" aria-hidden="true"></span>{/if}{badge.label}
+            {#if u.recording}<span class="rec" aria-hidden="true"></span>{/if}{badge.label}
           </span>
         {/if}
       </button>
     {/each}
   </div>
 
-  <button class="icon end" onclick={() => theme.toggle()} aria-label={themeLabel} title={themeLabel}>
+  <button class="lang end" onclick={() => lang.toggle()} aria-label={langLabel} title={langLabel}>
+    <Icon name="globe" size={16} /><span>{lang.value === 'en' ? 'EN' : 'TH'}</span>
+  </button>
+  <button class="icon" onclick={() => theme.toggle()} aria-label={themeLabel} title={themeLabel}>
     <Icon name={theme.value === 'dark' ? 'sun' : 'moon'} size={20} />
   </button>
 </header>
@@ -90,6 +96,12 @@
     transition: background 120ms;
   }
   .icon:hover { background: var(--topbar-hover); }
+  .lang {
+    height: 36px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px;
+    border: 0; border-radius: var(--radius-md); background: transparent; color: var(--topbar-fg);
+    font-size: 13px; font-weight: 600; letter-spacing: 0.02em; cursor: pointer; transition: background 120ms;
+  }
+  .lang:hover { background: var(--topbar-hover); }
   .end { margin-left: auto; }
   .tabs { display: flex; gap: 4px; align-self: stretch; align-items: stretch; min-width: 0; }
   .tab {

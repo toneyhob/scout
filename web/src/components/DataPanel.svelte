@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
+  import { t } from '../lib/i18n'
   import { dataPanelNote, entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
   import type { DataEntrySummary, DataMode, RecordedEntry, Step } from '../lib/types'
   import { HIGHLIGHT_LIMIT, highlightJson } from '../lib/format'
@@ -72,7 +73,7 @@
 
   async function save() {
     if (!chosen || !validStatus) return
-    if (!prettyJson(body).ok && !window.confirm('body ไม่ใช่ JSON ที่ถูกต้อง — บันทึกต่อไหม')) return
+    if (!prettyJson(body).ok && !window.confirm(t('uitests.dataInvalidJson'))) return
     saving = true
     error = ''
     try {
@@ -90,7 +91,7 @@
   }
 
   async function remove() {
-    if (!chosen || !window.confirm('ลบรายการนี้? คำขอนี้จะไปเรียก API จริงแทน')) return
+    if (!chosen || !window.confirm(t('uitests.dataConfirmRemove'))) return
     saving = true
     error = ''
     try {
@@ -108,16 +109,16 @@
 
 <!-- A click on the scrim (the dialog itself, outside the panel) closes it, as Esc does. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<dialog bind:this={dlg} aria-label="ข้อมูล API ของ {name}" onclose={onclose} onclick={(e) => { if (e.target === dlg) dlg?.close() }}>
+<dialog bind:this={dlg} aria-label={t('uitests.dataPanelLabel', { name })} onclose={onclose} onclick={(e) => { if (e.target === dlg) dlg?.close() }}>
   <div class="panel">
     <div class="bar">
-      <strong class="title">ข้อมูล API · {name}</strong>
-      <button class="icon-btn" aria-label="ปิด" title="ปิด" onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
+      <strong class="title">{t('uitests.dataPanelTitle', { name })}</strong>
+      <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
     </div>
     {#if error}<div class="note err" role="alert">{error}</div>{/if}
     {#if loaded && entries.length && dataPanelNote(mode)}<div class="note warn">{dataPanelNote(mode)}</div>{/if}
     {#if loaded && !entries.length}
-      <p class="empty muted">ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test เพื่อเก็บข้อมูล API</p>
+      <p class="empty muted">{t('uitests.dataEmpty')}</p>
     {:else if loaded}
       <div class="body">
         <div class="list">
@@ -132,7 +133,7 @@
                       <span class="pill mono {methodTone(e.method)}">{e.method}</span>
                       <span class="name mono" title={e.host + e.path}>{entryTitle(e)}</span>
                       <span class="pill mono {statusTone(e.status)}">{e.status}</span>
-                      {#if e.edited}<span class="pill neutral">แก้แล้ว</span>{/if}
+                      {#if e.edited}<span class="pill neutral">{t('uitests.dataEdited')}</span>{/if}
                     </button>
                   </li>
                 {/each}
@@ -158,11 +159,11 @@
               </div>
             </label>
             <div class="btns">
-              <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>บันทึก</button>
-              <button class="btn sm" onclick={remove} disabled={locked || saving}>ให้เรียกจริงแทน</button>
+              <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>{t('uitests.dataSave')}</button>
+              <button class="btn sm" onclick={remove} disabled={locked || saving}>{t('uitests.dataUseReal')}</button>
             </div>
           {:else}
-            <p class="pick muted small">เลือกรายการทางซ้ายเพื่อดูหรือแก้ response</p>
+            <p class="pick muted small">{t('uitests.dataPick')}</p>
           {/if}
         </div>
       </div>

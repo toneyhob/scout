@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from '../lib/i18n'
+  import type { MessageKey } from '../lib/messages/index'
   import { uitests as u } from '../lib/uitests.svelte'
   import { dataModeText } from '../lib/ui'
   import type { DataMode, TestSettings, UITestCase } from '../lib/types'
@@ -11,12 +13,12 @@
   const EXCLUDE_DEFAULTS = ['iam.', 'identity-internal-api.']
   const VOLATILE_DEFAULTS = ['_', 't', 'ts', 'timestamp', 'nonce', 'cb', 'cachebuster', 'rand', 'random']
   const MODES: DataMode[] = ['real', 'recorded']
-  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: string }[] = [
-    { key: 'stepTimeout', text: 'รอหน้าจอนิ่งต่อ step' },
-    { key: 'quiet', text: 'ถือว่านิ่งเมื่อไม่ขยับ' },
-    { key: 'selectGap', text: 'เว้นก่อนกด select' },
-    { key: 'launchTimeout', text: 'รอแอปเปิด' },
-    { key: 'focusRecheck', text: 'รอหน้าจอถึงสภาพที่บันทึกไว้ได้นานสุด' },
+  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey }[] = [
+    { key: 'stepTimeout', text: 'uitests.setStepTimeout' },
+    { key: 'quiet', text: 'uitests.setQuiet' },
+    { key: 'selectGap', text: 'uitests.setSelectGap' },
+    { key: 'launchTimeout', text: 'uitests.setLaunchTimeout' },
+    { key: 'focusRecheck', text: 'uitests.setFocusRecheck' },
   ]
 
   let draft = $state<Record<string, number | null>>({})
@@ -56,21 +58,21 @@
 </script>
 
 <div class="settings">
-  <strong class="head">ตั้งค่า</strong>
+  <strong class="head">{t('uitests.settingsTitle')}</strong>
   <div class="grid">
     {#each NUMBERS as n (n.key)}
       <label class="lbl">
-        <span>{n.text} (วินาที)</span>
+        <span>{t('uitests.setSeconds', { label: t(n.text) })}</span>
         <input class="field mono" type="number" step="any" bind:value={draft[n.key]} disabled={locked} />
       </label>
     {/each}
     <label class="lbl wide">
-      <span>ไม่ต้องรอ URL ที่มีคำเหล่านี้ (บรรทัดละคำ)</span>
+      <span>{t('uitests.setWaitIgnore')}</span>
       <textarea class="field mono" rows="3" bind:value={ignore} disabled={locked}></textarea>
     </label>
   </div>
   <fieldset class="data">
-    <legend class="head">ข้อมูล API</legend>
+    <legend class="head">{t('uitests.setApiData')}</legend>
     <div class="modes">
       {#each MODES as m (m)}
         <label class="mode">
@@ -80,25 +82,25 @@
       {/each}
     </div>
     <p class="small muted hint">
-      {noData ? 'อัด test ใหม่เพื่อเก็บข้อมูล' : 'ที่บันทึกไว้: ตอบ API จากข้อมูลตอนอัด หน้าจอจะเหมือนเดิมทุกรอบ'}
+      {noData ? t('uitests.setNoData') : t('uitests.setRecordedHint')}
     </p>
     <details class="advanced">
-      <summary class="small muted">ขั้นสูง</summary>
+      <summary class="small muted">{t('uitests.setAdvanced')}</summary>
       <div class="grid">
         <label class="lbl">
-          <span>ไม่ใช้ข้อมูลที่บันทึกกับ host ที่ขึ้นต้นด้วย</span>
+          <span>{t('uitests.setExclude')}</span>
           <textarea class="field mono" rows="3" bind:value={exclude} placeholder={EXCLUDE_DEFAULTS.join('\n')} disabled={locked}></textarea>
         </label>
         <label class="lbl">
-          <span>ไม่สนใจ query parameter เหล่านี้ตอนจับคู่</span>
+          <span>{t('uitests.setVolatile')}</span>
           <textarea class="field mono" rows="3" bind:value={volatile} placeholder={VOLATILE_DEFAULTS.join('\n')} disabled={locked}></textarea>
         </label>
       </div>
     </details>
   </fieldset>
   <div class="btns">
-    <button class="btn sm primary" onclick={save} disabled={locked || !valid}>บันทึก</button>
-    <button class="btn sm" onclick={() => u.saveSettings(null)} disabled={locked}>คืนค่าเริ่มต้น</button>
+    <button class="btn sm primary" onclick={save} disabled={locked || !valid}>{t('uitests.save')}</button>
+    <button class="btn sm" onclick={() => u.saveSettings(null)} disabled={locked}>{t('uitests.setReset')}</button>
   </div>
 </div>
 

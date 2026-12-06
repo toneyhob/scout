@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from './lib/i18n'
   import { nav } from './lib/nav.svelte'
   import { net } from './lib/net.svelte'
   import { session as s } from './lib/session.svelte'
@@ -43,18 +44,18 @@
 
     <main class="content">
       {#if !net.connected}
-        <div class="note err banner" role="alert"><span>ติดต่อ SCOUT Host ไม่ได้ — กำลังเชื่อมต่อใหม่ ตรวจว่า <span class="mono">scout run</span> ยังรันอยู่</span></div>
+        <div class="note err banner" role="alert"><span>{t('common.hostDownBefore')} <span class="mono">scout run</span> {t('common.hostDownAfter')}</span></div>
       {/if}
       {#if s.error}
         <div class="note err banner" role="alert">
-          <span>เปิดแอปไม่สำเร็จ: {s.error}</span>
-          <button class="btn sm" onclick={() => (s.error = '')}>ปิด</button>
+          <span>{t('common.launchFailed', { error: s.error })}</span>
+          <button class="btn sm" onclick={() => (s.error = '')}>{t('common.close')}</button>
         </div>
       {/if}
       {#if s.state === 'running' && !u.relaunching}
         <div class="note warn lost">
-          <span><strong>แอปยังไม่เชื่อมต่อ</strong> — แอปถูกเปิดโดยไม่ผ่าน SCOUT ข้อมูล Network และ Firebase จะไม่ขึ้น</span>
-          <button class="btn relaunch" onclick={() => s.launch()} disabled={s.busy}>{s.busy ? 'กำลังเปิด…' : 'เปิดแอปใหม่ผ่าน SCOUT'}</button>
+          <span><strong>{t('common.notConnectedTitle')}</strong> {t('common.notConnectedBody')}</span>
+          <button class="btn relaunch" onclick={() => s.launch()} disabled={s.busy}>{t(s.busy ? 'common.opening' : 'common.reopen')}</button>
         </div>
       {/if}
 

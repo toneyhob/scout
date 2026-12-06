@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { shortDate } from '../lib/format'
+  import { t } from '../lib/i18n'
   import { testBadge } from '../lib/ui'
   import type { RunSummary, TestSummary } from '../lib/types'
   import Icon from './Icon.svelte'
@@ -53,29 +54,29 @@
 <div class="card-row" class:selected>
   <button class="open" aria-current={selected ? 'true' : undefined} onclick={onopen}>
     <span class="name" title={test.name}>{test.name}</span>
-    <span class="meta small muted">{test.stepCount} step · {shortDate(test.updatedAt)}</span>
+    <span class="meta small muted">{t('uitests.cardMeta', { n: test.stepCount, date: shortDate(test.updatedAt) })}</span>
     <span class="status">
-      <span class="pill {badge.tone}">{badge.label}{playingStep ? ` step ${playingStep}` : ''}</span>
-      {#if result?.status === 'failed'}<span class="small muted">ผ่าน {result.passed} ใน {test.stepCount}</span>{/if}
+      <span class="pill {badge.tone}">{badge.label}{playingStep ? t('uitests.cardPlayingStep', { n: playingStep }) : ''}</span>
+      {#if result?.status === 'failed'}<span class="small muted">{t('uitests.cardPassedOf', { passed: result.passed, n: test.stepCount })}</span>{/if}
       {#if ts}<span class="small muted">{shortDate(ts)}</span>{/if}
-      {#if test.dataMode === 'recorded'}<span class="pill neutral">ข้อมูลที่บันทึกไว้</span>{/if}
+      {#if test.dataMode === 'recorded'}<span class="pill neutral">{t('uitests.cardDataRecorded')}</span>{/if}
     </span>
   </button>
   <span class="menu-wrap" bind:this={wrap}>
-    <button bind:this={menuBtn} class="icon-btn" aria-label="เมนู test {test.name}" title="เมนู test" aria-haspopup="menu"
+    <button bind:this={menuBtn} class="icon-btn" aria-label={t('uitests.cardMenuLabel', { name: test.name })} title={t('uitests.cardMenu')} aria-haspopup="menu"
             aria-expanded={menuOpen} onclick={toggleMenu} disabled={locked}>
       <Icon name="more" size={20} />
     </button>
     {#if menuOpen}
-      <div class="menu" role="menu" bind:this={menu} aria-label="เมนู test {test.name}">
+      <div class="menu" role="menu" bind:this={menu} aria-label={t('uitests.cardMenuLabel', { name: test.name })}>
         <button role="menuitem" class="item" onclick={() => { closeMenu(false); ondata() }}>
-          <Icon name="database" size={16} />ข้อมูล API
+          <Icon name="database" size={16} />{t('uitests.cardApiData')}
         </button>
         <button role="menuitem" class="item" onclick={() => { closeMenu(false); onduplicate() }}>
-          <Icon name="copy" size={16} />ทำสำเนา
+          <Icon name="copy" size={16} />{t('uitests.cardDuplicate')}
         </button>
         <button role="menuitem" class="item danger" onclick={() => { closeMenu(false); ondelete() }}>
-          <Icon name="trash" size={16} />ลบ
+          <Icon name="trash" size={16} />{t('uitests.cardDelete')}
         </button>
       </div>
     {/if}

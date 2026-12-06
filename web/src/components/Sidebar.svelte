@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n'
   import { session as s } from '../lib/session.svelte'
   import { connectionText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
@@ -21,28 +22,28 @@
 </script>
 
 {#if rail}
-  <aside id="sidebar" class="rail" aria-label="Simulator และแอป">
+  <aside id="sidebar" class="rail" aria-label={t('inspect.sidebarLabel')}>
     <span class="dot {u.relaunching ? 'idle' : s.state}" role="img" aria-label={railStatus} title={railStatus}></span>
     <span class="rail-icon" aria-hidden="true"><Icon name="device-tv" size={20} /></span>
     <button class="icon-btn primary" onclick={() => s.launch()} disabled={s.busy || !s.udid || !s.choice}
             aria-label={s.launchLabel} title={s.launchLabel}>
       <Icon name="play" size={20} />
     </button>
-    <button class="icon-btn" onclick={() => (s.sidebarOpen = true)} aria-label="แสดงแผง Simulator / แอป" title="แสดงแผง Simulator / แอป">
+    <button class="icon-btn" onclick={() => (s.sidebarOpen = true)} aria-label={t('common.sidebarShow')} title={t('common.sidebarShow')}>
       <Icon name="sidebar-expand" size={20} />
     </button>
   </aside>
 {:else}
-  <aside id="sidebar" aria-label="Simulator และแอป">
+  <aside id="sidebar" aria-label={t('inspect.sidebarLabel')}>
     <StatusCard />
 
     <div class="group">
       <label for="sim">Simulator</label>
       <select id="sim" class="field" value={s.udid} disabled={s.busy}
               onchange={(e) => { const v = e.currentTarget.value; if (v) s.udid = v }}>
-        {#if !s.sim}<option value="">เลือก…</option>{/if}
+        {#if !s.sim}<option value="">{t('inspect.choose')}</option>{/if}
         {#if booted.length}
-          <optgroup label="เปิดอยู่">
+          <optgroup label={t('inspect.booted')}>
             {#each booted as d (d.udid)}
               <option value={d.udid}>{d.name} · {d.runtime}</option>
             {/each}
@@ -57,27 +58,27 @@
         {/each}
       </select>
       {#if !booted.length}
-        <p class="small muted">{#if !s.simsLoaded}กำลังโหลดรายการ simulator…{:else}ยังไม่มี simulator ที่เปิดอยู่ — เลือกจากรายการ SCOUT จะเปิดให้ตอนกดเปิดแอป{/if}</p>
+        <p class="small muted">{#if !s.simsLoaded}{t('inspect.simsLoading')}{:else}{t('inspect.noSimBooted')}{/if}</p>
       {/if}
     </div>
 
     <div class="group">
-      <label for="app">แอป</label>
+      <label for="app">{t('inspect.app')}</label>
       <select id="app" class="field" bind:value={s.choice} disabled={s.busy}>
-        <option value="" disabled>เลือกแอป</option>
+        <option value="" disabled>{t('inspect.chooseApp')}</option>
         {#if s.choice.startsWith('app:') && !s.app}
           <!-- keeps the remembered app visible while the installed list loads -->
           <option value={s.choice}>{s.bundleId}</option>
         {/if}
         {#if s.apps.length}
-          <optgroup label="ติดตั้งอยู่ใน simulator นี้">
+          <optgroup label={t('inspect.installedHere')}>
             {#each s.apps as a (a.bundleId)}
               <option value={`app:${a.bundleId}`}>{a.name} {a.version}</option>
             {/each}
           </optgroup>
         {/if}
         {#if s.simBuilds.length}
-          <optgroup label="ติดตั้งจาก build ในเครื่อง">
+          <optgroup label={t('inspect.installedFromBuild')}>
             {#each s.simBuilds as b (b.path)}
               <option value={`build:${b.path}`}>{b.configuration.replace(/-(appletv|iphone)simulator$/, '')} {b.version} ({b.build})</option>
             {/each}
@@ -88,26 +89,26 @@
         <div class="mono muted id">{s.bundleId}</div>
       {/if}
       {#if s.build}
-        <div class="small muted id">จะติดตั้งจาก {s.build.path}</div>
+        <div class="small muted id">{t('inspect.willInstallFrom', { path: s.build.path })}</div>
       {/if}
     </div>
 
     <button class="btn primary launch" onclick={() => s.launch()} disabled={s.busy || !s.udid || !s.choice}>{s.launchLabel}</button>
 
     <details bind:open={optionsOpen}>
-      <summary><span class="chev"><Icon name="chevron-down" /></span>ตัวเลือกการเปิด</summary>
-      <label class="check"><input type="checkbox" bind:checked={s.clearOnLaunch} /> ล้างรายการ Network และ Firebase เมื่อเปิดใหม่</label>
-      <label class="check" title="เปิดแอปด้วย -FIRAnalyticsDebugEnabled: event ขึ้นใน Firebase DebugView จริง และ SCOUT เห็น event อัตโนมัติ (session_start, user_engagement) ด้วย · ไม่ติ๊ก = เปิดด้วย -FIRDebugDisabled เพื่อปิด debug mode ที่ SDK จำไว้จากรอบก่อน">
-        <input type="checkbox" bind:checked={s.firebaseDebug} /> เปิด Firebase DebugView
+      <summary><span class="chev"><Icon name="chevron-down" /></span>{t('inspect.launchOptions')}</summary>
+      <label class="check"><input type="checkbox" bind:checked={s.clearOnLaunch} /> {t('inspect.clearOnLaunch')}</label>
+      <label class="check" title={t('inspect.firebaseDebugTitle')}>
+        <input type="checkbox" bind:checked={s.firebaseDebug} /> {t('inspect.firebaseDebug')}
       </label>
     </details>
 
     <details bind:open={helpOpen}>
-      <summary><span class="chev"><Icon name="chevron-down" /></span>วิธีใช้ Simulator.app</summary>
+      <summary><span class="chev"><Icon name="chevron-down" /></span>{t('inspect.simHelp')}</summary>
       {#if s.platform === 'iOS'}
-        <p class="small muted">ยังไม่มี live mirror — ใช้หน้าต่าง Simulator.app ตรงๆ คลิก = แตะ, ลาก = ปัด, ⌘⇧H = Home</p>
+        <p class="small muted">{t('inspect.simHelpIos')}</p>
       {:else}
-        <p class="small muted">ยังไม่มี live mirror — ใช้หน้าต่าง Simulator.app ตรงๆ ปุ่มลูกศรบนคีย์บอร์ด = รีโมท, Enter = เลือก, Esc = ย้อนกลับ</p>
+        <p class="small muted">{t('inspect.simHelpTv')}</p>
       {/if}
     </details>
   </aside>

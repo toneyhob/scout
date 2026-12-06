@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { shortDate } from '../lib/format'
+  import { t } from '../lib/i18n'
   import { historyOrder, testBadge } from '../lib/ui'
   import type { RunSummary } from '../lib/types'
   import Icon from './Icon.svelte'
@@ -54,8 +55,8 @@
 <svelte:window onkeydown={onwindowkey} onpointerdown={onwindowpointer} />
 
 <div class="history">
-  <span class="small muted">ประวัติ</span>
-  <div class="squares" role="group" aria-label="ประวัติการเล่น เก่าไปใหม่">
+  <span class="small muted">{t('uitests.historyLabel')}</span>
+  <div class="squares" role="group" aria-label={t('uitests.historyGroup')}>
     {#each squares as r (r.id)}
       {@const tone = testBadge(r).tone}
       <button class="sq-btn" aria-pressed={r.id === selectedId} aria-label={text(r)} title={text(r)}
@@ -67,10 +68,10 @@
   {#if all.length > LIMIT}
     <span class="menu-wrap" bind:this={wrap}>
       <button bind:this={menuBtn} class="btn sm all" aria-haspopup="menu" aria-expanded={menuOpen} onclick={toggle}>
-        ทั้งหมด <Icon name="chevron-down" size={16} />
+        {t('uitests.historyAll')} <Icon name="chevron-down" size={16} />
       </button>
       {#if menuOpen}
-        <div class="menu" role="menu" aria-label="ทุกรอบที่เล่น">
+        <div class="menu" role="menu" aria-label={t('uitests.historyMenu')}>
           {#each all as r (r.id)}
             <button role="menuitemradio" aria-checked={r.id === selectedId} class="item" onclick={() => (r.id === live?.id ? (menuOpen = false) : pick(r.id))}>
               <span class="sq {testBadge(r).tone}" aria-hidden="true">{glyph(r)}</span>

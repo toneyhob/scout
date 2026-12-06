@@ -3,6 +3,7 @@
   import { api } from '../lib/api'
   import { ANA_CAPACITY, ana } from '../lib/ana.svelte'
   import { highlightBody, time } from '../lib/format'
+  import { t } from '../lib/i18n'
   import type { AnaEvent } from '../lib/types'
   import { COLS_DOCK_MIN } from '../lib/ui'
   import Icon from './Icon.svelte'
@@ -65,9 +66,9 @@
   const isFresh = (e: AnaEvent) => Date.now() / 1000 - e.ts < 3 && e.id > ana.seenUpTo
 
   const emptyText = $derived(
-    !udid || !bundleId ? 'เลือก simulator และแอปทางซ้าย แล้วกด "เปิดแอปผ่าน SCOUT"'
-      : events.length === 0 ? 'ยังไม่มี event — เปิดแอปผ่าน SCOUT แล้วใช้งานแอปใน Simulator'
-      : 'ไม่มี event ที่ตรงกับตัวกรอง',
+    !udid || !bundleId ? t('inspect.emptyNoApp')
+      : events.length === 0 ? t('inspect.emptyNoEvents')
+      : t('inspect.emptyNoEventMatch'),
   )
 
   /** The view's width, as the `cols` container query in app.css reads it. Below COLS_DOCK_MIN the detail covers
@@ -139,13 +140,12 @@
 
 {#snippet info()}
   <span class="info-wrap">
-    <button class="icon-btn" aria-label="ข้อมูลการดักจับ" title="ข้อมูลการดักจับ" aria-expanded={infoOpen} onclick={() => (infoOpen = !infoOpen)}>
+    <button class="icon-btn" aria-label={t('inspect.captureInfo')} title={t('inspect.captureInfo')} aria-expanded={infoOpen} onclick={() => (infoOpen = !infoOpen)}>
       <Icon name="info" size={20} />
     </button>
     {#if infoOpen}
       <div class="popover" role="note">
-        SCOUT เห็นสิ่งที่แอปส่งให้ Firebase SDK ยังไม่ได้ยืนยันว่าส่งถึง server — ดูการส่งจริงใน Firebase DebugView หรือแท็บ Network หมวด Analytics ·
-        event อัตโนมัติ (session_start, user_engagement) จะขึ้นเมื่อติ๊ก "เปิด Firebase DebugView" ก่อนเปิดแอป
+        {t('inspect.fbCaptureNote')}
       </div>
     {/if}
   </span>
@@ -153,7 +153,7 @@
 
 {#snippet userInfo()}
   <details class="user">
-    <summary>ข้อมูลผู้ใช้ที่แอปตั้งให้ Firebase</summary>
+    <summary>{t('inspect.userInfo')}</summary>
     <div class="user-body">
       <h3>User ID</h3>
       <p class="mono val">{user?.userId ?? '—'}</p>
@@ -163,7 +163,7 @@
           {#each Object.entries(user.userProps).sort(([a], [b]) => a.localeCompare(b)) as [k, v]}<span class="k">{k}</span><span>{v}</span>{/each}
         </div>
       {:else}
-        <p class="small muted val">ยังไม่มี</p>
+        <p class="small muted val">{t('inspect.noneYet')}</p>
       {/if}
       {#if user?.defaultParams && Object.keys(user.defaultParams).length}
         <h3>Default params</h3>
@@ -171,26 +171,26 @@
           {#each Object.entries(user.defaultParams).sort(([a], [b]) => a.localeCompare(b)) as [k, v]}<span class="k">{k}</span><span>{text(v)}</span>{/each}
         </div>
       {/if}
-      <p class="small muted val">ค่าล่าสุดที่แอปตั้งไว้ตั้งแต่ SCOUT เริ่มทำงาน</p>
+      <p class="small muted val">{t('inspect.userInfoNote')}</p>
     </div>
   </details>
 {/snippet}
 
 <div class="fb cols-area" bind:contentRect={view}>
   <div class="tbar">
-    <select class="field only-narrow side-select" aria-label="กรองตามชื่อ event" value={nameFilter == null ? '' : `n:${nameFilter}`}
+    <select class="field only-narrow side-select" aria-label={t('inspect.filterByEvent')} value={nameFilter == null ? '' : `n:${nameFilter}`}
             onchange={(e) => { const v = e.currentTarget.value; nameFilter = v ? v.slice(2) : null }}>
-      <option value="">ทุก event ({events.length})</option>
-      {#each names as [name, n] (name)}<option value="n:{name}">{name || '(ไม่มีชื่อ)'} ({n})</option>{/each}
+      <option value="">{t('inspect.allEventsCount', { n: events.length })}</option>
+      {#each names as [name, n] (name)}<option value="n:{name}">{name || t('inspect.noName')} ({n})</option>{/each}
     </select>
     <label class="search">
       <Icon name="search" size={16} />
-      <input class="field" type="search" placeholder="ชื่อ event หรือค่า param เช่น content_id" aria-label="ค้นหา" bind:value={search} />
+      <input class="field" type="search" placeholder={t('inspect.fbSearchPlaceholder')} aria-label={t('inspect.search')} bind:value={search} />
     </label>
     <span class="tool-gap">
-      <button class="tool" onclick={clear} disabled={!base.length} aria-label="ล้าง" title="ล้าง"><Icon name="trash" size={20} /></button>
+      <button class="tool" onclick={clear} disabled={!base.length} aria-label={t('inspect.clear')} title={t('inspect.clear')}><Icon name="trash" size={20} /></button>
       <button class="tool" onclick={exportJson} disabled={!visibleCount}
-              aria-label={`Export JSON (${visibleCount})`} title={`Export JSON (${visibleCount}) — event ตามตัวกรองปัจจุบัน พร้อม User ID และ user properties`}>
+              aria-label={`Export JSON (${visibleCount})`} title={t('inspect.exportJsonTitle', { n: visibleCount })}>
         <Icon name="download" size={20} />
       </button>
     </span>
@@ -198,11 +198,11 @@
 
   <div class="cols">
     <div class="col-side">
-      <div class="side-scroll" role="group" aria-label="กรองตามชื่อ event">
-        <span class="small muted names-head">Events · กดเพื่อดูเฉพาะ event นั้น</span>
+      <div class="side-scroll" role="group" aria-label={t('inspect.filterByEvent')}>
+        <span class="small muted names-head">{t('inspect.eventsHead')}</span>
         {#if names.length}
           <button class="name" aria-pressed={nameFilter == null} onclick={() => (nameFilter = null)}>
-            <span class="label">ทุก event</span><span class="n">{events.length}</span>
+            <span class="label">{t('inspect.allEvents')}</span><span class="n">{events.length}</span>
           </button>
         {/if}
         {#each names as [name, n] (name)}
@@ -210,7 +210,7 @@
             <span class="label">{name}</span><span class="n">{n}</span>
           </button>
         {:else}
-          <span class="small muted names-head">ยังไม่มี event</span>
+          <span class="small muted names-head">{t('inspect.noEventsYet')}</span>
         {/each}
       </div>
       <div class="user-wrap">{@render userInfo()}</div>
@@ -224,17 +224,17 @@
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="rows" role="grid" tabindex="0" onkeydown={onlistkey} aria-rowcount={visible.length}
-             aria-label="Firebase events ล่าสุดอยู่บน — ใช้ลูกศรขึ้นลงเพื่อเลือก">
+             aria-label={t('inspect.fbListLabel')}>
           {#each visible as e (e.id)}
             {#if e.kind === 'reset'}
-              <div class="sep" role="row" title="resetAnalyticsData — แอปล้างข้อมูล analytics (เช่น ออกจากระบบ)"><span class="rule short"></span>resetAnalyticsData — แอปล้างข้อมูล analytics (เช่น ออกจากระบบ)<span class="rule"></span></div>
+              <div class="sep" role="row" title={t('inspect.resetAnalytics')}><span class="rule short"></span>{t('inspect.resetAnalytics')}<span class="rule"></span></div>
             {:else}
               {@const params = summary(e)}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <div class="row item" class:selected={e.id === selectedId} class:fresh={isFresh(e)} role="row" tabindex="-1"
                    aria-selected={e.id === selectedId} onclick={() => (selectedId = selectedId === e.id ? null : e.id)}>
                 <span class="mono ts">{time(e.ts)}</span>
-                <span class="mono ev" title={e.name}>{e.name}{#if e.source === 'debug-log'}<span class="auto" title="event อัตโนมัติของ Firebase SDK อ่านจาก debug log">อัตโนมัติ</span>{/if}</span>
+                <span class="mono ev" title={e.name}>{e.name}{#if e.source === 'debug-log'}<span class="auto" title={t('inspect.autoEventTitle')}>{t('inspect.auto')}</span>{/if}</span>
                 <span class="mono params" title={params}>{params}</span>
               </div>
             {/if}
@@ -248,22 +248,22 @@
       <div class="count small muted">
         <span class="only-narrow">{@render info()}</span>
         <span>
-          แสดง {visibleCount.toLocaleString()} จาก {events.length.toLocaleString()} event (เก็บล่าสุด {ANA_CAPACITY.toLocaleString()})
-          {#if nameFilter}· เฉพาะ <span class="mono">{nameFilter}</span>{/if}
+          {t('inspect.showingEvents', { shown: visibleCount.toLocaleString(), total: events.length.toLocaleString(), cap: ANA_CAPACITY.toLocaleString() })}
+          {#if nameFilter}· {t('inspect.onlyHost')} <span class="mono">{nameFilter}</span>{/if}
         </span>
       </div>
     </div>
 
     {#if selected}
       <div class="col-detail">
-        <section class="detail" aria-label="รายละเอียด event">
+        <section class="detail" aria-label={t('inspect.eventDetail')}>
           <div class="top">
             <span class="mono title" title={selected.name}>{selected.name}</span>
-            <button class="icon-btn close-btn" onclick={() => (selectedId = null)} aria-label="ปิดรายละเอียด" title="ปิดรายละเอียด"><Icon name="x" size={20} /></button>
+            <button class="icon-btn close-btn" onclick={() => (selectedId = null)} aria-label={t('inspect.closeDetail')} title={t('inspect.closeDetail')}><Icon name="x" size={20} /></button>
           </div>
           <div class="acts">
-            <span class="small muted meta">{time(selected.ts)} · {selected.source === 'hook' ? 'แอปเรียก logEvent' : 'อัตโนมัติจาก debug log'}</span>
-            <button class="btn sm primary" onclick={copyParams}>{copied ? 'คัดลอกแล้ว' : 'Copy JSON'}</button>
+            <span class="small muted meta">{time(selected.ts)} · {selected.source === 'hook' ? t('inspect.srcHook') : t('inspect.srcDebugLog')}</span>
+            <button class="btn sm primary" onclick={copyParams}>{copied ? t('inspect.copied') : 'Copy JSON'}</button>
           </div>
           <div class="scroll">
             {#if Object.keys(selected.params ?? {}).length}
@@ -274,7 +274,7 @@
                 {/each}
               </div>
             {:else}
-              <p class="pad small muted">event นี้ไม่มี params</p>
+              <p class="pad small muted">{t('inspect.noParams')}</p>
             {/if}
           </div>
         </section>

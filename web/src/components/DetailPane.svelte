@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import Icon from './Icon.svelte'
+  import { t } from '../lib/i18n'
   import { curl, duration, highlightBody, maskHeaders, size, statusText, time } from '../lib/format'
   import type { Detail } from '../lib/types'
 
@@ -44,7 +45,7 @@
   }
 </script>
 
-<section class="detail" aria-label="รายละเอียด request">
+<section class="detail" aria-label={t('inspect.requestDetail')}>
   <div class="top">
     <span class="mono title">
       {#if detail}
@@ -54,17 +55,17 @@
         &nbsp;
       {/if}
     </span>
-    <button class="icon-btn close-btn" onclick={onclose} aria-label="ปิดรายละเอียด" title="ปิดรายละเอียด"><Icon name="x" size={20} /></button>
+    <button class="icon-btn close-btn" onclick={onclose} aria-label={t('inspect.closeDetail')} title={t('inspect.closeDetail')}><Icon name="x" size={20} /></button>
   </div>
   <div class="acts">
-    <button class="btn sm" onclick={() => (mask = !mask)} title="Authorization / Cookie ถูกซ่อนเป็นค่าเริ่มต้น ทั้งบนจอ, cURL และ HAR">
-      {mask ? 'แสดง token' : 'ซ่อน token'}
+    <button class="btn sm" onclick={() => (mask = !mask)} title={t('inspect.maskTitle')}>
+      {mask ? t('inspect.showTokens') : t('inspect.hideTokens')}
     </button>
-    <button class="btn sm primary" onclick={copyCurl} disabled={!detail}>{copied ? 'คัดลอกแล้ว' : 'Copy as cURL'}</button>
+    <button class="btn sm primary" onclick={copyCurl} disabled={!detail}>{copied ? t('inspect.copied') : 'Copy as cURL'}</button>
   </div>
 
   <div class="tabs">
-    <div class="seg" role="group" aria-label="ส่วนของ request">
+    <div class="seg" role="group" aria-label={t('inspect.requestPart')}>
       <button aria-pressed={tab === 'headers'} onclick={() => (tab = 'headers')}>Headers</button>
       <button aria-pressed={tab === 'request'} onclick={() => (tab = 'request')}>Request</button>
       <button aria-pressed={tab === 'response'} onclick={() => (tab = 'response')}>Response</button>
@@ -73,25 +74,25 @@
 
   <div class="scroll">
   {#if error}
-    <p class="pad note err">โหลดรายละเอียดไม่ได้: {error}</p>
+    <p class="pad note err">{t('inspect.detailFailed', { error })}</p>
   {:else if !detail}
-    <p class="pad muted small">กำลังโหลดรายละเอียด…</p>
+    <p class="pad muted small">{t('inspect.detailLoading')}</p>
   {:else}
     {@const r = detail.row}
     {#if tab === 'headers'}
       <div class="kv mono pad">
-        <span class="k">Status</span><span>{r.status ?? r.error ?? '—'} · {duration(r.durationMs)} · รับ {size(r.bytesIn)} · ส่ง {size(r.bytesOut)}</span>
-        <span class="k">เวลา</span><span>{time(r.ts)}</span>
+        <span class="k">Status</span><span>{r.status ?? r.error ?? '—'} · {duration(r.durationMs)} · {t('inspect.received', { size: size(r.bytesIn) })} · {t('inspect.sent', { size: size(r.bytesOut) })}</span>
+        <span class="k">{t('inspect.time')}</span><span>{time(r.ts)}</span>
         {#if r.op}<span class="k">GraphQL</span><span>{r.op}</span>{/if}
         {#if r.error}<span class="k">Error</span><span class="errtext">{r.error}</span>{/if}
       </div>
       <h3>Request headers</h3>
       <div class="kv mono pad">
-        {#each maskHeaders(detail.reqHeaders, mask) as [k, v]}<span class="k">{k}</span><span>{v}</span>{:else}<span class="muted">ไม่มี</span>{/each}
+        {#each maskHeaders(detail.reqHeaders, mask) as [k, v]}<span class="k">{k}</span><span>{v}</span>{:else}<span class="muted">{t('inspect.none')}</span>{/each}
       </div>
       <h3>Response headers</h3>
       <div class="kv mono pad">
-        {#each maskHeaders(detail.respHeaders, mask) as [k, v]}<span class="k">{k}</span><span>{v}</span>{:else}<span class="muted">ไม่มี</span>{/each}
+        {#each maskHeaders(detail.respHeaders, mask) as [k, v]}<span class="k">{k}</span><span>{v}</span>{:else}<span class="muted">{t('inspect.none')}</span>{/each}
       </div>
     {:else if tab === 'request'}
       {#if query.length}
@@ -104,17 +105,17 @@
       {#if detail.reqBody}
         <pre class="code">{@html highlightBody(detail.reqBody)}</pre>
       {:else}
-        <p class="pad muted small">{r.bytesOut ? `ไม่ได้เก็บ body (${size(r.bytesOut)}) — SCOUT เก็บเฉพาะ JSON` : 'request นี้ไม่มี body'}</p>
+        <p class="pad muted small">{r.bytesOut ? t('inspect.reqBodyNotKept', { size: size(r.bytesOut) }) : t('inspect.reqNoBody')}</p>
       {/if}
     {:else}
       {#if r.truncated}
-        <p class="pad"><span class="note warn block">body ใหญ่ {size(r.bytesIn)} — แสดงเฉพาะ 1 MB แรก</span></p>
+        <p class="pad"><span class="note warn block">{t('inspect.bodyTruncated', { size: size(r.bytesIn) })}</span></p>
       {/if}
       {#if detail.respBody}
         <pre class="code">{@html highlightBody(detail.respBody)}</pre>
       {:else}
         <p class="pad muted small">
-          {r.bytesIn ? `ไม่ได้เก็บ body (${r.mime ?? 'ไม่ทราบชนิด'}, ${size(r.bytesIn)}) — SCOUT เก็บเฉพาะ JSON ไม่เก็บรูปและวิดีโอ` : 'response นี้ไม่มี body'}
+          {r.bytesIn ? t('inspect.respBodyNotKept', { mime: r.mime ?? t('inspect.unknownType'), size: size(r.bytesIn) }) : t('inspect.respNoBody')}
         </p>
       {/if}
     {/if}

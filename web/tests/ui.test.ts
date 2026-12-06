@@ -89,23 +89,23 @@ test('durationWidth', () => {
 })
 
 test('testBadge', () => {
-  assert.deepEqual(testBadge(undefined), { label: 'ยังไม่เล่น', tone: 'neutral' })
-  assert.deepEqual(testBadge(summary('passed')), { label: 'ผ่าน', tone: 'ok' })
-  assert.deepEqual(testBadge(summary('failed')), { label: 'ไม่ผ่าน', tone: 'err' })
-  assert.deepEqual(testBadge(summary('error')), { label: 'ผิดพลาด', tone: 'err' })
-  assert.deepEqual(testBadge(summary('stopped')), { label: 'หยุด', tone: 'neutral' })
-  assert.deepEqual(testBadge(summary('running')), { label: 'กำลังเล่น', tone: 'neutral' })
+  assert.deepEqual(testBadge(undefined), { label: 'Not played', tone: 'neutral' })
+  assert.deepEqual(testBadge(summary('passed')), { label: 'Passed', tone: 'ok' })
+  assert.deepEqual(testBadge(summary('failed')), { label: 'Failed', tone: 'err' })
+  assert.deepEqual(testBadge(summary('error')), { label: 'Error', tone: 'err' })
+  assert.deepEqual(testBadge(summary('stopped')), { label: 'Stopped', tone: 'neutral' })
+  assert.deepEqual(testBadge(summary('running')), { label: 'Playing', tone: 'neutral' })
 })
 
 test('tabBadge', () => {
   const p = summary('passed')
   const f = summary('failed')
   const e = summary('error')
-  assert.deepEqual(tabBadge([p], true, true), { label: 'กำลังบันทึก', tone: 'err' })
-  assert.deepEqual(tabBadge([f], true, false), { label: 'กำลังบันทึก', tone: 'err' })
-  assert.deepEqual(tabBadge([f], false, true), { label: 'กำลังเล่น', tone: 'neutral' })
-  assert.deepEqual(tabBadge([f, e, p], false, false), { label: '2 ไม่ผ่าน', tone: 'err' })
-  assert.deepEqual(tabBadge([p, p, undefined], false, false), { label: '2 ผ่าน', tone: 'ok' })
+  assert.deepEqual(tabBadge([p], true, true), { label: 'Recording', tone: 'err' })
+  assert.deepEqual(tabBadge([f], true, false), { label: 'Recording', tone: 'err' })
+  assert.deepEqual(tabBadge([f], false, true), { label: 'Playing', tone: 'neutral' })
+  assert.deepEqual(tabBadge([f, e, p], false, false), { label: '2 failed', tone: 'err' })
+  assert.deepEqual(tabBadge([p, p, undefined], false, false), { label: '2 passed', tone: 'ok' })
   assert.equal(tabBadge([summary('stopped'), undefined], false, false), null)
   assert.equal(tabBadge([], false, false), null)
 })
@@ -144,8 +144,8 @@ test('stepNode', () => {
 })
 
 test('recordingText', () => {
-  assert.equal(recordingText(true), 'กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย')
-  assert.equal(recordingText(false), 'กำลังเปิดแอป…')
+  assert.equal(recordingText(true), 'Recording — use the app in the Simulator window')
+  assert.equal(recordingText(false), 'Opening the app…')
 })
 
 test('historyOrder', () => {
@@ -166,11 +166,11 @@ test('initialTheme', () => {
 })
 
 test('connectionText', () => {
-  assert.equal(connectionText('connected', true), 'เชื่อมต่อแล้ว')
-  assert.equal(connectionText('running', true), 'กำลังเปิดแอป…')
-  assert.equal(connectionText('running', false), 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ')
-  assert.equal(connectionText('idle', false), 'ยังไม่ได้เปิด')
-  assert.equal(connectionText('none', false), 'ยังไม่ได้เลือกแอป')
+  assert.equal(connectionText('connected', true), 'Connected')
+  assert.equal(connectionText('running', true), 'Opening the app…')
+  assert.equal(connectionText('running', false), 'Open, not connected')
+  assert.equal(connectionText('idle', false), 'Not open')
+  assert.equal(connectionText('none', false), 'No app selected')
 })
 
 test('looksLikeImage', () => {
@@ -186,21 +186,21 @@ test('looksLikeImage', () => {
 })
 
 test('nodeGroup', () => {
-  assert.equal(nodeGroup(0x1), 'ปุ่ม')
-  assert.equal(nodeGroup(0x101), 'ปุ่ม')
-  assert.equal(nodeGroup(0x10000001), 'ปุ่ม')
-  assert.equal(nodeGroup(0x40), 'ข้อความ')
-  assert.equal(nodeGroup(0x140), 'ข้อความ')
-  assert.equal(nodeGroup(0x10040), 'หัวข้อ')
-  assert.equal(nodeGroup(0x2), 'ลิงก์')
-  assert.equal(nodeGroup(0x0), 'อื่น ๆ')
-  assert.deepEqual(NODE_GROUPS, ['ปุ่ม', 'ลิงก์', 'หัวข้อ', 'ข้อความ', 'อื่น ๆ'])
+  assert.equal(nodeGroup(0x1), 'button')
+  assert.equal(nodeGroup(0x101), 'button')
+  assert.equal(nodeGroup(0x10000001), 'button')
+  assert.equal(nodeGroup(0x40), 'text')
+  assert.equal(nodeGroup(0x140), 'text')
+  assert.equal(nodeGroup(0x10040), 'heading')
+  assert.equal(nodeGroup(0x2), 'link')
+  assert.equal(nodeGroup(0x0), 'other')
+  assert.deepEqual(NODE_GROUPS, ['button', 'link', 'heading', 'text', 'other'])
 })
 
 test('dataModeText', () => {
-  assert.equal(dataModeText(undefined), 'จริง')
-  assert.equal(dataModeText('real'), 'จริง')
-  assert.equal(dataModeText('recorded'), 'ที่บันทึกไว้')
+  assert.equal(dataModeText(undefined), 'Real')
+  assert.equal(dataModeText('real'), 'Real')
+  assert.equal(dataModeText('recorded'), 'Recorded')
 })
 
 const entry = (id: string, step: string | null, op: string | null = null): DataEntrySummary => ({
@@ -209,7 +209,7 @@ const entry = (id: string, step: string | null, op: string | null = null): DataE
 
 test('groupEntries', () => {
   const groups = groupEntries([entry('1', null), entry('2', 'b'), entry('3', 'a'), entry('4', 'x')], [{ id: 'a' }, { id: 'b' }])
-  assert.deepEqual(groups.map((g) => g.title), ['การเปิดแอป', 'Step 1', 'Step 2'])
+  assert.deepEqual(groups.map((g) => g.title), ['App launch', 'Step 1', 'Step 2'])
   assert.deepEqual(groups.map((g) => g.items.map((e) => e.id)), [['1'], ['3'], ['2']])
   assert.deepEqual(groupEntries([entry('2', 'b')], [{ id: 'a' }, { id: 'b' }]).map((g) => g.title), ['Step 2'])
 })
@@ -233,7 +233,7 @@ test('prettyJson only changes whitespace outside strings', () => {
 })
 
 test('dataPanelNote', () => {
-  const note = 'test นี้ใช้ข้อมูล API จริงอยู่ — ที่แก้ตรงนี้จะใช้ก็ต่อเมื่อตั้ง "ข้อมูล API" ในตั้งค่าของ test เป็น "ที่บันทึกไว้"'
+  const note = 'This test plays on the real API — edits here take effect only when the test\'s "API data" setting is "Recorded"'
   assert.equal(dataPanelNote(undefined), note)
   assert.equal(dataPanelNote('real'), note)
   assert.equal(dataPanelNote('recorded'), null)

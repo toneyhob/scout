@@ -1,5 +1,6 @@
 import { untrack } from 'svelte'
 import { api } from './api'
+import { t } from './i18n'
 import { net } from './net.svelte'
 import type { AppBuild, AppStatus, InstalledApp, Simulator } from './types'
 
@@ -37,10 +38,10 @@ class Session {
   )
 
   launchLabel = $derived(
-    this.busy ? 'กำลังเปิด…'
-      : this.build ? 'ติดตั้งและเปิดผ่าน SCOUT'
-      : this.state === 'connected' || this.state === 'running' ? 'เปิดแอปใหม่ผ่าน SCOUT'
-      : 'เปิดแอปผ่าน SCOUT',
+    t(this.busy ? 'common.opening'
+      : this.build ? 'common.installAndOpen'
+      : this.state === 'connected' || this.state === 'running' ? 'common.reopen'
+      : 'common.open'),
   )
 
   constructor() {

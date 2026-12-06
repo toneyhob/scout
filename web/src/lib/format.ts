@@ -1,3 +1,4 @@
+import { t } from './i18n.ts'
 import type { Check, Detail, Row, RunStatus, Step, StepTarget } from './types'
 
 export const SENSITIVE = new Set([
@@ -7,7 +8,7 @@ export const SENSITIVE = new Set([
 export function maskHeaders(h: Record<string, string>, mask: boolean): [string, string][] {
   return Object.entries(h)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => [k, mask && SENSITIVE.has(k.toLowerCase()) ? '•••• (ซ่อนไว้)' : v])
+    .map(([k, v]) => [k, mask && SENSITIVE.has(k.toLowerCase()) ? t('common.hidden') : v])
 }
 
 export function time(ts: number): string {
@@ -38,7 +39,7 @@ export function isError(r: Row): boolean {
 
 export function statusText(r: Row): string {
   if (r.status != null) return String(r.status)
-  if (r.error === 'cancelled') return 'ยกเลิก'
+  if (r.error === 'cancelled') return t('common.cancelled')
   return r.error ? 'ERR' : '…'
 }
 
@@ -102,12 +103,13 @@ export function describeStep(step: Step): string {
   return `(${Math.round(t.frame.x)}, ${Math.round(t.frame.y)}) → ${key}`
 }
 
-export const RUN_STATUS: Record<RunStatus, { text: string; pill: string }> = {
-  running: { text: 'กำลังเล่น', pill: 'neutral' },
-  passed: { text: 'ผ่าน', pill: 'ok' },
-  failed: { text: 'ไม่ผ่าน', pill: 'err' },
-  error: { text: 'เล่นไม่ได้', pill: 'err' },
-  stopped: { text: 'หยุด', pill: 'neutral' },
+/** `text` is a getter, so it follows the language switch. */
+export const RUN_STATUS: Record<RunStatus, { readonly text: string; pill: string }> = {
+  running: { get text() { return t('common.playing') }, pill: 'neutral' },
+  passed: { get text() { return t('common.passed') }, pill: 'ok' },
+  failed: { get text() { return t('common.failed') }, pill: 'err' },
+  error: { get text() { return t('common.cantPlay') }, pill: 'err' },
+  stopped: { get text() { return t('common.stopped') }, pill: 'neutral' },
 }
 
 export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })
@@ -129,16 +131,16 @@ export function eventText(name: string, params: Record<string, string> = {}): st
 /** Same Thai text as Check.describe on the Host. */
 export function describeCheck(c: Check): string {
   switch (c.kind) {
-    case 'textIs': return `ข้อความเป็น "${c.text ?? ''}"`
-    case 'textContains': return `ข้อความมีคำว่า "${c.text ?? ''}"`
-    case 'visible': return `เห็น ${describeTarget(c.element)}`
-    case 'focusIs': return `โฟกัสอยู่ที่ ${describeTarget(c.element)}`
-    case 'apiCalled': return `เรียก API ${c.api ?? ''}`
-    case 'noApiErrors': return 'ไม่มี API error'
-    case 'eventSent': return `ส่ง event ${eventText(c.event ?? '', c.params)}`
+    case 'textIs': return t('common.checkTextIs', { text: c.text ?? '' })
+    case 'textContains': return t('common.checkTextContains', { text: c.text ?? '' })
+    case 'visible': return t('common.checkVisible', { target: describeTarget(c.element) })
+    case 'focusIs': return t('common.checkFocusIs', { target: describeTarget(c.element) })
+    case 'apiCalled': return t('common.checkApiCalled', { api: c.api ?? '' })
+    case 'noApiErrors': return t('common.checkNoApiErrors')
+    case 'eventSent': return t('common.checkEventSent', { event: eventText(c.event ?? '', c.params) })
   }
 }
 
 /** Confirmation text before re-recording from step `n` (1-based). */
 export const rerecordPrompt = (n: number) =>
-  n === 1 ? 'step ทั้งหมดจะถูกแทนที่' : `step ${n} ถึงท้ายจะถูกแทนที่ — SCOUT จะเล่น step 1–${n - 1} ให้ก่อน แล้วให้บันทึกต่อ`
+  n === 1 ? t('common.rerecordAll') : t('common.rerecordFrom', { n, prev: n - 1 })
