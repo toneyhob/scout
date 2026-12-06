@@ -224,8 +224,9 @@ test('prettyJson', () => {
   assert.deepEqual(prettyJson('{'), { text: '{', ok: false })
 })
 
-test('prettyJson leaves text it cannot reformat without loss', () => {
-  const big = '{"id":1234567890123456789}'
-  assert.deepEqual(prettyJson(big), { text: big, ok: true })
-  assert.deepEqual(prettyJson('{"a":1.0}'), { text: '{"a":1.0}', ok: true })
+test('prettyJson only changes whitespace outside strings', () => {
+  assert.deepEqual(prettyJson('{"id":1234567890123456789,"r":1.0}\n'), { text: '{\n  "id": 1234567890123456789,\n  "r": 1.0\n}', ok: true })
+  assert.deepEqual(prettyJson('{ "a" : [ ] , "b":{}, "s":"x, {y}: \\"z\\" \\u0e2a\\/"}'),
+    { text: '{\n  "a": [],\n  "b": {},\n  "s": "x, {y}: \\"z\\" \\u0e2a\\/"\n}', ok: true })
+  assert.deepEqual(prettyJson('[1,[2]]'), { text: '[\n  1,\n  [\n    2\n  ]\n]', ok: true })
 })

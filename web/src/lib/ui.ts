@@ -155,14 +155,50 @@ export function entryTitle(e: DataEntrySummary): string {
   return e.op || e.host + e.path
 }
 
-/** Two-space JSON when the text parses and reformats without loss; otherwise the text as it is. `ok` says whether it
- *  is valid JSON. Reformatting goes through JS numbers, so text it would change (a 64-bit id, `1.0`) is left alone. */
+/** Two-space JSON when the text parses, otherwise the text as it is; `ok` says whether it is valid JSON. Only whitespace
+ *  outside strings changes: values are never parsed and re-written, so 64-bit ids, `1.0` and escapes stay as recorded. */
 export function prettyJson(text: string): { text: string; ok: boolean } {
-  let value: unknown
   try {
-    value = JSON.parse(text)
+    JSON.parse(text)
   } catch {
     return { text, ok: false }
   }
-  return { text: JSON.stringify(value) === text ? JSON.stringify(value, null, 2) : text, ok: true }
+  let out = ''
+  let depth = 0
+  let inString = false
+  const newline = () => '\n' + '  '.repeat(depth)
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (inString) {
+      out += c
+      if (c === '\\') out += text[++i]
+      else if (c === '"') inString = false
+      continue
+    }
+    if (c === ' ' || c === '\n' || c === '\r' || c === '\t') continue
+    if (c === '"') {
+      inString = true
+      out += c
+    } else if (c === '{' || c === '[') {
+      let j = i + 1
+      while (/\s/.test(text[j] ?? '')) j++
+      if (text[j] === (c === '{' ? '}' : ']')) {
+        out += c + text[j]
+        i = j
+      } else {
+        depth++
+        out += c + newline()
+      }
+    } else if (c === '}' || c === ']') {
+      depth--
+      out += newline() + c
+    } else if (c === ',') {
+      out += ',' + newline()
+    } else if (c === ':') {
+      out += ': '
+    } else {
+      out += c
+    }
+  }
+  return { text: out, ok: true }
 }
