@@ -94,6 +94,18 @@ struct DataEntrySummary: Codable, Sendable {
 }
 struct EntryEditRequest: Decodable { var status: Int; var body: String }
 
+/// Recorded bodies are kept whole (a homepage can be several MB), past the router's 2 MB default.
+let maxEntryEditSize = 64 * 1024 * 1024
+
+func decodeEntryEdit(_ req: Request) async throws -> EntryEditRequest {
+    let buffer = try await req.body.collect(upTo: maxEntryEditSize)
+    do {
+        return try JSONDecoder().decode(EntryEditRequest.self, from: buffer)
+    } catch {
+        throw HTTPError(.badRequest, message: "ข้อมูลที่ส่งมาไม่ถูกต้อง")
+    }
+}
+
 /// Maps store and recorder errors to the HTTP answers of the UI test API.
 func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
     do {
@@ -370,7 +382,7 @@ enum Server {
         }
         api.put("tests/:bundleId/:id/data/:entryId") { req, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
-            let edit = try await req.decode(as: EntryEditRequest.self, context: ctx)
+            let edit = try await decodeEntryEdit(req)
             guard (100...599).contains(edit.status) else {
                 throw HTTPError(.badRequest, message: "status ต้องอยู่ระหว่าง 100–599")
             }
