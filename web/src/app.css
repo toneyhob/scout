@@ -55,6 +55,7 @@
   --seg-on-bg: var(--surface);
   --seg-hover: rgba(255, 255, 255, 0.6);
   --seg-on-shadow: 0 1px 2px rgba(0, 16, 60, 0.08);
+  --shadow-pop: 0 8px 24px rgba(0, 16, 60, 0.18);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%234a5680' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   /* Names the components already use, resolving to the semantic tokens. */
@@ -128,6 +129,7 @@
   --seg-on-bg: #26325a;
   --seg-hover: rgba(255, 255, 255, 0.06);
   --seg-on-shadow: none;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23a3abc8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   --ink-050: var(--surface-raised);
@@ -250,3 +252,102 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 .small { font-size: 12px; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Pills for method (get/write/neutral) and status (ok/warn/err/neutral). */
+.pill.neutral { background: var(--surface-raised); color: var(--text-2); }
+.pill.get { background: var(--get-bg); color: var(--get-fg); }
+.pill.write { background: var(--write-bg); color: var(--write-fg); }
+
+/* One toolbar row above the columns of Network and Firebase. */
+.tbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tbar .search { position: relative; flex: 1 1 200px; min-width: 120px; }
+.tbar .search svg { position: absolute; left: 10px; top: 12px; color: var(--text-2); pointer-events: none; }
+.tbar .search .field { width: 100%; padding-left: 34px; }
+.tbar .seg { flex: 0 1 auto; min-width: 0; flex-wrap: nowrap; gap: 2px; max-width: 100%; overflow-x: auto; padding: 3px; }
+.tbar .seg > button { height: 32px; padding: 0 7px; font-size: 12px; }
+.tbar select.field { flex: none; padding: 0 28px 0 10px; background-position: right 8px center; }
+.tbar .tool {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text-1);
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms;
+}
+.tbar .tool:hover:not(:disabled) { background: var(--surface-raised); border-color: var(--text-2); }
+.tbar .tool:disabled { opacity: 0.5; cursor: default; }
+.tbar .tool .badge {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--warn-solid);
+  color: var(--on-warn-solid);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.tbar .tool-gap { display: flex; gap: 8px; }
+/* One row from 1100 px; the segmented control scrolls if the room runs out. */
+@media (min-width: 1100px) { .tbar { flex-wrap: nowrap; } }
+
+/* Columns under the toolbar: a side list (180 px), the main list, and a detail that docks on the right
+   (40 %, at least 380 px). Below 1100 px the side list folds into a toolbar select and the detail covers the list. */
+.cols {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+.col-side { flex: 0 0 180px; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; border-right: 1px solid var(--border); background: var(--surface); }
+.col-main { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.col-detail {
+  flex: 0 0 40%;
+  min-width: 380px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  animation: col-in 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes col-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+.only-narrow { display: none; }
+@media (max-width: 1099.98px) {
+  .col-side { display: none; }
+  .only-narrow { display: block; }
+  .col-detail { position: absolute; inset: 0; z-index: 4; min-width: 0; border-left: 0; }
+}
+
+/* A small popover opened from an icon button; the parent is position: relative. */
+.popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 6;
+  width: min(340px, 80vw);
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text-1b);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  line-height: 1.6;
+  animation: pop-in 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes pop-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

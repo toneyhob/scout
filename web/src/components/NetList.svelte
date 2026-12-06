@@ -1,10 +1,11 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { duration, isError, size, statusText, time } from '../lib/format'
+  import { duration, size, statusText, time } from '../lib/format'
   import type { Row } from '../lib/types'
+  import { durationWidth, methodTone, statusTone } from '../lib/ui'
 
-  let { rows, selectedId = $bindable(), newestFirst = $bindable(), compact, empty }:
-    { rows: Row[]; selectedId: number | null; newestFirst: boolean; compact: boolean; empty: string } = $props()
+  let { rows, selectedId = $bindable(), newestFirst = $bindable(), compact, showHost, empty }:
+    { rows: Row[]; selectedId: number | null; newestFirst: boolean; compact: boolean; showHost: boolean; empty: string } = $props()
 
   // Fixed row height keeps virtualisation trivial: only the visible rows are in the DOM.
   const ROW_H = 32
@@ -64,12 +65,12 @@
     }
   })
 
-  function statusClass(r: Row): string {
-    if (r.error === 'cancelled' || (r.status == null && !r.error)) return 'muted'
-    if (isError(r)) return 'err'
-    if ((r.status ?? 0) >= 300) return 'warn'
-    return 'ok'
-  }
+  /** Slowest finished request in the list, computed once per update; the bars scale against it. */
+  const slowest = $derived.by(() => {
+    let m = 0
+    for (const r of rows) if (r.kind === 'net' && (r.durationMs ?? 0) > m) m = r.durationMs ?? 0
+    return m
+  })
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
@@ -85,108 +86,116 @@
   }
 </script>
 
-<div class="list">
-  <div class="inner">
-    <div class="row head" role="row">
-      <span role="columnheader" aria-sort={newestFirst ? 'descending' : 'ascending'}>
-        <button class="sort" onclick={toggleSort} title={newestFirst ? 'ล่าสุดอยู่บน — กดเพื่อให้ล่าสุดอยู่ล่าง' : 'ล่าสุดอยู่ล่าง — กดเพื่อให้ล่าสุดอยู่บน'}>
-          Time
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" class:flip={!newestFirst}>
-            <path d="M5 1.5v7M2 5.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span class="sort-label">{newestFirst ? 'ล่าสุดบน' : 'ล่าสุดล่าง'}</span>
-        </button>
-      </span>
-      <span role="columnheader">Method</span><span role="columnheader">Host · Path</span><span role="columnheader">Status</span>
-      <span role="columnheader" class="r">Duration</span><span role="columnheader" class="r">Size</span>
-    </div>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="viewport" class:compact bind:this={viewport} bind:clientHeight={height} {onscroll} {onkeydown} tabindex="0"
-         role="grid" aria-rowcount={rows.length} aria-label="รายการ request — ใช้ลูกศรขึ้นลงเพื่อเลือก">
-      {#if rows.length === 0}
-        <p class="empty muted">{empty}</p>
-      {:else}
-        <div style:height="{rows.length * ROW_H}px" class="spacer">
-          {#each slice as r, i (r.id)}
-            {#if r.kind === 'screen'}
-              <div class="sep" style:top="{(start + i) * ROW_H}px">
-                <span class="rule short"></span>หน้า {r.screen}{#if r.hint}<span class="hint">{r.hint}</span>{/if}<span class="rule"></span>
-              </div>
-            {:else}
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <div class="row item mono" class:selected={r.id === selectedId} style:top="{(start + i) * ROW_H}px"
-                   role="row" tabindex="-1" aria-selected={r.id === selectedId}
-                   onclick={() => (selectedId = r.id)}>
-                <span class="ts">{time(r.ts)}</span>
-                <span>{r.method}</span>
-                <span class="url"><span class="host">{r.host}</span><span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
-                <span><span class="pill {statusClass(r)}">{statusText(r)}</span></span>
-                <span class="r">{duration(r.durationMs)}</span>
-                <span class="r">{size(r.bytesIn)}</span>
-              </div>
-            {/if}
-          {/each}
-        </div>
-      {/if}
-    </div>
+<div class="list" class:compact>
+  <div class="row head" role="row">
+    <span role="columnheader" class="ts">Time</span>
+    <span role="columnheader">Method</span><span role="columnheader">Status</span>
+    <span role="columnheader" aria-sort={newestFirst ? 'descending' : 'ascending'}>
+      {showHost ? 'Host · Path' : 'Path'}
+      <button class="sort" onclick={toggleSort} title={newestFirst ? 'ล่าสุดอยู่บน — กดเพื่อให้ล่าสุดอยู่ล่าง' : 'ล่าสุดอยู่ล่าง — กดเพื่อให้ล่าสุดอยู่บน'}>
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" class:flip={!newestFirst}>
+          <path d="M5 1.5v7M2 5.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="sort-label">เรียงตามเวลา · {newestFirst ? 'ล่าสุดบน' : 'ล่าสุดล่าง'}</span>
+      </button>
+    </span>
+    <span role="columnheader" class="dur-h">Duration</span><span role="columnheader" class="r size">Size</span>
+  </div>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <div class="viewport" bind:this={viewport} bind:clientHeight={height} {onscroll} {onkeydown} tabindex="0"
+       role="grid" aria-rowcount={rows.length} aria-label="รายการ request — ใช้ลูกศรขึ้นลงเพื่อเลือก">
+    {#if rows.length === 0}
+      <p class="empty muted">{empty}</p>
+    {:else}
+      <div style:height="{rows.length * ROW_H}px" class="spacer">
+        {#each slice as r, i (r.id)}
+          {#if r.kind === 'screen'}
+            <div class="sep" style:top="{(start + i) * ROW_H}px">
+              <span class="rule short"></span>หน้า {r.screen}{#if r.hint}<span class="hint">{r.hint}</span>{/if}<span class="rule"></span>
+            </div>
+          {:else}
+            <!-- svelte-ignore a11y_click_events_have_key_events -->
+            <div class="row item" class:selected={r.id === selectedId} style:top="{(start + i) * ROW_H}px"
+                 role="row" tabindex="-1" aria-selected={r.id === selectedId}
+                 onclick={() => (selectedId = r.id)}>
+              <span class="ts mono">{time(r.ts)}</span>
+              <span><span class="pill mono {methodTone(r.method)}">{r.method}</span></span>
+              <span><span class="pill mono {statusTone(r.status, r.error)}">{statusText(r)}</span></span>
+              <span class="url mono" title={r.url}>{#if showHost}<span class="host">{r.host}</span>{/if}<span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
+              <span class="dur mono">
+                <span class="track"><i class:fail={statusTone(r.status, r.error) === 'err'} style:width="{durationWidth(r.durationMs, slowest)}%"></i></span>
+                <span class="num">{duration(r.durationMs)}</span>
+              </span>
+              <span class="r size mono">{size(r.bytesIn)}</span>
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>
 
 <style>
-  .list { overflow-x: auto; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); }
-  .inner { min-width: 680px; display: flex; flex-direction: column; }
+  .list { --cols: 96px 68px 52px minmax(0, 1fr) 130px 68px; flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow-x: auto; }
   .row {
     display: grid;
-    grid-template-columns: 150px 52px minmax(0, 1fr) 64px 80px 72px;
+    grid-template-columns: var(--cols);
     gap: 8px;
     align-items: center;
     padding: 0 12px;
     height: 32px;
+    min-width: 560px;
     white-space: nowrap;
   }
   .row > span { overflow: hidden; text-overflow: ellipsis; }
-  .head { background: var(--ink-050); font-size: 12px; font-weight: 600; color: var(--fg-3); border-bottom: 1px solid var(--ink-200); }
+  .head { flex: none; background: var(--surface-raised); font-size: 12px; font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--border); }
   .r { text-align: right; }
-  .viewport { position: relative; overflow-y: auto; height: clamp(320px, calc(100vh - 400px), 720px); }
-  .viewport.compact { height: 320px; }
+  .viewport { position: relative; flex: 1 1 0; min-height: 0; min-width: 560px; overflow-y: auto; }
   .viewport:focus-visible { outline-offset: -2px; }
   .spacer { position: relative; }
   .item, .sep { position: absolute; left: 0; right: 0; }
-  .item { border-bottom: 1px solid var(--ink-100); color: var(--fg-1); cursor: pointer; }
-  .item:hover { background: var(--ink-050); }
-  .item.selected { background: var(--accent-soft); }
-  .ts { color: var(--fg-3); font-variant-numeric: tabular-nums; }
-  /* Host and path are told apart by colour and weight: host is the blue, quieter part,
-     path is the dark part QA usually reads. */
-  .host { color: var(--brand-blue); }
-  .path { color: var(--fg-1); font-weight: 500; }
+  .item { border-bottom: 1px solid var(--border); color: var(--text-1); cursor: pointer; transition: background 120ms; }
+  .item:hover { background: var(--surface-raised); }
+  .item.selected { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  .ts { color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .pill { font-size: 11px; font-weight: 600; }
+  /* The host is the quieter part; the path is what QA reads. */
+  .url { display: flex; align-items: baseline; }
+  .host { flex: 0 1 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+  .path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-1); font-weight: 500; }
   .op {
+    flex: none;
     margin-left: 8px;
     padding: 1px 6px;
     border-radius: var(--radius-sm);
-    background: var(--ink-100);
-    color: var(--fg-2);
+    background: var(--surface-raised);
+    color: var(--text-1b);
     font-family: var(--font);
     font-weight: 600;
   }
+  .dur { display: flex; align-items: center; gap: 8px; }
+  .track { flex: 1 1 0; min-width: 24px; height: 4px; border-radius: 2px; background: var(--surface-raised); overflow: hidden; }
+  .track i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .track i.fail { background: var(--err-fg); }
+  .num { flex: none; min-width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
   .sort {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     height: 24px;
-    margin-left: -6px;
+    margin-left: 6px;
     padding: 0 6px;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--brand-blue);
+    color: var(--accent-fg);
     font: inherit;
     font-weight: 600;
     cursor: pointer;
   }
   .sort:hover { background: var(--accent-soft); }
   .sort svg.flip { transform: rotate(180deg); }
-  .sort-label { font-weight: 500; color: var(--fg-3); }
+  .sort-label { font-weight: 500; color: var(--text-2); }
   .sep {
     height: 32px;
     display: flex;
@@ -194,13 +203,20 @@
     gap: 8px;
     padding: 0 12px;
     background: var(--accent-tint);
-    border-bottom: 1px solid var(--ink-200);
+    border-bottom: 1px solid var(--border);
     font-size: 12px;
     font-weight: 600;
-    color: var(--brand-blue);
+    color: var(--accent-fg);
   }
-  .hint { font-weight: 400; color: var(--fg-3); font-family: var(--mono); }
+  .hint { font-weight: 400; color: var(--text-2); font-family: var(--mono); }
   .rule { flex: 1; border-top: 1px solid var(--rule-info); }
   .rule.short { flex: 0 0 12px; }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
+
+  /* A docked detail leaves the list a narrow column: drop the time, the bar and the size. */
+  @media (min-width: 1100px) {
+    .compact { --cols: 72px 56px minmax(0, 1fr) 64px; }
+    .compact .ts, .compact .size, .compact .track, .compact .dur-h { display: none; }
+    .compact .row, .compact .viewport { min-width: 0; }
+  }
 </style>

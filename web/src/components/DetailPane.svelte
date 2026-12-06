@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
+  import Icon from './Icon.svelte'
   import { curl, duration, highlightBody, maskHeaders, size, statusText, time } from '../lib/format'
   import type { Detail } from '../lib/types'
 
@@ -53,11 +54,13 @@
         &nbsp;
       {/if}
     </span>
+    <button class="icon-btn close-btn" onclick={onclose} aria-label="ปิดรายละเอียด" title="ปิดรายละเอียด"><Icon name="x" size={20} /></button>
+  </div>
+  <div class="acts">
     <button class="btn sm" onclick={() => (mask = !mask)} title="Authorization / Cookie ถูกซ่อนเป็นค่าเริ่มต้น ทั้งบนจอ, cURL และ HAR">
       {mask ? 'แสดง token' : 'ซ่อน token'}
     </button>
     <button class="btn sm primary" onclick={copyCurl} disabled={!detail}>{copied ? 'คัดลอกแล้ว' : 'Copy as cURL'}</button>
-    <button class="btn sm" onclick={onclose} aria-label="ปิดรายละเอียด">ปิด</button>
   </div>
 
   <div class="tabs">
@@ -68,6 +71,7 @@
     </div>
   </div>
 
+  <div class="scroll">
   {#if error}
     <p class="pad note err">โหลดรายละเอียดไม่ได้: {error}</p>
   {:else if !detail}
@@ -115,39 +119,40 @@
       {/if}
     {/if}
   {/if}
+  </div>
 </section>
 
 <style>
-  .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); display: flex; flex-direction: column; min-width: 0; }
-  .top { padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--ink-200); }
-  .title { flex: 1 1 260px; word-break: break-all; }
-  .origin { color: var(--brand-blue); }
+  .detail { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .top { flex: none; padding: 8px 8px 4px 12px; display: flex; gap: 8px; align-items: flex-start; }
+  .title { flex: 1 1 0; min-width: 0; padding-top: 6px; word-break: break-all; }
+  .acts { flex: none; padding: 4px 12px 8px; display: flex; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border); }
+  .scroll { flex: 1 1 0; min-height: 0; overflow: auto; }
+  .origin { color: var(--accent-fg); }
   .path { font-weight: 500; }
-  .op { color: var(--fg-2); font-weight: 600; }
-  .tabs { display: flex; padding: 8px 12px 0; }
+  .op { color: var(--text-1b); font-weight: 600; }
+  .tabs { flex: none; display: flex; padding: 8px 12px 0; }
   .pad { padding: 12px; margin: 0; }
-  h3 { margin: 4px 12px 0; font-size: 12px; font-weight: 600; color: var(--fg-3); }
+  h3 { margin: 4px 12px 0; font-size: 12px; font-weight: 600; color: var(--text-2); }
   /* Keys are blue and medium weight, values dark; a hairline under each pair keeps long values readable. */
   .kv { display: grid; grid-template-columns: minmax(120px, max-content) minmax(0, 1fr); column-gap: 20px; }
-  .kv > span { word-break: break-all; min-width: 0; padding: 5px 0; border-bottom: 1px solid var(--ink-100); color: var(--fg-1); }
-  .kv > .k { color: var(--brand-blue); font-weight: 500; }
+  .kv > span { word-break: break-all; min-width: 0; padding: 5px 0; border-bottom: 1px solid var(--border); color: var(--text-1); }
+  .kv > .k { color: var(--accent-fg); font-weight: 500; }
   .errtext { color: var(--err-fg); }
   .block { display: block; }
   pre {
     margin: 12px;
     padding: 12px;
     border-radius: var(--radius-md);
-    background: var(--ink-050);
+    background: var(--surface-raised);
     font: 12px/1.5 var(--mono);
-    color: var(--fg-1);
+    color: var(--text-1);
     white-space: pre-wrap;
     word-break: break-all;
-    max-height: 560px;
-    overflow: auto;
   }
   /* JSON colours from highlightBody: keys blue like header keys, strings green, numbers and literals brown. */
-  .code :global(.j-key) { color: var(--brand-blue); font-weight: 500; }
+  .code :global(.j-key) { color: var(--accent-fg); font-weight: 500; }
   .code :global(.j-str) { color: var(--ok-fg); }
   .code :global(.j-lit) { color: var(--warn-fg); }
-  .code { color: var(--fg-2); }
+  .code { color: var(--text-1b); }
 </style>
