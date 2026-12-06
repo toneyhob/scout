@@ -26,4 +26,26 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(s.id, "r-00000000")
         XCTAssertEqual(s.status, .failed)
     }
+
+    // MARK: sameElement with changing time text
+
+    private func same(_ a: String, _ b: String) -> Bool {
+        let f = Rect(x: 0, y: 0, w: 10, h: 10)
+        return StepTarget(label: a, frame: f).sameElement(as: StepTarget(label: b, frame: f))
+    }
+
+    func testCountdownLabelsAreSameElement() {
+        XCTAssertTrue(same("เหลืออีก 1 ชม. 28 น.", "เหลืออีก 1 ชม. 27 น."))
+        XCTAssertTrue(same("2h 5m left", "2h 4m left"))
+    }
+
+    func testClockTimesAreSameElement() {
+        XCTAssertTrue(same("20:00 - 21:00 ข่าว", "20:05 - 21:00 ข่าว"))
+    }
+
+    func testNumbersWithoutTimeUnitStayDifferent() {
+        XCTAssertFalse(same("EP 1", "EP 2"))
+        XCTAssertFalse(same("ช่อง 3", "ช่อง 7"))
+        XCTAssertFalse(same("เหลืออีก 1 ชม. ข่าว", "เหลืออีก 1 ชม. กีฬา"))
+    }
 }

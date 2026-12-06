@@ -70,7 +70,11 @@ struct PauseAnswer: ResponseEncodable {
         try c.encode(events, forKey: .events)
     }
 }
-struct LeadFailedAnswer: ResponseEncodable { var leadFailed: String }
+struct LeadFailedAnswer: ResponseEncodable {
+    var leadFailed: String
+    /// The first saved step (1-based) the recording replaces.
+    var from: Int
+}
 struct RunStartRequest: Decodable { var udid: String; var bundleId: String; var testIds: [String]?; var firebaseDebug: Bool? }
 
 /// The app could not be launched for a recording; wraps the launcher's own error.
@@ -338,15 +342,18 @@ enum Server {
                 if lead.status == .error {
                     throw HTTPError(.badGateway, message: lead.error ?? "เล่นก่อนบันทึกไม่สำเร็จ")
                 }
+                // After a failed lead-in, QA's catch-up presses replace the saved steps from the first one not replayed.
+                let keep = Runner.keep(after: lead)
                 try await mapTestError {
-                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: k)
+                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep)
                 }
-                guard lead.status == .failed else { return Response(status: .noContent) }
-                let n = lead.steps.firstIndex(where: { $0.status == .failed }) ?? k - 1
-                let why = lead.steps.indices.contains(n) ? lead.steps[n].error ?? "" : ""
+                guard lead.status == .failed, let n = lead.steps.firstIndex(where: { $0.status == .failed }) else {
+                    return Response(status: .noContent)
+                }
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"
-                let body = try JSONEncoder().encode(LeadFailedAnswer(leadFailed: "step \(n + 1): \(why)"))
+                let body = try JSONEncoder().encode(
+                    LeadFailedAnswer(leadFailed: "step \(n + 1): \(lead.steps[n].error ?? "")", from: keep + 1))
                 return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: body)))
             }
             do {

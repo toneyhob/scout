@@ -97,7 +97,7 @@
 {#if u.run}
   <div class="note info rec">
     <span>{runText}</span>
-    <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy}>■ หยุด</button>
+    <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>■ หยุด</button>
   </div>
 {/if}
 {#if u.recording && !live}
@@ -214,7 +214,7 @@
             <p class="empty muted">ยังไม่มี step — กด ● บันทึก แล้วกดรีโมตใน Simulator</p>
           {/each}
         </div>
-        {#if u.report && u.report.testId === u.current.id && !playing}
+        {#if u.report && u.report.testId === u.current.id && !playing && !live}
           <RunReport run={u.report} test={u.current} />
         {/if}
       {:else}

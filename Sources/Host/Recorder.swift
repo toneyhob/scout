@@ -174,7 +174,8 @@ actor Recorder {
         // tabs only re-fetch once test.json is on disk. The session ends either way.
         let saved: Result<UITestCase, Error> = Result {
             var test = try store.load(bundleId: final.bundleId, id: final.testId)
-            test.steps = Array(test.steps.prefix(final.keep)) + final.steps
+            // A re-record that recorded nothing replaces nothing.
+            if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
             try store.save(test)
             // Return what is on disk, including the updatedAt that save stamped.
             return try store.load(bundleId: final.bundleId, id: final.testId)

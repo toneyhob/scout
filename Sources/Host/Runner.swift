@@ -168,13 +168,22 @@ actor Runner {
             }
         }
         update { $0.index = 0; $0.phase = .launching }
-        let run = await play(test: test, udid: udid, device: device, osVersion: osVersion, firebaseDebug: firebaseDebug,
+        var run = await play(test: test, udid: udid, device: device, osVersion: osVersion, firebaseDebug: firebaseDebug,
                              driver: driver ?? NoDriver(), isStopped: { await self.stopped },
                              onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } },
                              leadSteps: steps)
+        // A stop during the relaunch or the last step comes after `playSteps` last looked; it still must not hand over.
+        if stopped { run.status = .stopped }
         await driver?.stop()
         end()
         return run
+    }
+
+    /// How many saved steps a re-record keeps after its lead-in: all lead steps when it passed; after a failure at
+    /// step n, the steps before it, plus step n itself when its press was sent and only its checks failed.
+    static func keep(after lead: TestRun) -> Int {
+        guard let n = lead.steps.firstIndex(where: { $0.status == .failed }) else { return lead.steps.count }
+        return lead.steps[n].checks.contains { !$0.passed } ? n + 1 : n
     }
 
     /// Changes the running queue's progress and reports it; does nothing when no queue runs.
@@ -238,7 +247,7 @@ actor Runner {
             var result = run.steps[i]
             result.startedAt = stepStart
             var flushTime = 0.0
-            await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver, focusReady: {
+            let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver, focusReady: {
                 if let d = deferred {
                     let t = now()
                     run.steps[d].screenshot = await captureStep(run, test, steps[d].id)
@@ -249,15 +258,17 @@ actor Runner {
             // Press to settled: the checks and the previous step's deferred screenshot do not count.
             result.durationMs = Int(((now() - stepStart - flushTime) * 1000).rounded())
 
+            // Requests from before the press belong to the previous step.
+            let since = pressed ?? stepStart
             var checked: (requests: [RunRequest], events: [RunEvent])?
             if result.error == nil, !step.checks.isEmpty {
-                let done = await runChecks(step.checks, test: test, udid: udid, since: stepStart, settings: s)
+                let done = await runChecks(step.checks, test: test, udid: udid, since: since, settings: s)
                 result.checks = done.results
                 checked = done.activity
                 if done.results.contains(where: { !$0.passed }) { result.error = "check ไม่ผ่าน" }
             }
             let final: (requests: [RunRequest], events: [RunEvent])
-            if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: stepStart, to: now()) }
+            if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: since, to: now()) }
             result.requests = final.requests
             result.events = final.events.map(\.name)
             result.status = result.error == nil ? .passed : .failed
@@ -326,9 +337,10 @@ actor Runner {
 
     /// Focus check, select gap, press and wait. A failure is left in `result.error`.
     /// `focusReady` runs once the recorded focus is confirmed, before the press.
+    /// Returns when the press was sent (or tried); nil when the focus check failed first.
     private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
-                         settings s: TestSettings, driver: ReplayDriver, focusReady: () async -> Void) async {
-        guard case .press(let key) = step.action else { return }
+                         settings s: TestSettings, driver: ReplayDriver, focusReady: () async -> Void) async -> Double? {
+        guard case .press(let key) = step.action else { return nil }
 
         if let target = step.target {
             let deadline = now() + s.focusRecheck
@@ -342,7 +354,7 @@ actor Runner {
                     result.error = snap == nil ? "อ่านหน้าจอไม่ได้" : "โฟกัสไม่ได้อยู่ที่ที่บันทึกไว้"
                     result.expected = target.describe
                     result.actual = actual?.describe ?? "ไม่มีอะไรถูกโฟกัส"
-                    return
+                    return nil
                 }
                 try? await Task.sleep(for: .milliseconds(300))
             }
@@ -355,13 +367,15 @@ actor Runner {
             }
         }
 
+        let pressed = now()
         do {
             _ = try await driver.press(key)
         } catch {
             result.error = Self.pressMessage(error)
-            return
+            return pressed
         }
         result.settled = await wait(udid: udid, after: now(), timeout: s.stepTimeout, settings: s)
+        return pressed
     }
 
     /// Polls every 50 ms until nothing counted is in flight and focus has been still for `quiet` since `after`.

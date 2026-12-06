@@ -419,6 +419,13 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(saved.steps.map(\.action), [.press(.down)])
     }
 
+    func testReRecordWithoutStepsKeepsSavedSteps() async throws {
+        try saveSteps(3)
+        try await takeOver(keep: 1)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.map(\.id), ["old0", "old1", "old2"])
+    }
+
     func testTakeOverWhileRecordingThrows() async throws {
         try await startRecording()
         do { try await takeOver(keep: 0); XCTFail("expected throw") } catch RecorderError.alreadyRecording {}

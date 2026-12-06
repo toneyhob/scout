@@ -56,6 +56,8 @@
         const x = nodes[pick.i]
         const element = { identifier: x.identifier || undefined, label: x.label || undefined, frame: x.frame }
         if (kind === 'textIs' || kind === 'textContains') return { id: '', kind, element, onFocus: pick.i === focusedIndex, text }
+        // The Host compares focus against its own focused target; a value-only node's frame would never match it.
+        if (kind === 'focusIs' && pick.i === focusedIndex && screen.focused) return { id: '', kind, element: screen.focused }
         return { id: '', kind, element }
       }
       case 'request': return { id: '', kind: 'apiCalled', api: api.trim() }

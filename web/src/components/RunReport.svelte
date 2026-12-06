@@ -18,6 +18,8 @@
   const checkById = $derived(new Map<string, Check>(test.steps.flatMap((s) => s.checks ?? []).map((c) => [c.id, c])))
 
   const locked = $derived(!!u.recording || !!u.run)
+  /** The step error the Host gives when only the step's checks failed. */
+  const CHECK_FAILED = 'check ไม่ผ่าน'
 
   function rerecord(stepId: string) {
     const n = test.steps.findIndex((s) => s.id === stepId) + 1
@@ -65,7 +67,8 @@
         </div>
         {#if rs.error}
           <div class="note err fail">
-            <div>{rs.error}</div>
+            <!-- A check failure is spelled out by the ✗ lines below. -->
+            {#if rs.error !== CHECK_FAILED}<div>{rs.error}</div>{/if}
             {#if rs.status === 'failed' && stepsById.has(rs.stepId)}
               <button class="btn sm" onclick={() => rerecord(rs.stepId)} disabled={u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
             {/if}

@@ -32,12 +32,15 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     private var _snapshots: [AXSnapshot?] = []
     private var _activity: (requests: [RunRequest], events: [RunEvent]) = ([], [])
     private var _snapshotCalls = 0
+    private var _activityFrom: [Double] = []
 
     func set(inFlight: Int) { lock.withLock { _inFlight = inFlight } }
     func set(focusTime: Double?) { lock.withLock { _focusTime = focusTime } }
     func set(snapshots: [AXSnapshot?]) { lock.withLock { _snapshots = snapshots } }
     func set(activity: (requests: [RunRequest], events: [RunEvent])) { lock.withLock { _activity = activity } }
     var snapshotCalls: Int { lock.withLock { _snapshotCalls } }
+    /// The `from` of every `stepActivity` call.
+    var activityFrom: [Double] { lock.withLock { _activityFrom } }
 
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
@@ -49,18 +52,21 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
         }
     }
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent]) {
-        lock.withLock { _activity }
+        lock.withLock { _activityFrom.append(from); return _activity }
     }
 }
 
 final class FakeLauncher: AppRelauncher, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls = 0
+    private var _onRelaunch: (@Sendable () async -> Void)?
     let error: Error?
     init(error: Error? = nil) { self.error = error }
     var calls: Int { lock.withLock { _calls } }
+    func set(onRelaunch: @escaping @Sendable () async -> Void) { lock.withLock { _onRelaunch = onRelaunch } }
     func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws {
         lock.withLock { _calls += 1 }
+        if let hook = lock.withLock({ _onRelaunch }) { await hook() }
         if let error { throw error }
     }
 }
@@ -370,6 +376,24 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps[0].checks.first?.checkId, "c-00000002")
     }
 
+    func testCheckWindowStartsAtPress() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let target = StepTarget(label: "Home", frame: focus)
+        let test = try makeTest([Step(id: "a", action: .press(.down), target: target,
+                                      checks: [Check(id: "c-00000003", kind: .noApiErrors)])], settings: s)
+        // The focus check needs a second look (300 ms later) before the press.
+        signals.set(snapshots: [snapshot("Other"), snapshot("Home")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        let pressed = try XCTUnwrap(driver.times.first)
+        XCTAssertGreaterThan(pressed - (run.steps[0].startedAt ?? 0), 0.2)
+        XCTAssertFalse(signals.activityFrom.isEmpty)
+        for from in signals.activityFrom { XCTAssertEqual(from, pressed, accuracy: 0.05) }
+    }
+
     private final class LoggingDriver: ReplayDriver {
         let log: StepLog
         init(_ log: StepLog) { self.log = log }
@@ -662,6 +686,69 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(factory.starts, 0)
         XCTAssertEqual(run.status, .passed)
         XCTAssertEqual(run.steps, [])
+    }
+
+    func testLeadStoppedDuringRelaunchOfZeroStepsIsStopped() async throws {
+        let test = try makeTest([step("a", .down)])
+        let launcher = FakeLauncher()
+        let runner = makeRunner(launcher: launcher)
+        launcher.set(onRelaunch: { try? await runner.stop() })
+        let run = try await runLead(runner, test, steps: 0, factory: FakeDriverFactory())
+
+        XCTAssertEqual(run.status, .stopped)
+    }
+
+    func testLeadStoppedDuringLastStepIsStopped() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let factory = FakeDriverFactory()
+        let runner = makeRunner()
+        factory.driver.set(onPress: { try? await runner.stop() })
+        let run = try await runLead(runner, test, steps: 1, factory: factory)
+
+        XCTAssertEqual(factory.driver.keys, [.down])
+        XCTAssertEqual(run.status, .stopped)
+        let progress = await runner.progress
+        XCTAssertNil(progress)
+    }
+
+    func testHandOverKeepsEveryStepOfPassedLead() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let run = try await runLead(makeRunner(), test, steps: 3, factory: FakeDriverFactory())
+
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(Runner.keep(after: run), 3)
+    }
+
+    func testHandOverAfterFocusFailureDropsUnsentStep() async throws {
+        let test = try makeTest([step("a", .down, label: "Home"), step("b", .down, label: "Movies"),
+                                 step("c", .down, label: "Play")])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Other")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 3, factory: factory)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(factory.driver.keys, [.down])
+        XCTAssertEqual(Runner.keep(after: run), 1)
+    }
+
+    func testHandOverAfterCheckFailureKeepsSentStep() async throws {
+        let test = try makeTest([step("a", .down), Step(id: "b", action: .press(.down), checks: [textCheck("Watch Now")]),
+                                 step("c", .down)])
+        signals.set(snapshots: [snapshot("Play")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 3, factory: factory)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(factory.driver.keys, [.down, .down])
+        XCTAssertEqual(Runner.keep(after: run), 2)
+    }
+
+    func testHandOverAfterPressErrorDropsUnsentStep() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let run = await play(test, driver: FakeDriver(throwOn: 2))
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(Runner.keep(after: run), 1)
     }
 
     func testLeadBusy() async throws {

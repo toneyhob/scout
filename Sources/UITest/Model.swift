@@ -55,10 +55,23 @@ public struct StepTarget: Codable, Sendable, Equatable {
     }
 
     /// Identifier when both sides have one, else label when this one has one, else frame within 4 points.
+    /// Labels also match when they differ only in time text (countdowns, clock times).
     public func sameElement(as actual: StepTarget) -> Bool {
         if let a = identifier, let b = actual.identifier { return a == b }
-        if let label { return label == actual.label }
+        if let label {
+            guard let other = actual.label else { return false }
+            return label == other || Self.withoutTimes(label) == Self.withoutTimes(other)
+        }
         return frame.approxEquals(actual.frame, tolerance: 4)
+    }
+
+    private static let clockTime = #"\d{1,2}:\d{2}(?::\d{2})?"#
+    private static let duration = #"\d+(?:\.\d+)?\s*(?:ชั่วโมง|ชม\.|วินาที|นาที|วิ|น\.|(?:hrs|hr|h|mins|min|m|sec|s)\b)"#
+
+    /// `label` with every clock time and number-with-time-unit replaced by `#`; other numbers stay.
+    static func withoutTimes(_ label: String) -> String {
+        label.replacingOccurrences(of: clockTime, with: "#", options: .regularExpression)
+            .replacingOccurrences(of: duration, with: "#", options: .regularExpression)
     }
 
     public var describe: String {

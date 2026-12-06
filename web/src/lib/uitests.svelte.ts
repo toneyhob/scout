@@ -21,6 +21,8 @@ class UITests {
   /** Host error text (Thai), shown as it came back. */
   error = $state('')
   busy = $state(false)
+  /** A re-record's lead-in is playing: it holds `busy` but can still be stopped. */
+  leading = $state(false)
   /** What was on screen and in flight when the recording was paused for a check. */
   screen = $state<PauseAnswer | null>(null)
 
@@ -121,15 +123,17 @@ class UITests {
   async rerecord(stepId: string) {
     if (!this.current || !this.udid || this.busy || this.recording || this.run) return
     this.busy = true
+    this.leading = true
     this.error = ''
     this.leadNote = ''
     try {
       const r = await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
-      if (r?.leadFailed) this.leadNote = `เล่นนำไม่ผ่านที่ ${r.leadFailed} — ทำให้แอปอยู่ในหน้าที่ถูกต้องก่อนกดรีโมตต่อ`
+      if (r?.leadFailed) this.leadNote = `เล่นนำไม่ผ่านที่ ${r.leadFailed} — บันทึกต่อจากหน้าจอตอนนี้ได้เลย step ${r.from} เป็นต้นไปจะถูกแทนที่`
     } catch (e) {
       this.error = message(e)
     } finally {
       this.busy = false
+      this.leading = false
     }
   }
 
@@ -224,15 +228,18 @@ class UITests {
   }
 
   async stopRun() {
-    if (this.busy) return
+    if (this.busy && !this.leading) return
+    // During a lead-in `busy` stays with the re-record; clearing `leading` disables the stop button until it ends.
+    const own = !this.leading
     this.busy = true
+    this.leading = false
     this.error = ''
     try {
       await api.run.stop()
     } catch (e) {
       this.error = message(e)
     } finally {
-      this.busy = false
+      if (own) this.busy = false
     }
   }
 
