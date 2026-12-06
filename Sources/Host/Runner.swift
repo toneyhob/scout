@@ -224,6 +224,11 @@ actor Runner {
             } catch {
                 return finish(&run, .error, error: "เขียนข้อมูลที่บันทึกไว้ไม่สำเร็จ", save: save, onUpdate: onUpdate)
             }
+            // Playing on the real API while the test says Recorded would hide that the data is gone.
+            guard dataFile != nil else {
+                return finish(&run, .error, error: "ไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่ หรือเปลี่ยนเป็นข้อมูล API จริง",
+                              save: save, onUpdate: onUpdate)
+            }
         }
         do {
             // A lead-in is followed by recording, which keeps whole API bodies.

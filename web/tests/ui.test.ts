@@ -223,3 +223,9 @@ test('prettyJson', () => {
   assert.deepEqual(prettyJson('{"a":1}'), { text: '{\n  "a": 1\n}', ok: true })
   assert.deepEqual(prettyJson('{'), { text: '{', ok: false })
 })
+
+test('prettyJson leaves text it cannot reformat without loss', () => {
+  const big = '{"id":1234567890123456789}'
+  assert.deepEqual(prettyJson(big), { text: big, ok: true })
+  assert.deepEqual(prettyJson('{"a":1.0}'), { text: '{"a":1.0}', ok: true })
+})

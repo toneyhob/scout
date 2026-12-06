@@ -1,5 +1,6 @@
 import XCTest
 import Hummingbird
+import UITest
 @testable import Host
 
 final class ServerTests: XCTestCase {
@@ -12,5 +13,17 @@ final class ServerTests: XCTestCase {
         let edit = try await decodeEntryEdit(req)
         XCTAssertEqual(edit.status, 200)
         XCTAssertEqual(edit.body.count, big.count)
+    }
+
+    /// Only the switch to Recorded needs data; a test already on Recorded data stays editable when its data runs out.
+    func testRecordedModeRejectedOnlyWhenSwitching() {
+        let real = TestSettings(), recorded = TestSettings(dataMode: .recorded)
+        XCTAssertEqual(dataModeError(new: recorded, stored: real, hasData: false),
+                       "ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่เพื่อเก็บข้อมูล")
+        XCTAssertEqual(dataModeError(new: recorded, stored: nil, hasData: false),
+                       "ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่เพื่อเก็บข้อมูล")
+        XCTAssertNil(dataModeError(new: recorded, stored: recorded, hasData: false))
+        XCTAssertNil(dataModeError(new: recorded, stored: real, hasData: true))
+        XCTAssertNil(dataModeError(new: real, stored: recorded, hasData: false))
     }
 }

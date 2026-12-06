@@ -155,11 +155,14 @@ export function entryTitle(e: DataEntrySummary): string {
   return e.op || e.host + e.path
 }
 
-/** Two-space JSON when the text parses; otherwise the text as it is. */
+/** Two-space JSON when the text parses and reformats without loss; otherwise the text as it is. `ok` says whether it
+ *  is valid JSON. Reformatting goes through JS numbers, so text it would change (a 64-bit id, `1.0`) is left alone. */
 export function prettyJson(text: string): { text: string; ok: boolean } {
+  let value: unknown
   try {
-    return { text: JSON.stringify(JSON.parse(text), null, 2), ok: true }
+    value = JSON.parse(text)
   } catch {
     return { text, ok: false }
   }
+  return { text: JSON.stringify(value) === text ? JSON.stringify(value, null, 2) : text, ok: true }
 }

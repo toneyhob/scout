@@ -825,4 +825,16 @@ final class RunnerTests: XCTestCase {
         let real = await play(try makeTest([step("a", .down)]), driver: FakeDriver())
         XCTAssertEqual(real.steps[0].dataMisses, [])
     }
+
+    func testRecordedTestWithoutDataIsRunError() async throws {
+        var s = small
+        s.dataMode = .recorded
+        let test = try makeTest([step("a", .down)], settings: s)
+        let launcher = FakeLauncher()
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "ไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่ หรือเปลี่ยนเป็นข้อมูล API จริง")
+        XCTAssertEqual(launcher.calls, 0)
+    }
 }
