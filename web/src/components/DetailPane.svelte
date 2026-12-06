@@ -150,9 +150,6 @@
     white-space: pre-wrap;
     word-break: break-all;
   }
-  /* JSON colours from highlightBody: keys blue like header keys, strings green, numbers and literals brown. */
-  .code :global(.j-key) { color: var(--accent-fg); font-weight: 500; }
-  .code :global(.j-str) { color: var(--ok-fg); }
-  .code :global(.j-lit) { color: var(--warn-fg); }
+  /* The JSON colours (.j-*) are global, shared with the data panel editor. */
   .code { color: var(--text-1b); }
 </style>

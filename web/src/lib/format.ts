@@ -64,25 +64,32 @@ export function curl(d: Detail, mask: boolean): string {
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 /** Above this size the body is shown as plain text: thousands of spans would make the pane slow. */
-const HIGHLIGHT_LIMIT = 300 * 1024
+export const HIGHLIGHT_LIMIT = 300 * 1024
 
 /**
- * Pretty-prints a body and, when it is JSON, wraps keys, strings and literals in spans
- * (j-key / j-str / j-lit) so the pane can colour them. Returns escaped HTML.
+ * Wraps JSON tokens in spans so they can be coloured: punctuation (j-p), keys (j-key), strings (j-str), numbers and
+ * true/false/null (j-lit). The text itself is unchanged apart from HTML escaping. Works on unfinished JSON too, so an
+ * editor keeps its colours while typing. Above HIGHLIGHT_LIMIT the text comes back escaped but plain.
  */
+export function highlightJson(text: string): string {
+  if (text.length > HIGHLIGHT_LIMIT) return escapeHtml(text)
+  return escapeHtml(text).replace(
+    /("(?:\\.|[^"\\])*")(\s*)(:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\],:]/g,
+    (m, str: string | undefined, space: string, colon: string | undefined, lit: string | undefined) => {
+      if (str) return colon ? `<span class="j-key">${str}</span>${space}<span class="j-p">:</span>` : `<span class="j-str">${str}</span>${space}`
+      if (lit || /^-?\d/.test(m)) return `<span class="j-lit">${m}</span>`
+      return `<span class="j-p">${m}</span>`
+    },
+  )
+}
+
+/** Pretty-prints a body and colours it when it is JSON (see highlightJson). Returns escaped HTML. */
 export function highlightBody(body?: string): string {
   const text = prettyBody(body)
   if (!text) return ''
   let isJson = false
   try { JSON.parse(text); isJson = true } catch {}
-  if (!isJson || text.length > HIGHLIGHT_LIMIT) return escapeHtml(text)
-  return escapeHtml(text).replace(
-    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
-    (m, str: string | undefined, colon: string | undefined) => {
-      if (str) return colon ? `<span class="j-key">${str}</span>${colon}` : `<span class="j-str">${str}</span>`
-      return `<span class="j-lit">${m}</span>`
-    },
-  )
+  return isJson ? highlightJson(text) : escapeHtml(text)
 }
 
 /** Same text as AXMatch.describe on the Host: `"label" → key`, `#id → key`, `(x, y) → key`, `key`. */

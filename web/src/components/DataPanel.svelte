@@ -2,6 +2,7 @@
   import { api } from '../lib/api'
   import { dataPanelNote, entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
   import type { DataEntrySummary, DataMode, RecordedEntry, Step } from '../lib/types'
+  import { HIGHLIGHT_LIMIT, highlightJson } from '../lib/format'
   import Icon from './Icon.svelte'
 
   /** The recorded API data of one test: the list grouped by step, and an editor for the chosen response. */
@@ -29,6 +30,15 @@
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
   const groups = $derived(groupEntries(entries, steps))
+  let area = $state<HTMLTextAreaElement>()
+  let shade = $state<HTMLPreElement>()
+  const colored = $derived(body.length <= HIGHLIGHT_LIMIT)
+  /** Keeps the coloured copy lined up with the textarea as it scrolls. */
+  function syncScroll() {
+    if (area && shade) shade.scrollTop = area.scrollTop
+  }
+  // A new entry or an edit may move the textarea's scroll without a scroll event.
+  $effect(() => { void body; void shade; syncScroll() })
   const validStatus = $derived(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
 
   $effect(() => { dlg?.showModal() })
@@ -139,7 +149,13 @@
             </label>
             <label class="lbl grow">
               <span>body</span>
-              <textarea class="field mono" bind:value={body} disabled={locked} spellcheck="false"></textarea>
+              <!-- The coloured copy lies over the textarea and lets clicks through; the textarea's own text is transparent,
+                   so its caret and selection show beneath the colours. Big bodies stay plain to keep typing fast. -->
+              <div class="code-edit" class:plain={!colored}>
+                <textarea class="mono" bind:value={body} bind:this={area} disabled={locked} spellcheck="false"
+                          onscroll={syncScroll}></textarea>
+                {#if colored}<pre class="mono" aria-hidden="true" bind:this={shade}>{@html highlightJson(body)}{'\n'}</pre>{/if}
+              </div>
             </label>
             <div class="btns">
               <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>บันทึก</button>
@@ -188,7 +204,20 @@
   .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
   .status { width: 120px; }
   .grow { flex: 1; min-height: 0; }
-  .grow textarea { flex: 1; width: 100%; min-height: 160px; resize: none; font-size: 12px; box-sizing: border-box; }
+  .code-edit {
+    position: relative; flex: 1; min-height: 160px;
+    border: 1px solid var(--ink-300); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden;
+  }
+  .code-edit:hover { border-color: var(--text-2); }
+  .code-edit:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .code-edit textarea, .code-edit pre {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 8px 10px; box-sizing: border-box;
+    border: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; tab-size: 2;
+    overflow-y: auto; scrollbar-gutter: stable;
+  }
+  .code-edit textarea { resize: none; background: transparent; color: transparent; caret-color: var(--text-1); outline: none; }
+  .code-edit.plain textarea { color: var(--text-1); }
+  .code-edit pre { pointer-events: none; overflow-y: hidden; color: var(--text-1b); }
   .btns { display: flex; gap: 8px; }
   .pick { margin: auto; }
   @media (max-width: 760px) {
