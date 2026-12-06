@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/hero.png" width="880" alt="SCOUT: see what your Simulator app is really doing. Live network requests, Firebase events and UI tests for tvOS and iOS, with no SDK, no proxy and no code changes. The web UI shows a request list with a JSON response in dark theme, and Firebase events in light theme.">
+  <img src="assets/hero.png" width="880" alt="SCOUT: see what your Simulator app is really doing. Live network requests, Firebase events and UI tests for tvOS and iOS, with no SDK, no proxy and no code changes. The web UI shows a request list with a JSON response in dark theme, and Firebase events in light theme.">
 </p>
 
 <p align="center"><strong>SCOUT</strong>: Scenario Capture, Observation &amp; UI Testing</p>
@@ -178,17 +178,11 @@ scripts/package.sh                                # release build of the npm pac
 | `Sources/Shared` | Message format between the probe and the Host |
 | `web/` | Web UI (Svelte 5) |
 | `scripts/` | Build the probes, build the npm package, launch an app from the command line |
-| `docs/` | How to run, known limits, and the spec |
+| `assets/` | Images used by this README |
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. UI test recording and replay on tvOS work (see [docs/running.md](docs/running.md#ui-tests)); checks other than focus are not done yet. The Snapshots tab is not done yet.
-
-## Docs
-
-- [docs/running.md](docs/running.md): how to run, options and known limits
-- [docs/handoff.md](docs/handoff.md): the full spec and plan
-- [docs/phase0-results.md](docs/phase0-results.md): results of the early experiments
+Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step and play on recorded API data. Snapshot checks and export/import are not done yet.
 
 ## License
 

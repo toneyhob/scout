@@ -2,5 +2,6 @@
 build/
 .swiftpm/
 *.png
-!docs/**/*.png
+!assets/*.png
+/docs/
 /dist/
