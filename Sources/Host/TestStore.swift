@@ -3,7 +3,8 @@ import UITest
 
 enum TestStoreError: Error { case notFound, invalidId }
 
-/// UI tests on disk: `<root>/tests/<bundle-id>/<test-id>/test.json` plus `steps/<step-id>.png`.
+/// UI tests on disk: `<root>/tests/<bundle-id>/<test-id>/test.json` plus `steps/<step-id>.png`,
+/// `data.json` (recorded API responses) and `served.json` (what the probe loads for a Recorded launch).
 struct TestStore: Sendable {
     let root: URL
 
@@ -57,6 +58,61 @@ struct TestStore: Sendable {
                 try? FileManager.default.removeItem(at: steps.appendingPathComponent(f))
             }
         }
+        // Recorded responses of deleted steps go with them.
+        var data = try loadData(bundleId: t.bundleId, testId: t.id)
+        let before = data.entries.count
+        data.entries.removeAll { e in e.step.map { !keep.contains($0) } ?? false }
+        if data.entries.count != before { try saveData(data, bundleId: t.bundleId, testId: t.id) }
+    }
+
+    /// The test's recorded responses; none when it has no `data.json`.
+    func loadData(bundleId: String, testId: String) throws -> RecordedData {
+        let file = try testDir(bundleId, testId).appendingPathComponent("data.json")
+        guard let data = try? Data(contentsOf: file) else { return RecordedData() }
+        return try JSONDecoder().decode(RecordedData.self, from: data)
+    }
+
+    func saveData(_ d: RecordedData, bundleId: String, testId: String) throws {
+        let dir = try testDir(bundleId, testId)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(d).write(to: dir.appendingPathComponent("data.json"), options: .atomic)
+    }
+
+    /// Writes what the probe answers from in a Recorded launch; nil (and no file) when the test has no data.
+    func writeServed(_ t: UITestCase) throws -> URL? {
+        let data = try loadData(bundleId: t.bundleId, testId: t.id)
+        guard !data.entries.isEmpty else { return nil }
+        let s = t.settings ?? TestSettings()
+        let served = ServedData.make(from: data, excludeHosts: s.dataExcludeHosts, volatileParams: s.volatileParams)
+        let url = try testDir(t.bundleId, t.id).appendingPathComponent("served.json")
+        try JSONEncoder().encode(served).write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Copies the test with its steps, screens, settings and data (not its runs) as "<name> (สำเนา)".
+    func duplicate(bundleId: String, id: String) throws -> UITestCase {
+        let source = try load(bundleId: bundleId, id: id)
+        let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: bundleDir(bundleId).path)) ?? [])
+            .compactMap { try? load(bundleId: bundleId, id: $0).name })
+        var name = "\(source.name) (สำเนา)"
+        var n = 2
+        while names.contains(name) {
+            name = "\(source.name) (สำเนา \(n))"
+            n += 1
+        }
+        var copy = source
+        copy.id = "t-" + String(format: "%08x", UInt32.random(in: .min ... .max))
+        copy.name = name
+        copy.createdAt = Date().timeIntervalSince1970
+        copy.updatedAt = copy.createdAt
+        let from = try testDir(bundleId, id), to = try testDir(bundleId, copy.id)
+        try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+        for item in try FileManager.default.contentsOfDirectory(atPath: from.path)
+        where !["runs", "served.json", "test.json"].contains(item) {
+            try FileManager.default.copyItem(at: from.appendingPathComponent(item), to: to.appendingPathComponent(item))
+        }
+        try write(copy)
+        return copy
     }
 
     func delete(bundleId: String, id: String) throws {

@@ -68,6 +68,27 @@ extension Detail: ResponseEncodable {}
 extension UITestCase: ResponseEncodable {}
 extension TestRun: ResponseEncodable {}
 extension StepScreen: ResponseEncodable {}
+extension RecordedEntry: ResponseEncodable {}
+
+/// A recorded response without its body, for the data list.
+struct DataEntrySummary: Codable, Sendable {
+    var id: String
+    var step: String?
+    var method: String
+    var host: String
+    var path: String
+    var op: String?
+    var status: Int
+    var edited: Bool
+    var size: Int
+
+    init(_ e: RecordedEntry) {
+        let c = URLComponents(string: e.url)
+        id = e.id; step = e.step; method = e.method; host = c?.host ?? ""; path = c?.path ?? ""
+        op = e.op; status = e.status; edited = e.edited; size = e.body.utf8.count
+    }
+}
+struct EntryEditRequest: Decodable { var status: Int; var body: String }
 
 /// Maps store and recorder errors to the HTTP answers of the UI test API.
 func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
@@ -289,6 +310,10 @@ enum Server {
                 throw HTTPError(.badRequest, message: "id ไม่ตรงกับ URL")
             }
             if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
+            if t.settings?.dataMode == .recorded,
+               try await mapTestError({ try store.loadData(bundleId: bundleId, testId: id) }).entries.isEmpty {
+                throw HTTPError(.badRequest, message: "ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test ใหม่เพื่อเก็บข้อมูล")
+            }
             try prepareChecks(&t)
             try await mapTestError {
                 _ = try store.load(bundleId: bundleId, id: id)
@@ -306,6 +331,64 @@ enum Server {
             }
             try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
             return HTTPResponse.Status.noContent
+        }
+        /// Data can't change under a test that is recording or queued.
+        @Sendable func checkDataIdle(_ bundleId: String, _ id: String) async throws {
+            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
+                throw HTTPError(.conflict, message: "กำลังบันทึก test นี้อยู่ — หยุดบันทึกก่อน")
+            }
+            if await isQueued(bundleId: bundleId, id: id) {
+                throw HTTPError(.conflict, message: "กำลังเล่น test อยู่ — หยุดก่อน")
+            }
+        }
+        @Sendable func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
+            guard entryId.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil else {
+                throw HTTPError(.badRequest, message: "id ไม่ถูกต้อง")
+            }
+            guard let i = data.entries.firstIndex(where: { $0.id == entryId }) else {
+                throw HTTPError(.notFound, message: "ไม่พบข้อมูลรายการนี้")
+            }
+            return i
+        }
+        api.get("tests/:bundleId/:id/data") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let data = try await mapTestError { () -> RecordedData in
+                _ = try store.load(bundleId: bundleId, id: id)
+                return try store.loadData(bundleId: bundleId, testId: id)
+            }
+            return Items(items: data.entries.map(DataEntrySummary.init))
+        }
+        api.get("tests/:bundleId/:id/data/:entryId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
+            return data.entries[try entryIndex(data, try ctx.parameters.require("entryId"))]
+        }
+        api.put("tests/:bundleId/:id/data/:entryId") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let edit = try await req.decode(as: EntryEditRequest.self, context: ctx)
+            guard (100...599).contains(edit.status) else {
+                throw HTTPError(.badRequest, message: "status ต้องอยู่ระหว่าง 100–599")
+            }
+            try await checkDataIdle(bundleId, id)
+            var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
+            let i = try entryIndex(data, try ctx.parameters.require("entryId"))
+            data.entries[i].status = edit.status
+            data.entries[i].body = edit.body
+            data.entries[i].edited = true
+            try await mapTestError { try store.saveData(data, bundleId: bundleId, testId: id) }
+            return HTTPResponse.Status.noContent
+        }
+        api.delete("tests/:bundleId/:id/data/:entryId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            try await checkDataIdle(bundleId, id)
+            var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
+            data.entries.remove(at: try entryIndex(data, try ctx.parameters.require("entryId")))
+            try await mapTestError { try store.saveData(data, bundleId: bundleId, testId: id) }
+            return HTTPResponse.Status.noContent
+        }
+        api.post("tests/:bundleId/:id/duplicate") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { try store.duplicate(bundleId: bundleId, id: id) }
         }
         api.get("tests/:bundleId/:id/steps/:stepId") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")

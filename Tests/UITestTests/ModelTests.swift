@@ -48,4 +48,12 @@ final class ModelTests: XCTestCase {
         XCTAssertFalse(same("ช่อง 3", "ช่อง 7"))
         XCTAssertFalse(same("เหลืออีก 1 ชม. ข่าว", "เหลืออีก 1 ชม. กีฬา"))
     }
+
+    func testOldSettingsDecodeWithDataDefaults() throws {
+        let json = #"{"stepTimeout":10,"quiet":0.3,"selectGap":0.3,"launchTimeout":30,"focusRecheck":15,"waitIgnore":[]}"#
+        let s = try JSONDecoder().decode(TestSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.dataMode, .real)
+        XCTAssertTrue(s.dataExcludeHosts.isEmpty)
+        XCTAssertTrue(s.volatileParams.isEmpty)
+    }
 }

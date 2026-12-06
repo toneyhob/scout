@@ -155,6 +155,8 @@ public struct StepScreen: Codable, Sendable, Equatable {
     }
 }
 
+public enum DataMode: String, Codable, Sendable { case real, recorded }
+
 /// Replay tuning, in seconds. Missing in test.json written before replay existed.
 public struct TestSettings: Codable, Sendable, Equatable {
     public var stepTimeout: Double = 10
@@ -166,11 +168,37 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var focusRecheck: Double = 15
     /// URL substrings that are not counted as in flight.
     public var waitIgnore: [String] = []
+    /// Real API, or the responses recorded with the test.
+    public var dataMode: DataMode = .real
+    /// Host prefixes never recorded or answered from recorded data; empty means `DataRules.defaultExcludeHosts`.
+    public var dataExcludeHosts: [String] = []
+    /// Query parameters left out of matching; empty means `DataRules.defaultVolatileParams`.
+    public var volatileParams: [String] = []
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
-                launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = []) {
+                launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = [],
+                dataMode: DataMode = .real, dataExcludeHosts: [String] = [], volatileParams: [String] = []) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
+        self.dataMode = dataMode; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, dataMode, dataExcludeHosts, volatileParams
+    }
+
+    // Settings written before recorded data have no data keys.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stepTimeout = try c.decode(Double.self, forKey: .stepTimeout)
+        quiet = try c.decode(Double.self, forKey: .quiet)
+        selectGap = try c.decode(Double.self, forKey: .selectGap)
+        launchTimeout = try c.decode(Double.self, forKey: .launchTimeout)
+        focusRecheck = try c.decode(Double.self, forKey: .focusRecheck)
+        waitIgnore = try c.decode([String].self, forKey: .waitIgnore)
+        dataMode = try c.decodeIfPresent(DataMode.self, forKey: .dataMode) ?? .real
+        dataExcludeHosts = try c.decodeIfPresent([String].self, forKey: .dataExcludeHosts) ?? []
+        volatileParams = try c.decodeIfPresent([String].self, forKey: .volatileParams) ?? []
     }
 
     /// Thai text for the first value outside its range (or not finite); nil when all are valid.

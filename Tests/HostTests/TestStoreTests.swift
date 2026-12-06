@@ -63,6 +63,58 @@ final class TestStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: b.path))
     }
 
+    private func entry(_ id: String, step: String?, url: String = "https://a.com/x") -> RecordedEntry {
+        RecordedEntry(id: id, step: step, method: "GET", url: url, op: nil, vars: nil, status: 200, headers: [:], body: "{}", edited: false)
+    }
+
+    func testDataRoundTripAndMissingIsEmpty() throws {
+        let t = try make()
+        XCTAssertTrue(try store.loadData(bundleId: bundle, testId: t.id).entries.isEmpty)
+        try store.saveData(RecordedData(entries: [entry("d-00000001", step: nil)]), bundleId: bundle, testId: t.id)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id).entries.map(\.id), ["d-00000001"])
+    }
+
+    func testSavePrunesEntriesOfDeletedSteps() throws {
+        var t = try make()
+        t.steps = [Step(id: "s1", action: .press(.up), screenshot: false), Step(id: "s2", action: .press(.down), screenshot: false)]
+        try store.save(t)
+        try store.saveData(RecordedData(entries: [entry("d-00000001", step: nil), entry("d-00000002", step: "s1"),
+                                                   entry("d-00000003", step: "s2")]), bundleId: bundle, testId: t.id)
+        t.steps = [t.steps[0]]
+        try store.save(t)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id).entries.map(\.id), ["d-00000001", "d-00000002"])
+    }
+
+    func testWriteServedSkipsEmptyAndExcluded() throws {
+        let t = try make()
+        XCTAssertNil(try store.writeServed(t))
+        try store.saveData(RecordedData(entries: [entry("d-00000001", step: nil, url: "https://iam.example.com/x"),
+                                                   entry("d-00000002", step: nil)]), bundleId: bundle, testId: t.id)
+        let url = try XCTUnwrap(try store.writeServed(t))
+        let served = try JSONDecoder().decode(ServedData.self, from: Data(contentsOf: url))
+        XCTAssertEqual(served.entries.count, 1)
+    }
+
+    func testDuplicateCopiesDataNotRuns() throws {
+        var t = try make()
+        t.steps = [Step(id: "s1", action: .press(.up), screenshot: true)]
+        try store.save(t)
+        let img = try store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "s1")
+        try FileManager.default.createDirectory(at: img.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: img)
+        try store.saveData(RecordedData(entries: [entry("d-00000001", step: "s1")]), bundleId: bundle, testId: t.id)
+        try store.saveRun(TestRun(id: store.newRunId(), testId: t.id, bundleId: bundle, udid: "U", device: "d", osVersion: "1",
+                                  startedAt: 1, status: .passed, steps: []))
+        let copy = try store.duplicate(bundleId: bundle, id: t.id)
+        XCTAssertNotEqual(copy.id, t.id)
+        XCTAssertEqual(copy.name, "Home (สำเนา)")
+        XCTAssertEqual(copy.steps.map(\.id), ["s1"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try store.stepImageURL(bundleId: bundle, testId: copy.id, stepId: "s1").path))
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: copy.id).entries.count, 1)
+        XCTAssertTrue(try store.listRuns(bundleId: bundle, testId: copy.id).isEmpty)
+        XCTAssertEqual(try store.duplicate(bundleId: bundle, id: t.id).name, "Home (สำเนา 2)")
+    }
+
     func testRejectsPathLikeIds() {
         XCTAssertThrowsError(try store.load(bundleId: "../x", id: "t-00000000")) {
             XCTAssertEqual($0 as? TestStoreError, .invalidId)
