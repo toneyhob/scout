@@ -1,0 +1,116 @@
+import XCTest
+@testable import UITest
+
+final class RecordedDataTests: XCTestCase {
+    private func entry(_ id: String, step: String?, url: String = "https://a.com/x", status: Int = 200) -> RecordedEntry {
+        RecordedEntry(id: id, step: step, method: "GET", url: url, op: nil, vars: nil,
+                      status: status, headers: [:], body: "", edited: false)
+    }
+
+    func testURLKeyDropsVolatileAndSortsQuery() {
+        let a = DataMatch.key(method: "get", url: "https://a.com/x?b=2&ts=9&a=1", graphQL: nil, volatile: DataRules.defaultVolatileParams)
+        let b = DataMatch.key(method: "GET", url: "https://a.com/x?a=1&b=2&ts=10", graphQL: nil, volatile: DataRules.defaultVolatileParams)
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a, "GET https://a.com/x?a=1&b=2")
+    }
+
+    func testGraphQLKeyUsesOperationAndVariables() {
+        let body = #"{"operationName":"Home","query":"query Home { x }","variables":{"b":1,"a":"z"}}"#.data(using: .utf8)
+        XCTAssertEqual(DataMatch.key(method: "POST", url: "https://g.com/graphql", body: body, volatile: []),
+                       #"POST https://g.com/graphql gql:Home {"a":"z","b":1}"#)
+    }
+
+    func testGraphQLOperationFromDocumentWhenNameMissing() {
+        let body = #"{"query":"query Shelf($id: ID) { x }"}"#.data(using: .utf8)
+        let gql = DataMatch.graphQL(body: body)
+        XCTAssertEqual(gql?.op, "Shelf")
+        XCTAssertEqual(gql?.vars, "{}")
+    }
+
+    func testGraphQLKeyIgnoresSecretValues() {
+        let live = #"{"operationName":"Login","variables":{"password":"hunter2","user":"u"}}"#.data(using: .utf8)
+        let gql = DataMatch.graphQL(body: live)!
+        XCTAssertEqual(gql.vars, #"{"password":"<removed>","user":"u"}"#)
+        XCTAssertEqual(DataMatch.key(method: "POST", url: "https://g.com/q", body: live, volatile: []),
+                       DataMatch.key(method: "POST", url: "https://g.com/q", graphQL: gql, volatile: []))
+    }
+
+    func testGraphQLBatchHasNoKey() {
+        XCTAssertNil(DataMatch.key(method: "POST", url: "https://g.com/q", body: #"[{"query":"{x}"}]"#.data(using: .utf8), volatile: []))
+    }
+
+    func testNonGraphQLBodyIsNotPartOfKey() {
+        XCTAssertEqual(DataMatch.key(method: "POST", url: "https://a.com/x", body: Data(#"{"a":1}"#.utf8), volatile: []),
+                       "POST https://a.com/x")
+    }
+
+    func testScrubJSONAtAnyDepthNotGenericToken() {
+        let out = Scrub.json(#"{"a":{"access_token":"s","token":"keep"},"list":[{"otp":"1"}]}"#)
+        XCTAssertTrue(out.contains(#""access_token":"<removed>""#))
+        XCTAssertTrue(out.contains(#""otp":"<removed>""#))
+        XCTAssertTrue(out.contains(#""token":"keep""#))
+        XCTAssertEqual(Scrub.json("not json"), "not json")
+    }
+
+    func testScrubURLAndHeaders() {
+        XCTAssertEqual(Scrub.url("https://a.com/x?refresh_token=abc&q=1"), "https://a.com/x?refresh_token=%3Cremoved%3E&q=1")
+        XCTAssertEqual(Scrub.headers(["authorization": "x", "Content-Type": "application/json", "Content-Length": "9", "Set-Cookie": "c"]),
+                       ["Content-Type": "application/json"])
+    }
+
+    func testScrubbedQueryStillMatchesLiveRequest() {
+        let recorded = Scrub.url("https://a.com/x?otp=123&q=1")
+        XCTAssertEqual(DataMatch.key(method: "GET", url: recorded, graphQL: nil, volatile: []),
+                       DataMatch.key(method: "GET", url: "https://a.com/x?otp=999&q=1", graphQL: nil, volatile: []))
+    }
+
+    func testExcludedHostsUseDefaultsWhenEmpty() {
+        XCTAssertTrue(DataRules.isExcluded(host: "IAM.example.com", list: []))
+        XCTAssertTrue(DataRules.isExcluded(host: "identity-internal-api.example.com", list: []))
+        XCTAssertFalse(DataRules.isExcluded(host: "iam.example.com", list: ["auth."]))
+        XCTAssertFalse(DataRules.isExcluded(host: "graph.example.com", list: []))
+    }
+
+    func testServerRepeatsLastAndStopsWhenOff() {
+        let data = RecordedData(entries: [entry("d-00000001", step: nil, status: 1), entry("d-00000002", step: nil, status: 2)])
+        let server = DataServer(ServedData.make(from: data, excludeHosts: [], volatileParams: []))
+        XCTAssertEqual(server.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 1)
+        XCTAssertEqual(server.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 2)
+        XCTAssertEqual(server.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 2)
+        XCTAssertNil(server.answer(method: "GET", url: "https://a.com/y", body: nil))
+        server.off()
+        XCTAssertNil(server.answer(method: "GET", url: "https://a.com/x", body: nil))
+    }
+
+    func testServerNeverAnswersExcludedHosts() {
+        let data = RecordedData(entries: [entry("d-00000001", step: nil, url: "https://iam.example.com/token")])
+        let served = ServedData.make(from: data, excludeHosts: [], volatileParams: [])
+        XCTAssertTrue(served.entries.isEmpty)
+        XCTAssertNil(DataServer(served).answer(method: "GET", url: "https://iam.example.com/token", body: nil))
+    }
+
+    func testServerLoadReadsServedFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let served = ServedData.make(from: RecordedData(entries: [entry("d-00000001", step: nil)]), excludeHosts: [], volatileParams: [])
+        try JSONEncoder().encode(served).write(to: url)
+        XCTAssertEqual(DataServer.load(contentsOf: url)?.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 200)
+    }
+
+    func testServerLoadRejectsGarbage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        XCTAssertNil(DataServer.load(contentsOf: dir.appendingPathComponent("missing.json")))
+        let bad = dir.appendingPathComponent("bad.json"); try Data("{".utf8).write(to: bad)
+        XCTAssertNil(DataServer.load(contentsOf: bad))
+        let empty = dir.appendingPathComponent("empty.json"); try Data().write(to: empty)
+        XCTAssertNil(DataServer.load(contentsOf: empty))
+    }
+
+    func testMergeKeepsLaunchAndKeptStepsThenNew() {
+        let old = RecordedData(entries: [entry("d-00000001", step: nil), entry("d-00000002", step: "s1"), entry("d-00000003", step: "s2")])
+        let kept = RecordedData.merged(old: old, keptSteps: ["s1"], launch: nil, new: [entry("d-00000004", step: "s9")])
+        XCTAssertEqual(kept.entries.map(\.id), ["d-00000001", "d-00000002", "d-00000004"])
+        let fresh = RecordedData.merged(old: old, keptSteps: [], launch: [entry("d-00000005", step: nil)], new: [])
+        XCTAssertEqual(fresh.entries.map(\.id), ["d-00000005"])
+    }
+}
