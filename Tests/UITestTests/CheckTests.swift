@@ -154,7 +154,7 @@ final class CheckTests: XCTestCase {
     func testSettingsValidation() {
         XCTAssertNil(TestSettings().validationError)
         XCTAssertEqual(TestSettings(stepTimeout: 0).validationError, "Wait for the screen to settle per step must be between 1–120 seconds")
-        XCTAssertEqual(TestSettings(quiet: 9).validationError, "Settled when still for must be between 0.1–5 seconds")
+        XCTAssertEqual(TestSettings(quiet: 9).validationError, "Stillness needed to count as settled must be between 0.1–5 seconds")
         XCTAssertNotNil(TestSettings(quiet: .nan).validationError)
     }
 }
