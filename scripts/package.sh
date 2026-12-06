@@ -61,7 +61,7 @@ Watch the network requests and Firebase events of a tvOS or iOS Simulator app li
 npx $NAME run          # or: npm i -g $NAME && scout run
 \`\`\`
 
-Then open http://127.0.0.1:7420, pick a simulator and an app, and launch it through SCOUT.
+SCOUT opens http://127.0.0.1:7420 in your browser (add --no-open to skip). Pick a simulator and an app, and launch it through SCOUT.
 
 Requires a Mac with Apple silicon and Xcode with the tvOS or iOS Simulator. Run \`scout help\` for all commands.
 MD

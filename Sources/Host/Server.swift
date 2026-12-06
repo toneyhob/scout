@@ -18,6 +18,8 @@ struct ServerOptions {
     var logPath: String?
     /// Where UI tests are stored.
     var testRoot: URL = TestStore.defaultRoot
+    /// Open the web UI in the default browser once the server listens (`scout run` without --no-open).
+    var openBrowser = false
 }
 
 struct Items<T: Codable & Sendable>: ResponseEncodable {
@@ -599,7 +601,15 @@ enum Server {
             // Default maxFrameSize is 16 KB; probe batches carry JSON bodies (up to 1 MB each)
             // and UI snapshots carry 1000 rows, so frames are much larger.
             server: .http1WebSocketUpgrade(webSocketRouter: router, configuration: .init(maxFrameSize: 64 << 20)),
-            configuration: .init(address: .hostname("127.0.0.1", port: opt.port))
+            configuration: .init(address: .hostname("127.0.0.1", port: opt.port)),
+            // Called only once the port is bound, so a port already in use opens nothing.
+            onServerRunning: { _ in
+                guard opt.openBrowser else { return }
+                let open = Process()
+                open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                open.arguments = ["http://127.0.0.1:\(opt.port)"]
+                do { try open.run() } catch { print("[host] couldn't open the browser: \(error)") }
+            }
         )
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
         try await app.runService()

@@ -101,7 +101,7 @@ npm uninstall -g @toneyhob/scout        # uninstall
    ```bash
    scout run
    ```
-2. Open http://127.0.0.1:7420.
+2. SCOUT opens http://127.0.0.1:7420 in your default browser (open it yourself if you ran it with `--no-open`).
 3. Pick a simulator and an app: an app already installed in the simulator, or a build found in DerivedData.
 4. Open "Launch options" and tick "Enable Firebase DebugView" if you also want the SDK's automatic events.
 5. Press **Open with SCOUT** in the device panel on the left, under the app picker. The status card at the top of the panel shows whether the app is connected. SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
@@ -114,7 +114,7 @@ The web UI is in English or Thai: the "EN" / "TH" button at the right of the top
 
 | Command | What it does |
 |---|---|
-| `scout run [options]` | Starts SCOUT (Host and Web UI) at http://127.0.0.1:7420. `scout serve` is the same command |
+| `scout run [options]` | Starts SCOUT (Host and Web UI) at http://127.0.0.1:7420 and opens it in the default browser. `scout serve` is the same command |
 | `scout snapcheck <udid> [--runs 3] [--out build/snap]` | Takes `runs + 1` screenshots of the current screen and compares each with the first, to see whether the screen is stable enough for snapshot tests |
 | `scout diff <a.png> <b.png>` | Compares two screenshots and prints how much differs |
 | `scout stats <file.jsonl> [--from ts] [--to ts]` | Summarises network traffic from a log recorded with `scout run --log`, optionally between two Unix timestamps |
@@ -126,6 +126,7 @@ The web UI is in English or Thai: the "EN" / "TH" button at the right of the top
 | Option | Default | Purpose |
 |---|---|---|
 | `--port <n>` | `7420` | Port for the Web UI, REST and WebSocket. SCOUT listens on 127.0.0.1 only |
+| `--no-open` | opens | Don't open the Web UI in the browser when SCOUT starts |
 | `--builds <dir>` | none (`~/Library/Developer/Xcode/DerivedData` is always searched) | Extra folder to search for simulator `.app` builds. Can be given more than once |
 | `--log <file.jsonl>` | off | Records every message from the probe as JSONL, for `scout stats` |
 | `--web <dir>` | the installed Web UI | Serve the Web UI from another folder (development) |

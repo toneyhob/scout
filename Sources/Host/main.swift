@@ -7,9 +7,10 @@ let usage = """
 scout \(version): network and Firebase inspector for tvOS / iOS Simulator apps
 
 usage:
-  scout run [--port 7420] [--builds <dir>]... [--log file.jsonl] [--web <dir>] [--probe-dir <dir>]
-            [--driver-dir <dir>]
-            start SCOUT, then open http://127.0.0.1:7420 (serve is the same command)
+  scout run [--port 7420] [--no-open] [--builds <dir>]... [--log file.jsonl] [--web <dir>]
+            [--probe-dir <dir>] [--driver-dir <dir>]
+            start SCOUT and open http://127.0.0.1:7420 in the default browser
+            (--no-open leaves the browser alone; serve is the same command)
   scout snapcheck <udid> [--runs 3] [--out dir]
   scout diff <a.png> <b.png>
   scout stats <file.jsonl> [--from ts] [--to ts]
@@ -45,6 +46,7 @@ case "run", "serve":
     opt.driverDir = option("--driver-dir") ?? share?.appendingPathComponent("driver").path ?? opt.driverDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
+    opt.openBrowser = !args.contains("--no-open")
     try await Server.run(opt)
 case "snapcheck" where args.count >= 2:
     try Snapshot.check(udid: args[1], runs: Int(option("--runs") ?? "") ?? 3, outDir: option("--out") ?? "build/snap")
