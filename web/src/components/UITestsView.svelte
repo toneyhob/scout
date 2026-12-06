@@ -82,6 +82,11 @@
     if (step) u.saveChecks(stepId, (step.checks ?? []).filter((c) => c.id !== checkId))
   }
 
+  /** The saved step whose add-check panel is open. */
+  let adding = $state<string | null>(null)
+
+  const NO_SCREEN = 'ยังไม่มีข้อมูลหน้าจอ — กด บันทึกใหม่จากตรงนี้ เพื่อเก็บ'
+
   function rerecord(stepId: string) {
     const n = (u.current?.steps.findIndex((x) => x.id === stepId) ?? -1) + 1
     if (n < 1) return
@@ -146,9 +151,6 @@
         <div class="top">
           <strong class="title">{u.current.name}</strong>
           {#if live}
-            {#if live.connected && live.steps.length && !u.screen}
-              <button class="btn" onclick={() => u.pauseForCheck()} disabled={u.busy}>+ เพิ่ม check</button>
-            {/if}
             <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
           {:else}
             <button class="btn" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>▶ เล่น</button>
@@ -161,9 +163,6 @@
         {#if live}
           <div class="note info">{recText}</div>
           {#if u.leadNote}<div class="note warn">{u.leadNote}</div>{/if}
-        {/if}
-        {#if live && u.screen}
-          <AddCheck n={steps.length} screen={u.screen} />
         {/if}
         <div class="steps">
           {#each steps as step, i (step.id)}
@@ -181,10 +180,14 @@
                 <span class="pill {st.pill}">{st.text}</span>
               {/if}
               {#if u.current.steps.some((x) => x.id === step.id)}
+                <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : NO_SCREEN}>+ เพิ่ม check</button>
                 <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
               {/if}
               <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
             </div>
+            {#if adding === step.id && !locked}
+              <div class="adding"><AddCheck n={i + 1} stepId={step.id} onclose={() => (adding = null)} /></div>
+            {/if}
             {#each step.checks ?? [] as c (c.id)}
               {@const saved = !!u.current.steps.some((x) => x.id === step.id)}
               <div class="check">
@@ -246,7 +249,8 @@
   .title { flex: 1 1 200px; min-width: 0; word-break: break-all; }
   .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
   .step { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
-  .step:has(+ .check) { border-bottom: 0; }
+  .step:has(+ .check), .step:has(+ .adding) { border-bottom: 0; }
+  .adding { padding: 0 12px 8px; }
   .check { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 0 12px 8px 56px; border-bottom: 1px solid var(--ink-100); }
   .check:has(+ .check) { border-bottom: 0; }
   .check .desc { color: var(--fg-2); }

@@ -1,9 +1,27 @@
 <script lang="ts">
+  import { api as host } from '../lib/api'
   import { eventText } from '../lib/format'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { AXNode, Check, CheckKind, PauseAnswer } from '../lib/types'
+  import type { AXNode, Check, CheckKind, StepScreen } from '../lib/types'
 
-  let { n, screen }: { n: number; screen: PauseAnswer } = $props()
+  let { n, stepId, onclose }: { n: number; stepId: string; onclose: () => void } = $props()
+
+  const EMPTY: StepScreen = { snapshot: null, focused: null, requests: [], events: [] }
+  let loaded = $state<StepScreen | null>(null)
+  let loadError = $state('')
+  const screen = $derived(loaded ?? EMPTY)
+
+  // Fetched once per open panel: the component is created when the panel opens.
+  $effect(() => {
+    const t = u.current
+    if (!t) return
+    host.tests.stepScreen(t.bundleId, t.id, stepId).then((r) => (loaded = r), (e) => (loadError = e instanceof Error ? e.message : String(e)))
+  })
+
+  async function add() {
+    const c = build()
+    if (c && (await u.addCheckTo(stepId, c))) onclose()
+  }
 
   type Pick = { type: 'node'; i: number } | { type: 'request'; i: number } | { type: 'noErrors' } | { type: 'event'; i: number }
 
@@ -28,7 +46,7 @@
     })
   })
 
-  const requestText = (r: PauseAnswer['requests'][number]) => `${r.method ?? ''} ${r.op ?? r.path ?? ''} ${r.status ?? r.error ?? ''}`.trim()
+  const requestText = (r: StepScreen['requests'][number]) => `${r.method ?? ''} ${r.op ?? r.path ?? ''} ${r.status ?? r.error ?? ''}`.trim()
 
   let pick = $state<Pick | null>(null)
   let kind = $state<CheckKind>('textIs')
@@ -73,7 +91,14 @@
 
 <section class="panel" aria-label="เพิ่ม check">
   <strong>เพิ่ม check ให้ step #{n}</strong>
-
+  {#if loadError}
+    <div class="note err" role="alert">{loadError}</div>
+  {:else if !loaded}
+    <span class="small muted">กำลังโหลด…</span>
+  {:else}
+  <div class="body">
+  <img class="shot" src={host.tests.stepImage(u.current!.bundleId, u.current!.id, stepId)} alt="หน้าจอหลัง step {n}" />
+  <div class="col">
   <h4>บนหน้าจอ</h4>
   {#if screen.snapshot}
     <div class="list">
@@ -122,15 +147,21 @@
       </div>
     {/each}
   {/if}
+  </div>
+  </div>
+  {/if}
 
   <div class="btns">
-    <button class="btn sm primary" onclick={() => u.addCheck(build())} disabled={u.busy || !canAdd}>เพิ่ม</button>
-    <button class="btn sm" onclick={() => u.addCheck(null)} disabled={u.busy}>ยกเลิก</button>
+    <button class="btn sm primary" onclick={add} disabled={u.busy || !loaded || !canAdd}>เพิ่ม</button>
+    <button class="btn sm" onclick={onclose}>ยกเลิก</button>
   </div>
 </section>
 
 <style>
   .panel { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; padding: 12px; }
+  .body { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+  .shot { width: 320px; max-width: 100%; flex: none; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--ink-100); }
+  .col { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
   h4 { margin: 4px 0 0; font-size: 12px; color: var(--fg-3); font-weight: 600; }
   .list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
   .item { min-height: 32px; padding: 2px 10px; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: #fff; cursor: pointer; text-align: left; font-size: 13px; overflow-wrap: anywhere; }

@@ -124,6 +124,8 @@ export interface Step {
   target?: StepTarget
   /** Whether the step's image exists on the Host. */
   screenshot: boolean
+  /** Whether the Host kept the step's screen data, which adding a check needs. False for older steps. */
+  screen: boolean
   ts: number
   checks?: Check[]
 }
@@ -169,8 +171,8 @@ export interface AXSnapshot {
   focus?: Rect
 }
 
-/** The answer to pausing a recording for a check. */
-export interface PauseAnswer {
+/** What the app showed and did during one recorded step. */
+export interface StepScreen {
   snapshot: AXSnapshot | null
   /** The node the Host treats as focused. */
   focused: StepTarget | null
