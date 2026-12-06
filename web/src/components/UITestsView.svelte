@@ -73,7 +73,7 @@
     return `เล่นล่าสุด ${shortDate(shown.finishedAt ?? shown.startedAt)}${dur} · ผ่าน ${passed} ใน ${shown.steps.length}`
   })
 
-  function removeTest(t: TestSummary) {
+  function removeTest(t: { id: string; name: string }) {
     if (window.confirm(`ลบ test "${t.name}"? step รูป และผลการเล่นทั้งหมดจะหายไป กู้คืนไม่ได้`)) u.remove(t.id)
   }
 
@@ -223,6 +223,11 @@
                 <Icon name="play" size={16} />เล่น
               </button>
             {/if}
+            <!-- The card list (and its ⋯ menu) is hidden below 900 px, so the open test gets its own delete button there. -->
+            <button class="icon-btn bordered only-fold" aria-label="ลบ test {u.current.name}" title="ลบ test"
+                    onclick={() => removeTest(u.current!)} disabled={locked}>
+              <Icon name="trash" size={20} />
+            </button>
             <span class="settings" bind:this={settingsWrap}>
               <button bind:this={settingsBtn} class="icon-btn bordered" aria-label="ตั้งค่า test" title="ตั้งค่า test" aria-haspopup="dialog"
                       aria-expanded={settingsOpen} onclick={() => (settingsOpen ? closeSettings(false) : (settingsOpen = true))}>
@@ -338,6 +343,7 @@
   .top > .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
   .icon-btn.bordered { width: 40px; height: 40px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); }
   .settings { position: relative; flex: none; }
+  .only-fold { display: none; color: var(--err-fg); }
   .popover.pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; width: min(480px, 92vw); max-height: calc(100dvh - 200px); overflow-y: auto; font-size: 13px; }
   .scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
   .nosteps { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
@@ -359,6 +365,7 @@
   @media (max-width: 899.98px) {
     .ut { flex: none; }
     .pick { display: flex; }
+    .icon-btn.only-fold { display: grid; }
     .side { display: none; }
     .layout { flex: none; }
     .main, .scroll { flex: none; overflow: visible; }
