@@ -16,8 +16,11 @@ import {
   nodeGroup,
   NODE_GROUPS,
   dataModeText,
+  groupEntries,
+  entryTitle,
+  prettyJson,
 } from '../src/lib/ui.ts'
-import type { RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
+import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
 const summary = (status: RunStatus, id = 'r'): RunSummary => ({
   id,
@@ -197,4 +200,26 @@ test('dataModeText', () => {
   assert.equal(dataModeText(undefined), 'จริง')
   assert.equal(dataModeText('real'), 'จริง')
   assert.equal(dataModeText('recorded'), 'ที่บันทึกไว้')
+})
+
+const entry = (id: string, step: string | null, op: string | null = null): DataEntrySummary => ({
+  id, step, method: 'GET', host: 'a.com', path: '/x', op, status: 200, edited: false, size: 0,
+})
+
+test('groupEntries', () => {
+  const groups = groupEntries([entry('1', null), entry('2', 'b'), entry('3', 'a'), entry('4', 'x')], [{ id: 'a' }, { id: 'b' }])
+  assert.deepEqual(groups.map((g) => g.title), ['การเปิดแอป', 'Step 1', 'Step 2'])
+  assert.deepEqual(groups.map((g) => g.items.map((e) => e.id)), [['1'], ['3'], ['2']])
+  assert.deepEqual(groupEntries([entry('2', 'b')], [{ id: 'a' }, { id: 'b' }]).map((g) => g.title), ['Step 2'])
+})
+
+test('entryTitle', () => {
+  assert.equal(entryTitle(entry('1', null, 'Home')), 'Home')
+  assert.equal(entryTitle(entry('1', null)), 'a.com/x')
+  assert.equal(entryTitle(entry('1', null, '')), 'a.com/x')
+})
+
+test('prettyJson', () => {
+  assert.deepEqual(prettyJson('{"a":1}'), { text: '{\n  "a": 1\n}', ok: true })
+  assert.deepEqual(prettyJson('{'), { text: '{', ok: false })
 })

@@ -5,6 +5,7 @@
   import { recordingText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { RunSummary, TestSummary } from '../lib/types'
+  import DataPanel from './DataPanel.svelte'
   import Icon from './Icon.svelte'
   import RunHistory from './RunHistory.svelte'
   import TestCard from './TestCard.svelte'
@@ -63,6 +64,11 @@
     const passed = shown.steps.filter((x) => x.status === 'passed').length
     return `เล่นล่าสุด ${shortDate(shown.finishedAt ?? shown.startedAt)}${dur} · ผ่าน ${passed} ใน ${shown.steps.length}`
   })
+
+  /** The test whose recorded API data is open. */
+  let dataOf = $state<TestSummary | null>(null)
+  /** Its data cannot change while it records or plays. */
+  const dataLocked = $derived(!!dataOf && (u.recording?.testId === dataOf.id || !!u.run?.queue.includes(dataOf.id)))
 
   function removeTest(t: { id: string; name: string }) {
     if (window.confirm(`ลบ test "${t.name}"? step รูป และผลการเล่นทั้งหมดจะหายไป กู้คืนไม่ได้`)) u.remove(t.id)
@@ -147,7 +153,7 @@
           <li>
             <TestCard test={t} result={u.lastResult(t)} selected={u.current?.id === t.id} {locked} playingStep={playingStep(t)}
                       onopen={() => u.open(t.id)} ondelete={() => removeTest(t)} onduplicate={() => u.duplicate(t)}
-                      ondata={() => {}} />
+                      ondata={() => (dataOf = t)} />
           </li>
         {:else}
           <li class="empty muted">ยังไม่มี test — กด + Test ใหม่</li>
@@ -209,6 +215,11 @@
   </div>
 {/if}
 </div>
+
+{#if dataOf}
+  <DataPanel bundleId={dataOf.bundleId} testId={dataOf.id} name={dataOf.name} locked={dataLocked}
+             onchange={() => u.loadDataCount()} onclose={() => (dataOf = null)} />
+{/if}
 
 <style>
   .ut { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }

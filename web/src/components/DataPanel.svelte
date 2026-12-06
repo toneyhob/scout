@@ -1,0 +1,195 @@
+<script lang="ts">
+  import { api } from '../lib/api'
+  import { entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
+  import type { DataEntrySummary, RecordedEntry, Step } from '../lib/types'
+  import Icon from './Icon.svelte'
+
+  /** The recorded API data of one test: the list grouped by step, and an editor for the chosen response. */
+  let { bundleId, testId, name, locked, onchange, onclose }: {
+    bundleId: string
+    testId: string
+    name: string
+    /** The test is recording or playing: the data can be read, not changed. */
+    locked: boolean
+    /** After an entry was saved or removed. */
+    onchange: () => void
+    onclose: () => void
+  } = $props()
+
+  let dlg = $state<HTMLDialogElement>()
+  let steps = $state<Step[]>([])
+  let entries = $state<DataEntrySummary[]>([])
+  let loaded = $state(false)
+  let error = $state('')
+  let chosen = $state<RecordedEntry | null>(null)
+  let status = $state<number | null>(null)
+  let body = $state('')
+  let saving = $state(false)
+
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+  const groups = $derived(groupEntries(entries, steps))
+  const validStatus = $derived(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
+
+  $effect(() => { dlg?.showModal() })
+  $effect(() => { load(bundleId, testId) })
+
+  async function load(b: string, id: string) {
+    error = ''
+    try {
+      const [t, items] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id)])
+      steps = t.steps
+      entries = items
+    } catch (e) {
+      error = message(e)
+    } finally {
+      loaded = true
+    }
+  }
+
+  async function choose(e: DataEntrySummary) {
+    error = ''
+    try {
+      const full = await api.tests.dataEntry(bundleId, testId, e.id)
+      chosen = full
+      status = full.status
+      body = prettyJson(full.body).text
+    } catch (err) {
+      error = message(err)
+    }
+  }
+
+  async function save() {
+    if (!chosen || !validStatus) return
+    if (!prettyJson(body).ok && !window.confirm('body ไม่ใช่ JSON ที่ถูกต้อง — บันทึกต่อไหม')) return
+    saving = true
+    error = ''
+    try {
+      await api.tests.saveEntry(bundleId, testId, chosen.id, { status: status!, body })
+      const id = chosen.id
+      entries = await api.tests.data(bundleId, testId)
+      chosen = { ...chosen, status: status!, body, edited: true }
+      if (!entries.some((e) => e.id === id)) chosen = null
+      onchange()
+    } catch (e) {
+      error = message(e)
+    } finally {
+      saving = false
+    }
+  }
+
+  async function remove() {
+    if (!chosen || !window.confirm('ลบรายการนี้? คำขอนี้จะไปเรียก API จริงแทน')) return
+    saving = true
+    error = ''
+    try {
+      await api.tests.removeEntry(bundleId, testId, chosen.id)
+      chosen = null
+      entries = await api.tests.data(bundleId, testId)
+      onchange()
+    } catch (e) {
+      error = message(e)
+    } finally {
+      saving = false
+    }
+  }
+</script>
+
+<!-- A click on the scrim (the dialog itself, outside the panel) closes it, as Esc does. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<dialog bind:this={dlg} aria-label="ข้อมูล API ของ {name}" onclose={onclose} onclick={(e) => { if (e.target === dlg) dlg?.close() }}>
+  <div class="panel">
+    <div class="bar">
+      <strong class="title">ข้อมูล API · {name}</strong>
+      <button class="icon-btn" aria-label="ปิด" title="ปิด" onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
+    </div>
+    {#if error}<div class="note err" role="alert">{error}</div>{/if}
+    {#if loaded && !entries.length}
+      <p class="empty muted">ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test เพื่อเก็บข้อมูล API</p>
+    {:else if loaded}
+      <div class="body">
+        <div class="list">
+          {#each groups as g (g.title)}
+            <section>
+              <h3 class="small muted">{g.title}</h3>
+              <ul>
+                {#each g.items as e (e.id)}
+                  <li>
+                    <button class="row" class:selected={chosen?.id === e.id} aria-current={chosen?.id === e.id ? 'true' : undefined}
+                            onclick={() => choose(e)}>
+                      <span class="pill mono {methodTone(e.method)}">{e.method}</span>
+                      <span class="name mono" title={e.host + e.path}>{entryTitle(e)}</span>
+                      <span class="pill mono {statusTone(e.status)}">{e.status}</span>
+                      {#if e.edited}<span class="pill neutral">แก้แล้ว</span>{/if}
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </section>
+          {/each}
+        </div>
+        <div class="editor">
+          {#if chosen}
+            <div class="url mono small muted" title={chosen.url}>{chosen.method} {chosen.url}</div>
+            <label class="lbl">
+              <span>status</span>
+              <input class="field mono status" type="number" min="100" max="599" step="1" bind:value={status} disabled={locked} />
+            </label>
+            <label class="lbl grow">
+              <span>body</span>
+              <textarea class="field mono" bind:value={body} disabled={locked} spellcheck="false"></textarea>
+            </label>
+            <div class="btns">
+              <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>บันทึก</button>
+              <button class="btn sm" onclick={remove} disabled={locked || saving}>ให้เรียกจริงแทน</button>
+            </div>
+          {:else}
+            <p class="pick muted small">เลือกรายการทางซ้ายเพื่อดูหรือแก้ response</p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </div>
+</dialog>
+
+<style>
+  dialog {
+    position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+    margin: 0; padding: 24px; border: 0; background: var(--scrim); color: var(--text-1);
+  }
+  dialog[open] { display: flex; align-items: center; justify-content: center; }
+  dialog::backdrop { background: transparent; }
+  .panel {
+    display: flex; flex-direction: column; gap: 8px;
+    width: min(1200px, 100%); height: min(800px, 100%); padding: 8px 12px 12px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-pop);
+    animation: panel-in 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  @keyframes panel-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+  .empty { margin: auto; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 2fr) 3fr; gap: 12px; }
+  .list { min-height: 0; overflow: auto; border-right: 1px solid var(--border); padding-right: 8px; }
+  h3 { margin: 8px 0 4px; font-weight: 600; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  .row {
+    display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 4px 8px;
+    border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-1); text-align: left; cursor: pointer;
+  }
+  .row:hover:not(.selected) { background: var(--surface-raised); }
+  .row.selected { background: var(--accent-soft); }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .pill { flex: none; font-size: 11px; font-weight: 600; }
+  .editor { min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+  .status { width: 120px; }
+  .grow { flex: 1; min-height: 0; }
+  .grow textarea { flex: 1; min-height: 160px; resize: none; font-size: 12px; }
+  .btns { display: flex; gap: 8px; }
+  .pick { margin: auto; }
+  @media (max-width: 760px) {
+    .body { grid-template-columns: 1fr; grid-template-rows: minmax(160px, 1fr) 2fr; }
+    .list { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; }
+  }
+</style>

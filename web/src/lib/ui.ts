@@ -1,4 +1,4 @@
-import type { DataMode, RunStep, RunSummary, Step, TestRun } from './types'
+import type { DataEntrySummary, DataMode, RunStep, RunSummary, Step, TestRun } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
 export type MethodTone = 'get' | 'write' | 'neutral'
@@ -141,4 +141,25 @@ export function nodeGroup(traits: number): NodeGroup {
 
 export function dataModeText(mode?: DataMode): string {
   return mode === 'recorded' ? 'ที่บันทึกไว้' : 'จริง'
+}
+
+/** Recorded entries grouped as the panel lists them: the launch first, then each step in order. Entries of steps
+ *  the test no longer has are dropped; empty groups are left out. */
+export function groupEntries(entries: DataEntrySummary[], steps: { id: string }[]): { title: string; items: DataEntrySummary[] }[] {
+  const groups = [{ title: 'การเปิดแอป', items: entries.filter((e) => e.step == null) }]
+  steps.forEach((s, i) => groups.push({ title: `Step ${i + 1}`, items: entries.filter((e) => e.step === s.id) }))
+  return groups.filter((g) => g.items.length)
+}
+
+export function entryTitle(e: DataEntrySummary): string {
+  return e.op || e.host + e.path
+}
+
+/** Two-space JSON when the text parses; otherwise the text as it is. */
+export function prettyJson(text: string): { text: string; ok: boolean } {
+  try {
+    return { text: JSON.stringify(JSON.parse(text), null, 2), ok: true }
+  } catch {
+    return { text, ok: false }
+  }
 }
