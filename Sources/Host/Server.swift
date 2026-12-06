@@ -144,9 +144,10 @@ struct LauncherRelauncher: AppRelauncher {
     let hub: Hub
     let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
 
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws {
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
         let launched = try await launch(LaunchRequest(udid: udid, bundleId: bundleId, appPath: nil, clear: false,
-                                                      firebaseDebug: firebaseDebug))
+                                                      firebaseDebug: firebaseDebug, recordBodies: recordBodies,
+                                                      dataFile: dataFile?.path))
         let deadline = ContinuousClock.now + .seconds(15)
         var probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
         // The old run's probe can still be connected for a moment; wait for the new pid.

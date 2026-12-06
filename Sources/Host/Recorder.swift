@@ -168,6 +168,8 @@ actor Recorder {
         tookOver = true
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
         onChange(state)
+        // The lead-in may have played on recorded data; record what the real API answers.
+        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.data.off")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
     }

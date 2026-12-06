@@ -563,7 +563,7 @@ final class RecorderTests: XCTestCase {
     func testTakeOverKeepsPrefix() async throws {
         try saveSteps(3)
         try await takeOver(keep: 1)
-        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start"])
+        XCTAssertEqual(link.sent, ["cmd.data.off", "cmd.ax.enable", "cmd.record.start"])
         let s = await recorder.state
         XCTAssertEqual(s?.connected, true)
         XCTAssertEqual(s?.keep, 1)

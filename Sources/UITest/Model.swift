@@ -292,14 +292,17 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var requests: [RunRequest]
     public var events: [String]
     public var checks: [CheckResult]
+    /// Recorded mode: requests the recorded data did not answer that then failed on the real API.
+    public var dataMisses: [RunRequest]
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
                 settled: Bool = true, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
                 actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
-                checks: [CheckResult] = []) {
+                checks: [CheckResult] = [], dataMisses: [RunRequest] = []) {
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
         self.settled = settled; self.screenshot = screenshot; self.error = error; self.expected = expected
         self.actual = actual; self.requests = requests; self.events = events; self.checks = checks
+        self.dataMisses = dataMisses
     }
 
     public init(from decoder: Decoder) throws {
@@ -316,6 +319,7 @@ public struct RunStep: Codable, Sendable, Equatable {
         requests = try c.decode([RunRequest].self, forKey: .requests)
         events = try c.decode([String].self, forKey: .events)
         checks = try c.decodeIfPresent([CheckResult].self, forKey: .checks) ?? []
+        dataMisses = try c.decodeIfPresent([RunRequest].self, forKey: .dataMisses) ?? []
     }
 }
 

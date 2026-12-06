@@ -62,7 +62,8 @@ extension Hub: ReplaySignals {
 protocol AppRelauncher: Sendable {
     /// Terminates and launches the app through SCOUT. Returns once the new probe said `hello` with `replay`
     /// and has been sent `cmd.ax.enable` and `cmd.watch.start`; throws `.appDidNotConnect` or `.probeTooOld`.
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws
+    /// `dataFile` is the served file the probe answers from (Recorded mode); `recordBodies` asks for whole API bodies.
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws
 }
 
 enum RunnerError: Error {
@@ -216,8 +217,18 @@ actor Runner {
         }
         onUpdate(run)
 
+        var dataFile: URL?
+        if s.dataMode == .recorded {
+            do {
+                dataFile = try store.writeServed(test)
+            } catch {
+                return finish(&run, .error, error: "เขียนข้อมูลที่บันทึกไว้ไม่สำเร็จ", save: save, onUpdate: onUpdate)
+            }
+        }
         do {
-            try await launcher.relaunch(udid: udid, bundleId: test.bundleId, firebaseDebug: firebaseDebug)
+            // A lead-in is followed by recording, which keeps whole API bodies.
+            try await launcher.relaunch(udid: udid, bundleId: test.bundleId, firebaseDebug: firebaseDebug,
+                                        dataFile: dataFile, recordBodies: leadSteps != nil)
         } catch {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }
@@ -270,6 +281,13 @@ actor Runner {
             let final: (requests: [RunRequest], events: [RunEvent])
             if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: since, to: now()) }
             result.requests = final.requests
+            if s.dataMode == .recorded {
+                // Unserved calls that failed for real: what the recorded data is missing.
+                result.dataMisses = final.requests.filter {
+                    $0.served != true && !DataRules.isExcluded(host: $0.host ?? "", list: s.dataExcludeHosts)
+                        && (($0.status ?? 0) >= 400 || $0.error != nil)
+                }
+            }
             result.events = final.events.map(\.name)
             result.status = result.error == nil ? .passed : .failed
 

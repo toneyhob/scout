@@ -58,14 +58,16 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
 
 final class FakeLauncher: AppRelauncher, @unchecked Sendable {
     private let lock = NSLock()
-    private var _calls = 0
+    private var _launches: [(dataFile: URL?, recordBodies: Bool)] = []
     private var _onRelaunch: (@Sendable () async -> Void)?
     let error: Error?
     init(error: Error? = nil) { self.error = error }
-    var calls: Int { lock.withLock { _calls } }
+    var calls: Int { lock.withLock { _launches.count } }
+    /// The data file and whole-bodies flag of every relaunch, in order.
+    var launches: [(dataFile: URL?, recordBodies: Bool)] { lock.withLock { _launches } }
     func set(onRelaunch: @escaping @Sendable () async -> Void) { lock.withLock { _onRelaunch = onRelaunch } }
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool) async throws {
-        lock.withLock { _calls += 1 }
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
+        lock.withLock { _launches.append((dataFile, recordBodies)) }
         if let hook = lock.withLock({ _onRelaunch }) { await hook() }
         if let error { throw error }
     }
@@ -761,5 +763,66 @@ final class RunnerTests: XCTestCase {
             XCTFail("expected busy")
         } catch RunnerError.busy {}
         try await waitForEnd(log)
+    }
+
+    // MARK: Recorded data
+
+    private func recordedTest(_ steps: [Step]) throws -> UITestCase {
+        var s = small
+        s.dataMode = .recorded
+        let t = try makeTest(steps, settings: s)
+        try store.save(t)
+        try store.saveData(RecordedData(entries: [RecordedEntry(id: "d-00000001", step: nil, method: "GET", url: "https://a.com/x",
+                                                                op: nil, vars: nil, status: 200, headers: [:], body: "{}",
+                                                                edited: false)]),
+                           bundleId: bundle, testId: t.id)
+        return t
+    }
+
+    func testRecordedTestPassesServedFile() async throws {
+        let test = try recordedTest([step("a", .down)])
+        let launcher = FakeLauncher()
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .passed)
+        let file = try XCTUnwrap(launcher.launches.first?.dataFile)
+        let served = try JSONDecoder().decode(ServedData.self, from: Data(contentsOf: file))
+        XCTAssertEqual(served.entries.map(\.key), ["GET https://a.com/x"])
+    }
+
+    func testRealTestAfterRecordedGetsNoDataFile() async throws {
+        let recorded = try recordedTest([step("a", .down)])
+        let real = try makeTest([step("b", .up)])
+        let launcher = FakeLauncher(), log = RunProgressLog()
+        try await startQueue(makeRunner(launcher: launcher), [recorded, real], factory: FakeDriverFactory(), log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(launcher.launches.count, 2)
+        XCTAssertNotNil(launcher.launches[0].dataFile)
+        XCTAssertNil(launcher.launches[1].dataFile)
+    }
+
+    func testLeadInAsksForWholeBodies() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let launcher = FakeLauncher()
+        _ = try await runLead(makeRunner(launcher: launcher), test, steps: 1, factory: FakeDriverFactory())
+        _ = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(launcher.launches.map(\.recordBodies), [true, false])
+    }
+
+    func testDataMissesListUnservedFailedRequests() async throws {
+        let requests = [
+            RunRequest(method: "GET", host: "a.com", path: "/served", status: 500, served: true),
+            RunRequest(method: "GET", host: "a.com", path: "/missing", status: 404),
+            RunRequest(method: "POST", host: "iam.example.com", path: "/token", status: 401),
+            RunRequest(method: "GET", host: "a.com", path: "/ok", status: 200),
+        ]
+        signals.set(activity: (requests, []))
+        let recorded = await play(try recordedTest([step("a", .down)]), driver: FakeDriver())
+        XCTAssertEqual(recorded.steps[0].dataMisses.map(\.path), ["/missing"])
+
+        let real = await play(try makeTest([step("a", .down)]), driver: FakeDriver())
+        XCTAssertEqual(real.steps[0].dataMisses, [])
     }
 }
