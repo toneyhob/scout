@@ -1,4 +1,4 @@
-import type { Check, Detail, Row, RunStatus, Step, StepStatus, StepTarget } from './types'
+import type { Check, Detail, Row, RunStatus, Step, StepTarget } from './types'
 
 export const SENSITIVE = new Set([
   'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-access-token',
@@ -101,16 +101,6 @@ export const RUN_STATUS: Record<RunStatus, { text: string; pill: string }> = {
   failed: { text: 'ไม่ผ่าน', pill: 'err' },
   error: { text: 'เล่นไม่ได้', pill: 'err' },
   stopped: { text: 'หยุด', pill: 'muted' },
-}
-
-/** A passed step that never went quiet is amber `ยังไม่นิ่ง`. */
-export function stepStatus(s: { status: StepStatus; settled: boolean }): { text: string; pill: string } {
-  switch (s.status) {
-    case 'passed': return s.settled ? { text: 'ผ่าน', pill: 'ok' } : { text: 'ยังไม่นิ่ง', pill: 'warn' }
-    case 'failed': return { text: 'ไม่ผ่าน', pill: 'err' }
-    case 'skipped': return { text: 'ข้าม', pill: 'muted' }
-    case 'pending': return { text: 'รอ', pill: 'muted' }
-  }
 }
 
 export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })

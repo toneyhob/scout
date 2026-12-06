@@ -69,12 +69,13 @@ export function joinRun(
   return { rows, stale }
 }
 
-export type StepNode = 'number' | 'pending' | 'playing' | 'passed' | 'unsettled' | 'failed' | 'skipped'
+export type StepNode = 'number' | 'missing' | 'pending' | 'playing' | 'passed' | 'unsettled' | 'failed' | 'skipped'
 
-/** A step's timeline node: its number with no run, else its result in the run. `current` marks the step being played. */
+/** A step's timeline node: its number with no run, `missing` when the run has no result for it (the test changed
+ *  after the run), else its result in the run. `current` marks the step being played. */
 export function stepNode(result: RunStep | undefined, hasRun: boolean, current = false): StepNode {
   if (!hasRun) return 'number'
-  if (!result) return 'pending'
+  if (!result) return 'missing'
   switch (result.status) {
     case 'pending': return current ? 'playing' : 'pending'
     case 'passed': return result.settled ? 'passed' : 'unsettled'

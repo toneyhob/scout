@@ -45,6 +45,7 @@
   type Node = StepNode | 'record'
   const NODE: Record<Node, { glyph: string; label: string }> = {
     number: { glyph: '', label: '' },
+    missing: { glyph: '●', label: 'ไม่มีผลในรอบนี้' },
     pending: { glyph: '●', label: 'รอ' },
     playing: { glyph: '●', label: 'กำลังเล่น' },
     passed: { glyph: '✓', label: 'ผ่าน' },
@@ -342,7 +343,7 @@
     font-size: 13px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
   }
   .node.number { font-size: 12px; font-weight: 600; }
-  .node.pending { color: var(--text-3); font-size: 10px; }
+  .node.pending, .node.missing { color: var(--text-3); font-size: 10px; }
   .node.passed { border-color: var(--ok-fg); background: var(--ok-bg); color: var(--ok-fg); }
   .node.unsettled { border-color: var(--warn-fg); background: var(--warn-bg); color: var(--warn-fg); }
   .node.failed { border-color: var(--err-fg); background: var(--err-bg); color: var(--err-fg); }
@@ -399,12 +400,14 @@
   .traffic summary { cursor: pointer; width: fit-content; }
   .traffic ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; color: var(--text-1b); }
 
-  /* Shown on hover and keyboard focus; opacity (not visibility) keeps the buttons in the tab order. */
+  /* Shown on row hover and while one of the buttons has focus; opacity (not visibility) keeps them in the tab order.
+     Focus elsewhere in the row (chips, an open AddCheck or check edit) does not show them, and neither does hover
+     while such a panel is open, so they never cover the row's first line during that work. */
   .acts {
     position: absolute; top: 6px; right: 8px; z-index: 2; display: flex; gap: 6px; padding: 2px;
     border-radius: var(--radius-md); background: var(--surface); opacity: 0; pointer-events: none; transition: opacity 140ms;
   }
-  .row:hover .acts, .row:focus-within .acts { opacity: 1; pointer-events: auto; }
+  .row:hover:not(:has(.adding, .edit)) .acts, .acts:focus-within { opacity: 1; pointer-events: auto; }
   @media (hover: none) {
     .acts { position: static; grid-column: 2 / -1; flex-wrap: wrap; padding: 0; background: none; opacity: 1; pointer-events: auto; }
   }

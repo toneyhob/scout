@@ -125,7 +125,7 @@ test('stepNode', () => {
   const rs = (status: RunStep['status'], settled = true): RunStep => ({ ...runStep('a'), status, settled })
   assert.equal(stepNode(undefined, false), 'number')
   assert.equal(stepNode(rs('passed'), false), 'number')
-  assert.equal(stepNode(undefined, true), 'pending')
+  assert.equal(stepNode(undefined, true), 'missing')
   assert.equal(stepNode(rs('pending'), true), 'pending')
   assert.equal(stepNode(rs('pending'), true, true), 'playing')
   assert.equal(stepNode(rs('passed'), true), 'passed')
