@@ -2,7 +2,7 @@
   import { uitests as u } from '../lib/uitests.svelte'
   import type { TestSettings, UITestCase } from '../lib/types'
 
-  let { test, locked }: { test: UITestCase; locked: boolean } = $props()
+  let { test, locked, dirty = $bindable(false) }: { test: UITestCase; locked: boolean; dirty?: boolean } = $props()
 
   /** What the Host applies to a test without settings. */
   const DEFAULTS: TestSettings = { stepTimeout: 10, quiet: 0.3, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [] }
@@ -24,6 +24,12 @@
     ignore = st.waitIgnore.join('\n')
   })
 
+  /** Unsaved edits: the popover asks before closing over them. */
+  $effect(() => {
+    const st = test.settings ?? DEFAULTS
+    dirty = NUMBERS.some((n) => draft[n.key] !== st[n.key]) || ignore !== st.waitIgnore.join('\n')
+  })
+
   const valid = $derived(NUMBERS.every((n) => typeof draft[n.key] === 'number'))
 
   function save() {
@@ -32,8 +38,8 @@
   }
 </script>
 
-<details class="settings">
-  <summary>ตั้งค่า</summary>
+<div class="settings">
+  <strong class="head">ตั้งค่า</strong>
   <div class="grid">
     {#each NUMBERS as n (n.key)}
       <label class="lbl">
@@ -50,12 +56,11 @@
     <button class="btn sm primary" onclick={save} disabled={locked || !valid}>บันทึก</button>
     <button class="btn sm" onclick={() => u.saveSettings(null)} disabled={locked}>คืนค่าเริ่มต้น</button>
   </div>
-</details>
+</div>
 
 <style>
-  .settings { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 8px 12px; }
-  summary { cursor: pointer; font-size: 13px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin-top: 8px; }
+  .head { font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px 16px; margin-top: 8px; }
   .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-2); }
   .wide { grid-column: 1 / -1; }
   .btns { display: flex; gap: 8px; margin-top: 8px; }

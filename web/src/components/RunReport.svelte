@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
-  import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
+  import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS, stepStatus } from '../lib/format'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { Check, Step, TestRun, UITestCase } from '../lib/types'
 
@@ -34,11 +34,6 @@
 
 <section class="report">
   <div class="head">
-    <select class="field" aria-label="รอบที่เล่น" value={run.id} onchange={(e) => u.openRun(e.currentTarget.value)}>
-      {#each u.runs.slice(0, 10) as r (r.id)}
-        <option value={r.id}>{shortDate(r.startedAt)} · {RUN_STATUS[r.status].text}</option>
-      {/each}
-    </select>
     <span class="pill {status.pill}">{status.text}</span>
     <span class="small muted">ผ่าน {counts.passed} · ไม่ผ่าน {counts.failed} · ยังไม่นิ่ง {counts.unsettled}</span>
   </div>

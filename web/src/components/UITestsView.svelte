@@ -1,12 +1,15 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import { api } from '../lib/api'
-  import { describeCheck, describeStep, rerecordPrompt, RUN_STATUS, shortDate, stepStatus } from '../lib/format'
+  import { describeCheck, describeStep, rerecordPrompt, shortDate, stepStatus } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { Check, RunStep, TestSummary } from '../lib/types'
+  import type { Check, RunStep, RunSummary, TestSummary } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
+  import Icon from './Icon.svelte'
+  import RunHistory from './RunHistory.svelte'
   import RunReport from './RunReport.svelte'
+  import TestCard from './TestCard.svelte'
   import TestSettings from './TestSettings.svelte'
 
   const isIOS = $derived(s.platform === 'iOS')
@@ -41,10 +44,34 @@
     return name + `กำลังเล่น step ${pending < 0 ? n : pending + 1} จาก ${n}`
   })
 
-  function lastResult(t: TestSummary) {
-    const last = u.lastResult(t)
-    return last ? { ...RUN_STATUS[last.status], ts: last.finishedAt ?? last.startedAt } : null
+  /** The step number a test is on while it plays; undefined for the others. */
+  function playingStep(t: TestSummary): number | undefined {
+    const cur = u.run?.current
+    if (cur?.testId !== t.id) return undefined
+    const pending = cur.steps.findIndex((x) => x.status === 'pending')
+    return pending < 0 ? cur.steps.length : pending + 1
   }
+
+  const liveRun = $derived.by((): RunSummary | undefined => {
+    const t = playing && u.list.find((x) => x.id === u.current?.id)
+    const r = t ? u.lastResult(t) : undefined
+    return r?.status === 'running' ? r : undefined
+  })
+  /** The run the header summary and the history strip point at: the live one while this test plays. */
+  const shown = $derived(u.report && u.current && u.report.testId === u.current.id ? u.report : null)
+  const selectedRunId = $derived(liveRun?.id ?? shown?.id)
+
+  function span(sec: number): string {
+    const s = Math.max(1, Math.round(sec))
+    return s >= 60 ? `${Math.floor(s / 60)} นาที ${s % 60} วินาที` : `${s} วินาที`
+  }
+  const summary = $derived.by(() => {
+    if (u.run) return runText
+    if (!shown) return 'ยังไม่เคยเล่น'
+    const dur = shown.finishedAt ? ` · ${span(shown.finishedAt - shown.startedAt)}` : ''
+    const passed = shown.steps.filter((x) => x.status === 'passed').length
+    return `เล่นล่าสุด ${shortDate(shown.finishedAt ?? shown.startedAt)}${dur} · ผ่าน ${passed} ใน ${shown.steps.length}`
+  })
 
   function removeTest(t: TestSummary) {
     if (window.confirm(`ลบ test "${t.name}"? step รูป และผลการเล่นทั้งหมดจะหายไป กู้คืนไม่ได้`)) u.remove(t.id)
@@ -89,13 +116,54 @@
     if (window.confirm(rerecordPrompt(n))) u.rerecord(stepId)
   }
 
+  /** The settings popover; closing it over unsaved edits asks first. */
+  let settingsOpen = $state(false)
+  let settingsDirty = $state(false)
+  let settingsBtn = $state<HTMLButtonElement>()
+  let settingsWrap = $state<HTMLElement>()
+
+  /** False when the user chose to keep editing. */
+  function closeSettings(refocus: boolean): boolean {
+    if (!settingsOpen) return true
+    if (settingsDirty && !window.confirm('ยังไม่ได้บันทึกการตั้งค่า — ปิดและทิ้งการแก้ไข?')) return false
+    settingsOpen = false
+    if (refocus) settingsBtn?.focus()
+    return true
+  }
+
+  $effect(() => { u.current?.id; untrack(() => { settingsOpen = false }) })
+  $effect(() => {
+    if (!settingsOpen) return
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') closeSettings(true) }
+    // Capture phase: a declined close also stops the click from reaching whatever lies outside.
+    const click = (e: MouseEvent) => {
+      if (settingsWrap?.contains(e.target as Node)) return
+      if (!closeSettings(false)) { e.stopPropagation(); e.preventDefault() }
+    }
+    window.addEventListener('keydown', key)
+    window.addEventListener('click', click, true)
+    return () => { window.removeEventListener('keydown', key); window.removeEventListener('click', click, true) }
+  })
+
   function newTest() {
     const name = window.prompt('ชื่อ test')?.trim()
     if (name) u.create(name)
   }
 </script>
 
-{#if u.run}
+{#snippet actions()}
+  <button class="btn" onclick={newTest} disabled={isIOS || locked}>+ Test ใหม่</button>
+  <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>▶ เล่นทั้งหมด</button>
+{/snippet}
+
+{#snippet record(cls: string)}
+  <button class="btn rec-btn {cls}" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>
+    <Icon name="record" size={16} />บันทึก
+  </button>
+{/snippet}
+
+<div class="ut">
+{#if u.run && !u.current}
   <div class="note info rec">
     <span>{runText}</span>
     <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>■ หยุด</button>
@@ -117,133 +185,164 @@
     <div class="note err" role="alert">{u.error}</div>
   {/if}
 
-  <div class="split">
+  <div class="pick tbar">
+    <select class="field side-select" aria-label="เลือก test" value={u.current?.id ?? ''} onchange={(e) => { if (e.currentTarget.value) u.open(e.currentTarget.value) }}>
+      <option value="" disabled>{u.list.length ? 'เลือก test' : 'ยังไม่มี test'}</option>
+      {#each u.list as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+    </select>
+    {@render actions()}
+  </div>
+
+  <div class="layout">
     <div class="side">
-      <div class="actions">
-        <button class="btn" onclick={newTest} disabled={isIOS || locked}>+ Test ใหม่</button>
-        <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>▶ เล่นทั้งหมด</button>
-      </div>
-      <div class="tests">
+      <div class="actions">{@render actions()}</div>
+      <ul class="tests" aria-label="รายการ test">
         {#each u.list as t (t.id)}
-          {@const last = lastResult(t)}
-          <div class="row">
-            <button class="test" aria-pressed={u.current?.id === t.id} onclick={() => u.open(t.id)}>
-              <span class="label">{t.name}</span>
-              <span class="small muted">{t.stepCount} step · {shortDate(t.updatedAt)}</span>
-              {#if last}
-                <span class="small"><span class="pill {last.pill}">{last.text}</span> <span class="muted">{shortDate(last.ts)}</span></span>
-              {/if}
-            </button>
-            <button class="btn sm" onclick={() => removeTest(t)} disabled={locked} aria-label="ลบ test {t.name}">ลบ</button>
-          </div>
+          <li>
+            <TestCard test={t} result={u.lastResult(t)} selected={u.current?.id === t.id} {locked} playingStep={playingStep(t)}
+                      onopen={() => u.open(t.id)} ondelete={() => removeTest(t)} />
+          </li>
         {:else}
-          <p class="empty muted">ยังไม่มี test — กด + Test ใหม่</p>
+          <li class="empty muted">ยังไม่มี test — กด + Test ใหม่</li>
         {/each}
-      </div>
+      </ul>
     </div>
 
     <div class="main">
       {#if u.current}
-        <div class="top">
-          <strong class="title">{u.current.name}</strong>
-          {#if live}
-            <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
-          {:else}
-            <button class="btn" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>▶ เล่น</button>
-            <button class="btn primary" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>● บันทึก</button>
+        <div class="head">
+          <div class="top">
+            <strong class="title" title={u.current.name}>{u.current.name}</strong>
+            {#if u.run}
+              <button class="btn primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>■ หยุด</button>
+            {:else if live}
+              <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>■ หยุดบันทึก</button>
+            {:else}
+              {@render record('')}
+              <button class="btn primary" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>
+                <Icon name="play" size={16} />เล่น
+              </button>
+            {/if}
+            <span class="settings" bind:this={settingsWrap}>
+              <button bind:this={settingsBtn} class="icon-btn bordered" aria-label="ตั้งค่า test" title="ตั้งค่า test" aria-haspopup="dialog"
+                      aria-expanded={settingsOpen} onclick={() => (settingsOpen ? closeSettings(false) : (settingsOpen = true))}>
+                <Icon name="settings" size={20} />
+              </button>
+              {#if settingsOpen}
+                <div class="popover pop" role="dialog" aria-label="ตั้งค่า test">
+                  <TestSettings test={u.current} {locked} bind:dirty={settingsDirty} />
+                </div>
+              {/if}
+            </span>
+          </div>
+          <div class="small muted summary" aria-live="polite">{summary}</div>
+          {#if !live && (u.runs.length || liveRun)}
+            <RunHistory runs={u.runs} live={liveRun} selectedId={selectedRunId} onselect={(id) => u.openRun(id)} />
           {/if}
         </div>
-        {#if !live}
-          <TestSettings test={u.current} {locked} />
-        {/if}
-        {#if live}
-          <div class="note info">{recText}</div>
-          {#if u.leadNote}<div class="note warn">{u.leadNote}</div>{/if}
-        {/if}
-        <div class="steps">
-          {#each steps as step, i (step.id)}
-            {@const rs = liveSteps.get(step.id)}
-            <div class="step">
-              <span class="mono n">#{i + 1}</span>
-              {#if step.screenshot}
-                <img class="thumb" src={api.tests.stepImage(u.current.bundleId, u.current.id, step.id)} alt="หน้าจอหลัง step {i + 1}" loading="lazy" />
-              {:else}
-                <span class="thumb ph" aria-hidden="true"></span>
-              {/if}
-              <span class="mono desc">{describeStep(step)}</span>
-              {#if rs}
-                {@const st = stepStatus(rs)}
-                <span class="pill {st.pill}">{st.text}</span>
-              {/if}
-              {#if u.current.steps.some((x) => x.id === step.id)}
-                <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : NO_SCREEN}>+ เพิ่ม check</button>
-                <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
-              {/if}
-              <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
-            </div>
-            {#if adding === step.id && !locked}
-              <div class="adding"><AddCheck n={i + 1} stepId={step.id} onclose={() => (adding = null)} /></div>
-            {/if}
-            {#each step.checks ?? [] as c (c.id)}
-              {@const saved = !!u.current.steps.some((x) => x.id === step.id)}
-              <div class="check">
-                {#if editing?.checkId === c.id}
-                  <span class="mono small desc">{describeCheck(c)}</span>
-                  {#if c.kind === 'apiCalled'}
-                    <input class="field mono" aria-label="API" bind:value={editing.api} />
-                  {:else if c.kind === 'eventSent'}
-                    {#each Object.keys(editing.params).sort() as k}
-                      <input class="field mono" aria-label="ค่าของ {k}" placeholder={k} bind:value={editing.params[k]} />
-                    {/each}
-                  {:else}
-                    <input class="field" aria-label="ข้อความที่ต้องการตรวจ" bind:value={editing.text} />
-                  {/if}
-                  <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>บันทึก</button>
-                  <button class="btn sm" onclick={() => (editing = null)}>ยกเลิก</button>
+        <div class="scroll">
+          {#if live}
+            <div class="note info">{recText}</div>
+            {#if u.leadNote}<div class="note warn">{u.leadNote}</div>{/if}
+          {/if}
+          <div class="steps">
+            {#each steps as step, i (step.id)}
+              {@const rs = liveSteps.get(step.id)}
+              <div class="step">
+                <span class="mono n">#{i + 1}</span>
+                {#if step.screenshot}
+                  <img class="thumb" src={api.tests.stepImage(u.current.bundleId, u.current.id, step.id)} alt="หน้าจอหลัง step {i + 1}" loading="lazy" />
                 {:else}
-                  <span class="mono small desc">{describeCheck(c)}</span>
-                  {#if saved}
-                    <button class="btn sm" onclick={() => editCheck(step.id, c)} disabled={locked || !editable(c)}>แก้</button>
-                    <button class="btn sm" onclick={() => removeCheck(step.id, c.id)} disabled={locked}>ลบ</button>
-                  {/if}
+                  <span class="thumb ph" aria-hidden="true"></span>
                 {/if}
+                <span class="mono desc">{describeStep(step)}</span>
+                {#if rs}
+                  {@const st = stepStatus(rs)}
+                  <span class="pill {st.pill}">{st.text}</span>
+                {/if}
+                {#if u.current.steps.some((x) => x.id === step.id)}
+                  <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : NO_SCREEN}>+ เพิ่ม check</button>
+                  <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
+                {/if}
+                <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
+              </div>
+              {#if adding === step.id && !locked}
+                <div class="adding"><AddCheck n={i + 1} stepId={step.id} onclose={() => (adding = null)} /></div>
+              {/if}
+              {#each step.checks ?? [] as c (c.id)}
+                {@const saved = !!u.current.steps.some((x) => x.id === step.id)}
+                <div class="check">
+                  {#if editing?.checkId === c.id}
+                    <span class="mono small desc">{describeCheck(c)}</span>
+                    {#if c.kind === 'apiCalled'}
+                      <input class="field mono" aria-label="API" bind:value={editing.api} />
+                    {:else if c.kind === 'eventSent'}
+                      {#each Object.keys(editing.params).sort() as k}
+                        <input class="field mono" aria-label="ค่าของ {k}" placeholder={k} bind:value={editing.params[k]} />
+                      {/each}
+                    {:else}
+                      <input class="field" aria-label="ข้อความที่ต้องการตรวจ" bind:value={editing.text} />
+                    {/if}
+                    <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>บันทึก</button>
+                    <button class="btn sm" onclick={() => (editing = null)}>ยกเลิก</button>
+                  {:else}
+                    <span class="mono small desc">{describeCheck(c)}</span>
+                    {#if saved}
+                      <button class="btn sm" onclick={() => editCheck(step.id, c)} disabled={locked || !editable(c)}>แก้</button>
+                      <button class="btn sm" onclick={() => removeCheck(step.id, c.id)} disabled={locked}>ลบ</button>
+                    {/if}
+                  {/if}
+                </div>
+              {/each}
+            {:else}
+              <div class="empty muted nosteps">
+                <span>กด บันทึก แล้วใช้รีโมทใน Simulator</span>
+                {#if !live}{@render record('')}{/if}
               </div>
             {/each}
-          {:else}
-            <p class="empty muted">ยังไม่มี step — กด ● บันทึก แล้วกดรีโมตใน Simulator</p>
-          {/each}
+          </div>
+          {#if u.report && u.report.testId === u.current.id && !playing && !live}
+            <RunReport run={u.report} test={u.current} />
+          {/if}
         </div>
-        {#if u.report && u.report.testId === u.current.id && !playing && !live}
-          <RunReport run={u.report} test={u.current} />
-        {/if}
+      {:else if !u.list.length}
+        <div class="empty muted nosteps">
+          <span>ยังไม่มี test — บันทึกการกดรีโมตใน Simulator แล้วเล่นซ้ำเพื่อตรวจว่าผ่านหรือไม่</span>
+          <button class="btn primary" onclick={newTest} disabled={isIOS || locked}><Icon name="plus" size={16} />Test ใหม่</button>
+        </div>
       {:else}
         <p class="empty muted">เลือก test ทางซ้าย หรือสร้างใหม่</p>
       {/if}
     </div>
   </div>
 {/if}
+</div>
 
 <style>
-  .split { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+  .ut { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .layout { flex: 1 1 0; min-height: 0; display: flex; gap: 12px; align-items: stretch; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .actions > .btn { flex: 1 1 auto; }
-  .side { flex: 1 1 210px; max-width: 300px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-  .tests { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); padding: 8px; display: flex; flex-direction: column; gap: 2px; max-height: 480px; overflow-y: auto; }
-  .row { display: flex; gap: 4px; align-items: center; }
-  .test {
-    flex: 1;
-    display: flex; flex-direction: column; align-items: flex-start; min-height: 48px; padding: 4px 8px; justify-content: center;
-    border: 0; border-radius: var(--radius-md); background: transparent; text-align: left; cursor: pointer; min-width: 0;
-  }
-  .test:hover:not([aria-pressed='true']) { background: var(--ink-050); }
-  .test[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); font-weight: 600; }
-  .label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .side { flex: 0 0 240px; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .tests { flex: 1 1 0; min-height: 0; margin: 0; padding: 0 0 48px; list-style: none; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+  .pick { display: none; }
 
-  .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-  .rec { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-  .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .title { flex: 1 1 200px; min-width: 0; word-break: break-all; }
-  .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
+  .main { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .rec { flex: none; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .head { flex: none; display: flex; flex-direction: column; gap: 6px; }
+  .top { display: flex; gap: 8px; align-items: center; }
+  .title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+  .summary { overflow-wrap: anywhere; }
+  .btn.rec-btn { display: inline-flex; align-items: center; gap: 6px; border-color: var(--err-fg); color: var(--err-fg); }
+  .btn.rec-btn:hover:not(:disabled) { border-color: var(--err-fg); background: var(--err-bg); }
+  .top > .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
+  .icon-btn.bordered { width: 40px; height: 40px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); }
+  .settings { position: relative; flex: none; }
+  .popover.pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; width: min(480px, 92vw); max-height: calc(100dvh - 200px); overflow-y: auto; font-size: 13px; }
+  .scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .nosteps { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+
+  .steps { flex: none; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
   .step { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
   .step:has(+ .check), .step:has(+ .adding) { border-bottom: 0; }
   .adding { padding: 0 12px 8px; }
@@ -255,4 +354,13 @@
   .thumb { width: 160px; height: 90px; flex: none; object-fit: cover; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--ink-100); }
   .desc { flex: 1 1 160px; min-width: 0; word-break: break-all; color: var(--fg-1); }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
+
+  /* Below 900 px the list folds into a select above the header; the page scrolls, as the shell does. */
+  @media (max-width: 899.98px) {
+    .ut { flex: none; }
+    .pick { display: flex; }
+    .side { display: none; }
+    .layout { flex: none; }
+    .main, .scroll { flex: none; overflow: visible; }
+  }
 </style>
