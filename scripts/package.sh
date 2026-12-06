@@ -4,6 +4,7 @@
 #   share/scout/probes/{tvos,ios}/ScoutProbe.dylib
 #   share/scout/web                            the built Web UI
 #   share/scout/driver                         the XCUITest source the Host compiles for replay
+#   licenses/                                  the bundled fonts' licenses (SIL OFL 1.1)
 # The CLI finds share/scout next to its own binary, so `npx <name> run` works from any folder.
 # usage: [SCOUT_NPM_NAME=@scope/scout] scripts/package.sh
 set -eu
@@ -37,6 +38,7 @@ codesign --force --sign - "$OUT/bin/scout" "$OUT/bin/libswiftCompatibilitySpan.d
 cp -R web/dist "$OUT/share/scout/web"
 cp -R driver "$OUT/share/scout/driver"
 cp LICENSE "$OUT/"
+cp -R licenses "$OUT/licenses"
 
 cat > "$OUT/package.json" <<JSON
 {
@@ -45,7 +47,7 @@ cat > "$OUT/package.json" <<JSON
   "description": "Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.",
   "keywords": ["ios", "tvos", "simulator", "network", "firebase", "qa", "inspector"],
   "bin": { "scout": "bin/scout" },
-  "files": ["bin", "share"],
+  "files": ["bin", "share", "licenses"],
   "os": ["darwin"],
   "cpu": ["arm64"],
   "license": "MIT"
@@ -64,6 +66,8 @@ npx $NAME run          # or: npm i -g $NAME && scout run
 SCOUT opens http://127.0.0.1:7420 in your browser (add --no-open to skip). Pick a simulator and an app, and launch it through SCOUT.
 
 Requires a Mac with Apple silicon and Xcode with the tvOS or iOS Simulator. Run \`scout help\` for all commands.
+
+SCOUT is MIT licensed. The bundled fonts, IBM Plex Sans Thai and JetBrains Mono, are under the SIL Open Font License 1.1: see \`licenses/\`.
 MD
 
 npm pack "./$OUT" --pack-destination dist >/dev/null

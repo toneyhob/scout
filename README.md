@@ -180,12 +180,17 @@ scripts/package.sh                                # release build of the npm pac
 | `web/` | Web UI (Svelte 5) |
 | `scripts/` | Build the probes, build the npm package, launch an app from the command line |
 | `assets/` | Images used by this README |
+| `licenses/` | Licenses of the bundled fonts |
 
 ## Status
 
 Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step and play on recorded API data. Snapshot checks and export/import are not done yet.
 
 ## Changelog
+
+### 0.2.1
+
+- The package now includes the SIL Open Font License for the bundled fonts (IBM Plex Sans Thai and JetBrains Mono), in `licenses/`
 
 ### 0.2.0
 
@@ -202,3 +207,5 @@ Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS
 ## License
 
 SCOUT is released under the [MIT License](LICENSE). Copyright (c) 2026 Damrongdech.
+
+The web UI bundles the fonts [IBM Plex Sans Thai](licenses/IBM-Plex-Sans-Thai-OFL.txt) and [JetBrains Mono](licenses/JetBrains-Mono-OFL.txt), which are under the SIL Open Font License 1.1.
