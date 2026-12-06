@@ -146,7 +146,8 @@
         {#each u.list as t (t.id)}
           <li>
             <TestCard test={t} result={u.lastResult(t)} selected={u.current?.id === t.id} {locked} playingStep={playingStep(t)}
-                      onopen={() => u.open(t.id)} ondelete={() => removeTest(t)} />
+                      onopen={() => u.open(t.id)} ondelete={() => removeTest(t)} onduplicate={() => u.duplicate(t)}
+                      ondata={() => {}} />
           </li>
         {:else}
           <li class="empty muted">ยังไม่มี test — กด + Test ใหม่</li>

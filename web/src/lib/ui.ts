@@ -1,4 +1,4 @@
-import type { RunStep, RunSummary, Step, TestRun } from './types'
+import type { DataMode, RunStep, RunSummary, Step, TestRun } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
 export type MethodTone = 'get' | 'write' | 'neutral'
@@ -137,4 +137,8 @@ export function nodeGroup(traits: number): NodeGroup {
   if (traits & TRAIT_HEADER) return 'หัวข้อ'
   if (traits & TRAIT_STATIC_TEXT) return 'ข้อความ'
   return 'อื่น ๆ'
+}
+
+export function dataModeText(mode?: DataMode): string {
+  return mode === 'recorded' ? 'ที่บันทึกไว้' : 'จริง'
 }

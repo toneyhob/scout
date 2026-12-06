@@ -25,6 +25,8 @@ class UITests {
   leading = $state(false)
   /** Shown in the recording banner when the steps replayed before a re-record did not pass; cleared when recording stops. */
   leadNote = $state('')
+  /** Recorded responses of the open test. */
+  dataCount = $state(0)
 
   private bundleId = ''
   private udid = ''
@@ -75,6 +77,20 @@ class UITests {
     this.current = t
     this.runs = []
     this.report = null
+    this.dataCount = 0
+    this.loadDataCount()
+  }
+
+  /** Recounts the open test's recorded responses. */
+  async loadDataCount() {
+    const t = this.current
+    if (!t) return
+    try {
+      const items = await api.tests.data(t.bundleId, t.id)
+      if (this.current?.id === t.id) this.dataCount = items.length
+    } catch (e) {
+      this.error = message(e)
+    }
   }
 
   /** Reload the open test's runs and show the newest one. */
@@ -155,6 +171,8 @@ class UITests {
       const next = { ...t, settings }
       await api.tests.save(next)
       this.current = next
+      // The list marks tests that play on recorded data.
+      await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
     }
@@ -171,10 +189,24 @@ class UITests {
       this.leadNote = ''
       if (this.current?.id === t.id) this.current = t
       await this.load(this.bundleId, this.udid)
+      await this.loadDataCount()
     } catch (e) {
       this.error = message(e)
     } finally {
       this.busy = false
+    }
+  }
+
+  /** Copies a test with its steps, settings and data (not its runs), then opens the copy. */
+  async duplicate(t: TestSummary) {
+    if (!this.bundleId || this.recording || this.run) return
+    this.error = ''
+    try {
+      const copy = await api.tests.duplicate(t.bundleId, t.id)
+      await this.load(this.bundleId, this.udid)
+      this.select(copy)
+    } catch (e) {
+      this.error = message(e)
     }
   }
 
@@ -274,6 +306,7 @@ class UITests {
       const bundleId = ended.bundleId
       api.tests.get(bundleId, ended.testId).then((t) => {
         if (this.current?.id === t.id) this.current = t
+        this.loadDataCount()
         return this.load(this.bundleId, this.udid)
       }).catch((e) => (this.error = message(e)))
     }

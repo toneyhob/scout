@@ -48,6 +48,16 @@ final class TestStoreTests: XCTestCase {
         XCTAssertEqual(try store.list(bundleId: "com.unknown"), [])
     }
 
+    func testListSummaryCarriesDataMode() throws {
+        var t = try make()
+        t.settings = TestSettings(dataMode: .recorded)
+        try store.save(t)
+        _ = try make("plain")
+        let modes = Dictionary(uniqueKeysWithValues: try store.list(bundleId: bundle).map { ($0.id, $0.dataMode) })
+        XCTAssertEqual(modes[t.id], .recorded)
+        XCTAssertEqual(modes.values.filter { $0 == .real }.count, 1)
+    }
+
     func testSaveRemovesImagesOfDeletedSteps() throws {
         var t = try make()
         t.steps = [Step(id: "a", action: .press(.up), screenshot: true), Step(id: "b", action: .press(.down), screenshot: true)]

@@ -5,7 +5,7 @@
   import type { RunSummary, TestSummary } from '../lib/types'
   import Icon from './Icon.svelte'
 
-  let { test, result, selected, locked, playingStep, onopen, ondelete }: {
+  let { test, result, selected, locked, playingStep, onopen, ondelete, onduplicate, ondata }: {
     test: TestSummary
     result?: RunSummary
     selected: boolean
@@ -14,6 +14,9 @@
     playingStep?: number
     onopen: () => void
     ondelete: () => void
+    onduplicate: () => void
+    /** Opens the test's recorded API data. */
+    ondata: () => void
   } = $props()
 
   const badge = $derived(testBadge(result))
@@ -55,6 +58,7 @@
       <span class="pill {badge.tone}">{badge.label}{playingStep ? ` step ${playingStep}` : ''}</span>
       {#if result?.status === 'failed'}<span class="small muted">ผ่าน {result.passed} ใน {test.stepCount}</span>{/if}
       {#if ts}<span class="small muted">{shortDate(ts)}</span>{/if}
+      {#if test.dataMode === 'recorded'}<span class="pill neutral">ข้อมูลที่บันทึกไว้</span>{/if}
     </span>
   </button>
   <span class="menu-wrap" bind:this={wrap}>
@@ -64,7 +68,13 @@
     </button>
     {#if menuOpen}
       <div class="menu" role="menu" bind:this={menu} aria-label="เมนู test {test.name}">
-        <button role="menuitem" class="item" onclick={() => { closeMenu(false); ondelete() }}>
+        <button role="menuitem" class="item" onclick={() => { closeMenu(false); ondata() }}>
+          <Icon name="database" size={16} />ข้อมูล API
+        </button>
+        <button role="menuitem" class="item" onclick={() => { closeMenu(false); onduplicate() }}>
+          <Icon name="copy" size={16} />ทำสำเนา
+        </button>
+        <button role="menuitem" class="item danger" onclick={() => { closeMenu(false); ondelete() }}>
           <Icon name="trash" size={16} />ลบ
         </button>
       </div>
@@ -93,14 +103,16 @@
   .pill { font-size: 12px; }
   .menu-wrap { position: absolute; top: 4px; right: 4px; }
   .menu {
-    position: absolute; top: calc(100% + 4px); right: 0; z-index: 6; min-width: 120px; padding: 4px;
+    position: absolute; top: calc(100% + 4px); right: 0; z-index: 6; min-width: 140px; padding: 4px;
     border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-pop);
     animation: menu-in 180ms cubic-bezier(0.2, 0, 0, 1);
   }
   @keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
   .item {
     display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px;
-    border: 0; border-radius: var(--radius-md); background: transparent; color: var(--err-fg); font-size: 13px; cursor: pointer;
+    border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-1); font-size: 13px; cursor: pointer;
   }
-  .item:hover { background: var(--err-bg); }
+  .item:hover { background: var(--surface-raised); }
+  .item.danger { color: var(--err-fg); }
+  .item.danger:hover { background: var(--err-bg); }
 </style>

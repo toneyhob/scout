@@ -35,7 +35,8 @@ struct TestStore: Sendable {
             .sorted { $0.updatedAt > $1.updatedAt }
             .map { t in
                 TestSummary(id: t.id, name: t.name, bundleId: t.bundleId, stepCount: t.steps.count, updatedAt: t.updatedAt,
-                            lastRun: (try? listRuns(bundleId: bundleId, testId: t.id))?.first)
+                            lastRun: (try? listRuns(bundleId: bundleId, testId: t.id))?.first,
+                            dataMode: (t.settings ?? TestSettings()).dataMode)
             }
     }
 

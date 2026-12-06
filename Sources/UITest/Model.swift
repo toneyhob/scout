@@ -250,10 +250,13 @@ public struct TestSummary: Codable, Sendable, Equatable {
     public var stepCount: Int
     public var updatedAt: Double
     public var lastRun: RunSummary?
+    /// The test's data mode, so the list can mark tests that play on recorded data.
+    public var dataMode: DataMode?
 
-    public init(id: String, name: String, bundleId: String, stepCount: Int, updatedAt: Double, lastRun: RunSummary? = nil) {
+    public init(id: String, name: String, bundleId: String, stepCount: Int, updatedAt: Double, lastRun: RunSummary? = nil,
+                dataMode: DataMode? = nil) {
         self.id = id; self.name = name; self.bundleId = bundleId
-        self.stepCount = stepCount; self.updatedAt = updatedAt; self.lastRun = lastRun
+        self.stepCount = stepCount; self.updatedAt = updatedAt; self.lastRun = lastRun; self.dataMode = dataMode
     }
 }
 

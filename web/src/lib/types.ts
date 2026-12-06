@@ -20,6 +20,8 @@ export interface Row {
   op?: string
   cat?: Category
   truncated?: boolean
+  /** Answered by the probe from the test's recorded data. */
+  served?: boolean
   screen?: string
   /** View controller instance of a nav row; the same value means the same screen came back. */
   vc?: string
@@ -189,6 +191,41 @@ export interface TestSettings {
   focusRecheck: number
   /** URL substrings that are not counted as in flight. */
   waitIgnore: string[]
+  /** Missing means real. */
+  dataMode?: DataMode
+  /** Host prefixes never recorded or answered; empty means the Host's defaults. */
+  dataExcludeHosts?: string[]
+  /** Query parameters left out when matching; empty means the Host's defaults. */
+  volatileParams?: string[]
+}
+
+export type DataMode = 'real' | 'recorded'
+
+/** One recorded response as the data list shows it; `step` null is the app's launch. */
+export interface DataEntrySummary {
+  id: string
+  step: string | null
+  method: string
+  host: string
+  path: string
+  op: string | null
+  status: number
+  edited: boolean
+  /** Body length in bytes. */
+  size: number
+}
+
+export interface RecordedEntry {
+  id: string
+  step?: string | null
+  method: string
+  url: string
+  op?: string | null
+  vars?: string | null
+  status: number
+  headers: Record<string, string>
+  body: string
+  edited: boolean
 }
 
 export interface UITestCase {
@@ -212,6 +249,7 @@ export interface TestSummary {
   stepCount: number
   updatedAt: number
   lastRun?: RunSummary
+  dataMode?: DataMode
 }
 
 /** The recording in progress; `steps` are the live session steps, not yet saved into the test's list. */
@@ -236,6 +274,8 @@ export interface RunRequest {
   op?: string
   error?: string
   durationMs?: number
+  /** Answered from the test's recorded data. */
+  served?: boolean
 }
 
 export interface RunStep {
@@ -252,6 +292,8 @@ export interface RunStep {
   requests: RunRequest[]
   events: string[]
   checks?: CheckResult[]
+  /** Recorded mode: calls the recorded data did not answer that then failed on the real API. */
+  dataMisses?: RunRequest[]
 }
 
 export interface RunSummary {

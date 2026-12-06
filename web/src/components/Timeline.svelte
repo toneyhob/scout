@@ -150,6 +150,16 @@
   {:else if result.status === 'passed' || result.status === 'failed'}
     <p class="small muted no-api">ไม่มีการเรียก API ใน step นี้</p>
   {/if}
+  {#if result.dataMisses?.length}
+    <div class="note warn misses">
+      <strong>ไม่มีในข้อมูลที่บันทึกไว้ และเรียกจริงไม่สำเร็จ</strong>
+      <ul class="mono">
+        {#each result.dataMisses as r}
+          <li>{r.method ?? ''} {r.host ?? ''}{r.path ?? ''} {r.status ?? r.error ?? ''}</li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 {/snippet}
 
 <div class="tl">
@@ -404,6 +414,8 @@
 
   .traffic summary { cursor: pointer; width: fit-content; }
   .no-api { margin: 0; }
+  .misses { margin-top: 6px; font-size: 12px; }
+  .misses ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; }
   .traffic ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; color: var(--text-1b); }
 
   /* The last line of the description column, beside the thumbnail, so they never cover the thumbnail or the

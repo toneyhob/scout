@@ -15,6 +15,7 @@ import {
   looksLikeImage,
   nodeGroup,
   NODE_GROUPS,
+  dataModeText,
 } from '../src/lib/ui.ts'
 import type { RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -190,4 +191,10 @@ test('nodeGroup', () => {
   assert.equal(nodeGroup(0x2), 'ลิงก์')
   assert.equal(nodeGroup(0x0), 'อื่น ๆ')
   assert.deepEqual(NODE_GROUPS, ['ปุ่ม', 'ลิงก์', 'หัวข้อ', 'ข้อความ', 'อื่น ๆ'])
+})
+
+test('dataModeText', () => {
+  assert.equal(dataModeText(undefined), 'จริง')
+  assert.equal(dataModeText('real'), 'จริง')
+  assert.equal(dataModeText('recorded'), 'ที่บันทึกไว้')
 })

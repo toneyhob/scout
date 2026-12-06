@@ -123,7 +123,7 @@
               <span class="ts mono">{time(r.ts)}</span>
               <span><span class="pill mono {methodTone(r.method)}">{r.method}</span></span>
               <span><span class="pill mono {statusTone(r.status, r.error)}">{statusText(r)}</span></span>
-              <span class="url mono" title={r.url}>{#if showHost}<span class="host">{r.host}</span>{/if}<span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
+              <span class="url mono" title={r.url}>{#if r.served}<span class="pill neutral served">บันทึกไว้</span>{/if}{#if showHost}<span class="host">{r.host}</span>{/if}<span class="path">{r.path}</span>{#if r.op}<span class="op">{r.op}</span>{/if}</span>
               <span class="dur mono">
                 <span class="track"><i class:fail={statusTone(r.status, r.error) === 'err'} style:width="{durationWidth(r.durationMs, slowest)}%"></i></span>
                 <span class="num">{duration(r.durationMs)}</span>
@@ -163,6 +163,7 @@
   .pill { font-size: 11px; font-weight: 600; }
   /* The host is the quieter part; the path is what QA reads. */
   .url { display: flex; align-items: baseline; }
+  .served { flex: none; margin-right: 6px; font-family: var(--font); font-size: 11px; }
   .host { flex: 0 1 auto; max-width: 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
   .path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-1); font-weight: 500; }
   .op {

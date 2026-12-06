@@ -1,4 +1,4 @@
-import type { AppBuild, AppStatus, Detail, InstalledApp, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
+import type { AppBuild, AppStatus, DataEntrySummary, Detail, InstalledApp, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -54,6 +54,17 @@ export const api = {
     run: (bundleId: string, id: string, runId: string) => request<TestRun>(`${testPath(bundleId, id)}/runs/${enc(runId)}`),
     runImage: (bundleId: string, id: string, runId: string, stepId: string) =>
       `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}`,
+    /** Recorded responses in request order. */
+    data: (bundleId: string, id: string) =>
+      request<{ items: DataEntrySummary[] }>(`${testPath(bundleId, id)}/data`).then((r) => r.items),
+    dataEntry: (bundleId: string, id: string, entryId: string) =>
+      request<RecordedEntry>(`${testPath(bundleId, id)}/data/${enc(entryId)}`),
+    saveEntry: (bundleId: string, id: string, entryId: string, edit: { status: number; body: string }) =>
+      request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { ...post(edit), method: 'PUT' }),
+    /** The request goes to the real API from then on. */
+    removeEntry: (bundleId: string, id: string, entryId: string) =>
+      request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { method: 'DELETE' }),
+    duplicate: (bundleId: string, id: string) => request<UITestCase>(`${testPath(bundleId, id)}/duplicate`, { method: 'POST' }),
   },
   record: {
     /** Answers `{ leadFailed, from }` when recording started although replaying the steps in front failed;
