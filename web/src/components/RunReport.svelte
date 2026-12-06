@@ -109,7 +109,7 @@
 <style>
   .report { display: flex; flex-direction: column; gap: 8px; }
   .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .rows { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
+  .rows { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
   .row { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
   .row:last-child { border-bottom: 0; }
   .line { display: flex; gap: 12px; align-items: center; }
@@ -118,7 +118,7 @@
   .desc { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--fg-1); }
   .dur { width: 64px; flex: none; text-align: right; }
   .check { margin-left: 44px; display: flex; flex-direction: column; gap: 4px; }
-  .check.bad > span { color: var(--err, #b42318); }
+  .check.bad > span { color: var(--err-fg); }
   .check .fail { margin-left: 0; }
   .fail { margin-left: 44px; }
   details { margin-left: 44px; }

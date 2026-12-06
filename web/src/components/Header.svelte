@@ -20,8 +20,8 @@
 
 <style>
   header {
-    background: var(--night-blue);
-    color: #fff;
+    background: var(--topbar-bg);
+    color: var(--topbar-fg);
     padding: 12px 20px;
     display: flex;
     flex-wrap: wrap;
@@ -39,8 +39,8 @@
     border: 0;
     border-radius: var(--radius-md);
     background: transparent;
-    color: #fff;
+    color: var(--topbar-fg);
     cursor: pointer;
   }
-  .toggle:hover { background: rgba(255, 255, 255, 0.12); }
+  .toggle:hover { background: var(--topbar-hover); }
 </style>

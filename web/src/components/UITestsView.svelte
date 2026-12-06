@@ -247,7 +247,7 @@
   .rec { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .title { flex: 1 1 200px; min-width: 0; word-break: break-all; }
-  .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
+  .steps { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
   .step { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--ink-100); }
   .step:has(+ .check), .step:has(+ .adding) { border-bottom: 0; }
   .adding { padding: 0 12px 8px; }

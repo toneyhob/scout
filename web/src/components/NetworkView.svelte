@@ -257,7 +257,7 @@
   .spacer { flex-grow: 1; }
   .errors { font-weight: 600; }
   .errors.has { border-color: var(--err-line); background: var(--err-bg); color: var(--err-fg); }
-  .errors[aria-pressed='true'] { border-color: var(--err-fg); background: var(--err-fg); color: #fff; }
+  .errors[aria-pressed='true'] { border-color: var(--err-fg); background: var(--err-fg); color: var(--err-bg); }
 
   .split { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
   .hosts {

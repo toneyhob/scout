@@ -106,7 +106,7 @@
     padding: 10px 12px;
     border-radius: var(--radius-lg);
     border: 1px solid var(--ink-200);
-    background: #fff;
+    background: var(--surface);
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -124,8 +124,8 @@
   .status { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--fg-2); }
   /* The dot marks the probe connection state, always next to its text; no glow, no pulse. */
   .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-300); }
-  .dot.connected { background: #1f9d5c; }
-  .dot.running { background: #e59400; }
+  .dot.connected { background: var(--dot-connected); }
+  .dot.running { background: var(--dot-running); }
   /* When the sidebar wraps above the inspector (Simulator.app beside a half-width browser),
      lay the cards side by side so Network stays near the top. */
   @media (max-width: 900px) {

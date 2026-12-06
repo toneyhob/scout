@@ -1,46 +1,133 @@
-/* SCOUT design tokens, as used by the SCOUT demo (Phase 1).
-   Light only: the CI guide defines a light UI with night-blue as the one dark surface (the top bar).
-   Brand blue is the single accent: primary action, selected state, screen separators.
-   Red / amber / green appear only where they mark a real status. */
+/* SCOUT design tokens. Light is the brand palette; dark is a developer-tool theme with the same accents.
+   Components use these semantic tokens only; raw colours live in this block and nowhere else.
+   `data-theme` on <html> picks the set (index.html sets it before first paint).
+   Fonts come from the @fontsource packages imported in main.ts (SIL OFL 1.1, self-hosted in dist, no CDN). */
 :root {
   color-scheme: light;
 
-  --brand-blue: #1737c8;
-  --brand-blue-hover: #1229a8;
-  --sky-blue: #0090ff;
-  --night-blue: #00103c;
-  --air: #9be8be;
+  --bg-page: #f8f9fc;
+  --surface: #ffffff;
+  --surface-raised: #f2f4fa;
+  --border: #e3e6f0;
+  --border-strong: #c6cbdc;
+  --text-1: #00103c;
+  --text-1b: #1b2a5c;
+  --text-2: #4a5680;
+  /* Marks only (icons, dots), never body text: 3.07:1 on the surface. */
+  --text-3: #8a92b2;
+  --topbar-bg: #00103c;
+  --topbar-fg: #ffffff;
+  --topbar-hover: rgba(255, 255, 255, 0.12);
 
-  --ink-700: #1b2a5c;
-  --ink-500: #4a5680;
-  --ink-400: #8a92b2;
-  --ink-300: #c6cbdc;
-  --ink-200: #e3e6f0;
-  --ink-100: #f2f4fa;
-  --ink-050: #f8f9fc;
-
-  --fg-1: var(--night-blue);
-  --fg-2: var(--ink-700);
-  --fg-3: var(--ink-500);
+  --accent: #1737c8;
+  --accent-hover: #1229a8;
+  --on-accent: #ffffff;
+  /* The accent used as text or an outline on surfaces. */
+  --accent-fg: #1737c8;
   --accent-soft: #e6eafb;
   --accent-tint: #f3f5fd;
 
   --ok-bg: #ddf7e9;
   --ok-fg: #0b5b36;
+  --warn-bg: #fff4e5;
+  --warn-fg: #7a4a00;
+  --warn-solid: #7a4a00;
+  --warn-solid-hover: #5e3900;
+  --on-warn-solid: #ffffff;
   --err-bg: #fdecec;
   --err-fg: #b42328;
   --err-line: #f5c2c4;
-  --warn-bg: #fff4e5;
-  --warn-fg: #7a4a00;
+  --get-bg: #dbe3ff;
+  --get-fg: #1229a8;
+  --write-bg: #ece6ff;
+  --write-fg: #4b2fb0;
+
+  --dot-connected: #1f9d5c;
+  /* Darkened from the mockup's #e59400, which was 2.45:1 on the surface. */
+  --dot-running: #b87500;
+  --focus: #0090ff;
+
+  --flash: #fff1c7;
+  --rule-warn: #e8c98f;
+  --rule-info: #b9c4f2;
+  --seg-on-bg: var(--surface);
+  --seg-hover: rgba(255, 255, 255, 0.6);
+  --seg-on-shadow: 0 1px 2px rgba(0, 16, 60, 0.08);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%234a5680' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  /* Names the components already use, resolving to the semantic tokens. */
+  --ink-050: var(--bg-page);
+  --ink-100: var(--surface-raised);
+  --ink-200: var(--border);
+  --ink-300: var(--border-strong);
+  --ink-400: var(--text-3);
+  --fg-1: var(--text-1);
+  --fg-2: var(--text-1b);
+  --fg-3: var(--text-2);
+  --brand-blue: var(--accent-fg);
 
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
   --radius-card: 16px;
-  --seg-on-shadow: 0 1px 2px rgba(0, 16, 60, 0.08);
 
-  --font: 'General Sans', 'IBM Plex Sans Thai', ui-sans-serif, system-ui, sans-serif;
+  --font: 'IBM Plex Sans Thai', ui-sans-serif, system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-page: #0b1020;
+  --surface: #10172b;
+  --surface-raised: #151d33;
+  --border: #1e2742;
+  --border-strong: #2a3556;
+  --text-1: #e6e9f2;
+  --text-1b: #cdd3e8;
+  --text-2: #a3abc8;
+  --text-3: #8a92b2;
+  --topbar-bg: #0b1020;
+  --topbar-fg: #e6e9f2;
+  --topbar-hover: rgba(255, 255, 255, 0.1);
+
+  /* White on #4c6fff is 4.18:1, so the primary button carries dark text (4.53:1). */
+  --accent: #4c6fff;
+  --accent-hover: #6684ff;
+  --on-accent: #0b1020;
+  /* #4c6fff as text on the surface is 4.26:1; this lighter step of the same hue passes. */
+  --accent-fg: #8aa2ff;
+  --accent-soft: #1a2547;
+  --accent-tint: #131c38;
+
+  --ok-bg: #12382a;
+  --ok-fg: #9be8be;
+  --warn-bg: #3d2c0c;
+  --warn-fg: #ffc96b;
+  --warn-solid: #ffc96b;
+  --warn-solid-hover: #ffd98f;
+  --on-warn-solid: #0b1020;
+  --err-bg: #45161a;
+  --err-fg: #ff9ea2;
+  --err-line: #6b2a2f;
+  --get-bg: #1d2c66;
+  --get-fg: #a9bbff;
+  --write-bg: #2c2266;
+  --write-fg: #c7b8ff;
+
+  --dot-connected: #9be8be;
+  --dot-running: #ffc96b;
+  --focus: #6684ff;
+
+  --flash: #4a3a12;
+  --rule-warn: #6b5420;
+  --rule-info: #34447f;
+  --seg-on-bg: #26325a;
+  --seg-hover: rgba(255, 255, 255, 0.06);
+  --seg-on-shadow: none;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23a3abc8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  --ink-050: var(--surface-raised);
 }
 
 * { box-sizing: border-box; }
@@ -50,7 +137,7 @@ html, body, #app { margin: 0; min-height: 100%; }
 body {
   font: 14px/1.5 var(--font);
   color: var(--fg-1);
-  background: var(--ink-050);
+  background: var(--bg-page);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -64,38 +151,38 @@ h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-3); }
   padding: 0 14px;
   border: 1px solid var(--ink-300);
   border-radius: var(--radius-lg);
-  background: #fff;
+  background: var(--surface);
   color: var(--fg-1);
   font-size: 13px;
   white-space: nowrap;
   cursor: pointer;
 }
-.btn:hover:not(:disabled) { background: var(--ink-050); border-color: var(--ink-400); }
+.btn:hover:not(:disabled) { background: var(--ink-050); border-color: var(--text-3); }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn.sm { height: 36px; padding: 0 12px; font-size: 12px; border-radius: var(--radius-md); }
-.btn.primary { border: 0; background: var(--brand-blue); color: #fff; font-weight: 500; }
-.btn.primary:hover:not(:disabled) { background: var(--brand-blue-hover); }
+.btn.primary { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 500; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 
 .field {
   height: 40px;
   padding: 0 10px;
   border: 1px solid var(--ink-300);
   border-radius: var(--radius-lg);
-  background: #fff;
+  background: var(--surface);
   font-size: 14px;
   min-width: 0;
 }
-.field:hover { border-color: var(--ink-400); }
+.field:hover { border-color: var(--text-3); }
 /* The native arrow sits flush with the right edge; draw our own chevron with room around it. */
 select.field {
   appearance: none;
   padding-right: 34px;
-  background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%234a5680' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center;
+  background: var(--surface) var(--chevron) no-repeat right 12px center;
   cursor: pointer;
 }
 select.field:disabled { cursor: default; opacity: 0.6; }
 
-/* Segmented control: grey track, white selected segment. */
+/* Segmented control: grey track, raised selected segment. */
 .seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; background: var(--ink-100); border-radius: var(--radius-lg); }
 .seg > button {
   height: 34px;
@@ -109,20 +196,20 @@ select.field:disabled { cursor: default; opacity: 0.6; }
   white-space: nowrap;
   cursor: pointer;
 }
-.seg > button:hover:not([aria-pressed='true']):not(:disabled) { background: rgba(255, 255, 255, 0.6); }
-.seg > button[aria-pressed='true'] { background: #fff; color: var(--brand-blue); font-weight: 600; box-shadow: var(--seg-on-shadow); }
-.seg > button:disabled { color: var(--ink-400); cursor: default; }
+.seg > button:hover:not([aria-pressed='true']):not(:disabled) { background: var(--seg-hover); }
+.seg > button[aria-pressed='true'] { background: var(--seg-on-bg); color: var(--accent-fg); font-weight: 600; box-shadow: var(--seg-on-shadow); }
+.seg > button:disabled { color: var(--text-3); cursor: default; }
 .seg .n { opacity: 0.7; font-variant-numeric: tabular-nums; margin-left: 2px; }
 
 .card {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--ink-200);
   border-radius: var(--radius-card);
 }
 
 .note { padding: 10px 12px; border-radius: var(--radius-lg); font-size: 13px; }
 .note.warn { background: var(--warn-bg); color: var(--warn-fg); }
-.note.info { background: var(--accent-soft); color: var(--night-blue); }
+.note.info { background: var(--accent-soft); color: var(--text-1); }
 .note.err { background: var(--err-bg); color: var(--err-fg); }
 
 .pill { display: inline-block; padding: 1px 6px; border-radius: var(--radius-sm); font-variant-numeric: tabular-nums; }
@@ -135,4 +222,4 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 .muted { color: var(--fg-3); }
 .small { font-size: 12px; }
 
-:focus-visible { outline: 2px solid var(--sky-blue); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

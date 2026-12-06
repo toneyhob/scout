@@ -118,7 +118,7 @@
 </section>
 
 <style>
-  .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; display: flex; flex-direction: column; min-width: 0; }
+  .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); display: flex; flex-direction: column; min-width: 0; }
   .top { padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--ink-200); }
   .title { flex: 1 1 260px; word-break: break-all; }
   .origin { color: var(--brand-blue); }

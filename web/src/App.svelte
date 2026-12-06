@@ -88,6 +88,6 @@
   .body { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .lost { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .lost span { flex: 1 1 260px; }
-  .relaunch { border: 0; background: var(--warn-fg); color: #fff; }
-  .relaunch:hover:not(:disabled) { background: #5e3900; border: 0; }
+  .relaunch { border: 0; background: var(--warn-solid); color: var(--on-warn-solid); }
+  .relaunch:hover:not(:disabled) { background: var(--warn-solid-hover); border: 0; }
 </style>

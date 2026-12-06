@@ -53,7 +53,7 @@
 </details>
 
 <style>
-  .settings { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; padding: 8px 12px; }
+  .settings { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 8px 12px; }
   summary { cursor: pointer; font-size: 13px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin-top: 8px; }
   .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-2); }

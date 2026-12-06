@@ -133,7 +133,7 @@
 </div>
 
 <style>
-  .list { overflow-x: auto; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; }
+  .list { overflow-x: auto; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); }
   .inner { min-width: 680px; display: flex; flex-direction: column; }
   .row {
     display: grid;
@@ -200,7 +200,7 @@
     color: var(--brand-blue);
   }
   .hint { font-weight: 400; color: var(--fg-3); font-family: var(--mono); }
-  .rule { flex: 1; border-top: 1px solid #b9c4f2; }
+  .rule { flex: 1; border-top: 1px solid var(--rule-info); }
   .rule.short { flex: 0 0 12px; }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
 </style>

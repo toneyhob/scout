@@ -224,7 +224,7 @@
   .user .kv > span:not(.k) { padding-top: 2px; }
 
   .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-  .list { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; overflow: hidden; }
+  .list { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden; }
   .row {
     display: grid; grid-template-columns: 104px minmax(120px, 220px) minmax(0, 1fr);
     gap: 8px; align-items: center; padding: 0 12px; height: 32px; white-space: nowrap;
@@ -238,7 +238,7 @@
   .item.selected { background: var(--accent-soft); }
   /* New events flash once so QA sees what the last action logged; nothing moves. */
   .item.fresh { animation: fresh 2.4s ease-out; }
-  @keyframes fresh { from { background: #fff1c7; } to { background: transparent; } }
+  @keyframes fresh { from { background: var(--flash); } to { background: transparent; } }
   @media (prefers-reduced-motion: reduce) { .item.fresh { animation: none; } }
   .ts { color: var(--fg-3); font-variant-numeric: tabular-nums; }
   .ev { color: var(--brand-blue); font-weight: 600; }
@@ -252,11 +252,11 @@
     background: var(--warn-bg); border-bottom: 1px solid var(--ink-200);
     font-size: 12px; font-weight: 600; color: var(--warn-fg);
   }
-  .rule { flex: 1; border-top: 1px solid #e8c98f; }
+  .rule { flex: 1; border-top: 1px solid var(--rule-warn); }
   .rule.short { flex: 0 0 12px; }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
 
-  .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; }
+  .detail { border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); }
   .top { padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--ink-200); }
   .title { flex: 1 1 260px; word-break: break-all; font-weight: 600; }
   .title .muted { font-weight: 400; }

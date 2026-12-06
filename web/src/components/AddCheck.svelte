@@ -173,13 +173,13 @@
 </section>
 
 <style>
-  .panel { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: #fff; padding: 12px; }
+  .panel { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 12px; }
   .body { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
   .shot { width: 320px; max-width: 100%; flex: none; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--ink-100); }
   .col { flex: 1 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
   h4 { margin: 4px 0 0; font-size: 12px; color: var(--fg-3); font-weight: 600; }
   .list { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; }
-  .item { min-height: 32px; padding: 2px 10px; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: #fff; cursor: pointer; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+  .item { min-height: 32px; padding: 2px 10px; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--surface); cursor: pointer; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
   .item:hover:not([aria-pressed='true']) { background: var(--ink-050); }
   .item[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); border-color: var(--brand-blue); }
   .opts { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
