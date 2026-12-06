@@ -96,11 +96,11 @@ export function describeStep(step: Step): string {
 }
 
 export const RUN_STATUS: Record<RunStatus, { text: string; pill: string }> = {
-  running: { text: 'กำลังเล่น', pill: 'muted' },
+  running: { text: 'กำลังเล่น', pill: 'neutral' },
   passed: { text: 'ผ่าน', pill: 'ok' },
   failed: { text: 'ไม่ผ่าน', pill: 'err' },
   error: { text: 'เล่นไม่ได้', pill: 'err' },
-  stopped: { text: 'หยุด', pill: 'muted' },
+  stopped: { text: 'หยุด', pill: 'neutral' },
 }
 
 export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })

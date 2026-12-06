@@ -279,11 +279,15 @@ class UITests {
     }
   }
 
-  /** Called for every `run` message and snapshot. When the queue ends, reload the last results and show the open test's newest run. */
+  /** Called for every `run` message and snapshot. When the queue ends, reload the last results and show the open test's newest run.
+   *  When the open test finishes inside the queue, show its new run at once: the queue moves on and stops reporting it. */
   setRun(p: RunProgress | null) {
     const ended = !!this.run && !p
+    const id = this.current?.id
+    const finished = !!id && !!p?.finished[id] && !this.run?.finished[id]
     this.run = p
     if (ended) this.load(this.bundleId, this.udid).then(() => this.loadRuns())
+    else if (finished) this.loadRuns()
   }
 }
 

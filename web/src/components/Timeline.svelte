@@ -94,6 +94,8 @@
   /** The check whose chip menu (แก้ / ลบ) is open. */
   let menuFor = $state<string | null>(null)
   let menuBtn: HTMLElement | undefined
+  // The chips lose their menus while recording or playing; an open one must not come back afterwards.
+  $effect(() => { if (locked) menuFor = null })
 
   async function toggleMenu(checkId: string, btn: HTMLElement) {
     menuFor = menuFor === checkId ? null : checkId
@@ -195,6 +197,8 @@
             <button class="thumb" aria-label="ดูภาพ step {i + 1}" title="ดูภาพ" onclick={(e) => openViewer(e, step, result)}>
               {#if step.screenshot}
                 <img src={api.tests.stepImage(test.bundleId, test.id, step.id)} alt="" loading="lazy" />
+              {:else}
+                <span class="no-img">ไม่มีภาพ</span>
               {/if}
             </button>
           {:else}
@@ -204,7 +208,7 @@
           <div class="body">
             <div class="line">
               <span class="mono desc">{node === 'number' ? '' : `#${i + 1} `}{describeStep(step)}</span>
-              {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'muted' : 'warn'} small">{NODE[node].label}</span>{/if}
+              {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'neutral' : 'warn'} small">{NODE[node].label}</span>{/if}
               {#if result?.durationMs != null}<span class="mono small muted dur">{duration(result.durationMs)}</span>{/if}
             </div>
 
@@ -250,15 +254,15 @@
             {/if}
 
             {#if result && !failed}{@render traffic(result)}{/if}
-          </div>
 
-          {#if saved}
-            <div class="acts">
-              <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : NO_SCREEN}>+ เพิ่ม check</button>
-              <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
-              <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
-            </div>
-          {/if}
+            {#if saved}
+              <div class="acts">
+                <button class="btn sm" onclick={() => (adding = adding === step.id ? null : step.id)} disabled={locked || !step.screen} title={step.screen ? undefined : NO_SCREEN}>+ เพิ่ม check</button>
+                <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>บันทึกใหม่จากตรงนี้</button>
+                <button class="btn sm" onclick={() => u.deleteStep(step.id)} disabled={locked}>ลบ</button>
+              </div>
+            {/if}
+          </div>
 
           {#if result && failed}
             <div class="fail">
@@ -361,6 +365,7 @@
   button.thumb { cursor: zoom-in; transition: border-color 140ms; }
   button.thumb:hover { border-color: var(--text-2); }
   .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .no-img { display: grid; place-items: center; height: 100%; font-size: 12px; color: var(--text-2); }
   .row.skipped .thumb { opacity: 0.55; }
 
   .body { grid-column: 3; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -400,16 +405,13 @@
   .traffic summary { cursor: pointer; width: fit-content; }
   .traffic ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; color: var(--text-1b); }
 
-  /* Shown on row hover and while one of the buttons has focus; opacity (not visibility) keeps them in the tab order.
-     Focus elsewhere in the row (chips, an open AddCheck or check edit) does not show them, and neither does hover
-     while such a panel is open, so they never cover the row's first line during that work. */
-  .acts {
-    position: absolute; top: 6px; right: 8px; z-index: 2; display: flex; gap: 6px; padding: 2px;
-    border-radius: var(--radius-md); background: var(--surface); opacity: 0; pointer-events: none; transition: opacity 140ms;
-  }
-  .row:hover:not(:has(.adding, .edit)) .acts, .acts:focus-within { opacity: 1; pointer-events: auto; }
+  /* The last line of the description column, beside the thumbnail, so they never cover the thumbnail or the
+     row's text; they wrap in a narrow column. Shown on row hover and while one of the buttons has focus; opacity
+     (not visibility) keeps them in the tab order and their space reserved, so nothing moves on hover. */
+  .acts { display: flex; flex-wrap: wrap; gap: 6px; opacity: 0; pointer-events: none; transition: opacity 140ms; }
+  .row:hover .acts, .acts:focus-within { opacity: 1; pointer-events: auto; }
   @media (hover: none) {
-    .acts { position: static; grid-column: 2 / -1; flex-wrap: wrap; padding: 0; background: none; opacity: 1; pointer-events: auto; }
+    .acts { opacity: 1; pointer-events: auto; }
   }
 
   .fail { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-1); }

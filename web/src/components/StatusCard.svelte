@@ -1,9 +1,9 @@
 <script lang="ts">
   import { session as s } from '../lib/session.svelte'
-  import { statusText } from '../lib/ui'
+  import { connectionText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
 
-  const text = $derived(statusText(s.state, u.relaunching))
+  const text = $derived(connectionText(s.state, u.relaunching))
   /** connected: green · running without SCOUT: amber · relaunching, idle, no app: neutral. */
   const tone = $derived(s.state === 'connected' ? 'ok' : s.state === 'running' && !u.relaunching ? 'warn' : 'neutral')
 </script>

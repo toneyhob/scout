@@ -100,10 +100,14 @@ export function initialTheme(saved: string | null, prefersDark: boolean): 'light
 }
 
 /** Status card and rail share this text, so the two never disagree. */
-export function statusText(state: 'none' | 'connected' | 'running' | 'idle', relaunching: boolean): string {
+export function connectionText(state: 'none' | 'connected' | 'running' | 'idle', relaunching: boolean): string {
   return state === 'connected' ? 'เชื่อมต่อแล้ว'
     : relaunching ? 'กำลังเปิดแอป…'
     : state === 'running' ? 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ'
     : state === 'idle' ? 'ยังไม่ได้เปิด'
     : 'ยังไม่ได้เลือกแอป'
 }
+
+/** Width of the Network and Firebase view below which the detail covers the list instead of docking beside it.
+ *  app.css and NetList.svelte use the same value in their `@container cols` queries. */
+export const COLS_DOCK_MIN = 1000

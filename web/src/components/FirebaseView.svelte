@@ -4,6 +4,7 @@
   import { ANA_CAPACITY, ana } from '../lib/ana.svelte'
   import { highlightBody, time } from '../lib/format'
   import type { AnaEvent } from '../lib/types'
+  import { COLS_DOCK_MIN } from '../lib/ui'
   import Icon from './Icon.svelte'
 
   let { udid, bundleId }: { udid: string; bundleId: string } = $props()
@@ -69,15 +70,10 @@
       : 'ไม่มี event ที่ตรงกับตัวกรอง',
   )
 
-  /** The detail covers the list below 1100 px; move focus into it so keyboard users are not left behind it. */
-  let narrow = $state(false)
-  $effect(() => {
-    const mq = matchMedia('(max-width: 1099.98px)')
-    const sync = () => (narrow = mq.matches)
-    sync()
-    mq.addEventListener('change', sync)
-    return () => mq.removeEventListener('change', sync)
-  })
+  /** The view's width, as the `cols` container query in app.css reads it. Below COLS_DOCK_MIN the detail covers
+      the list; move focus into it so keyboard users are not left behind it. */
+  let view = $state<DOMRectReadOnly>()
+  const narrow = $derived((view?.width ?? 0) < COLS_DOCK_MIN)
   $effect(() => {
     if (selected != null && narrow) {
       tick().then(() => document.querySelector<HTMLElement>('.col-detail .close-btn')?.focus())
@@ -87,12 +83,12 @@
   function onwindowkey(e: KeyboardEvent) {
     if (e.key !== 'Escape' || !infoOpen) return
     infoOpen = false
-    // The button exists twice (names column, count line); one is hidden by the breakpoint.
-    const buttons = [...document.querySelectorAll<HTMLElement>('.info > button')]
+    // The button exists twice (names column, count line); one is hidden at the current width.
+    const buttons = [...document.querySelectorAll<HTMLElement>('.info-wrap > button')]
     buttons.find((b) => b.offsetParent)?.focus()
   }
   function onwindowpointer(e: Event) {
-    if (infoOpen && !(e.target as Element).closest('.info')) infoOpen = false
+    if (infoOpen && !(e.target as Element).closest('.info-wrap')) infoOpen = false
   }
 
   /** Arrow keys move the selection through the events, as in the Network list. */
@@ -142,7 +138,7 @@
 <svelte:window onkeydown={onwindowkey} onpointerdown={onwindowpointer} />
 
 {#snippet info()}
-  <span class="info">
+  <span class="info-wrap">
     <button class="icon-btn" aria-label="ข้อมูลการดักจับ" title="ข้อมูลการดักจับ" aria-expanded={infoOpen} onclick={() => (infoOpen = !infoOpen)}>
       <Icon name="info" size={20} />
     </button>
@@ -180,7 +176,7 @@
   </details>
 {/snippet}
 
-<div class="fb">
+<div class="fb cols-area" bind:contentRect={view}>
   <div class="tbar">
     <select class="field only-narrow side-select" aria-label="กรองตามชื่อ event" value={nameFilter == null ? '' : `n:${nameFilter}`}
             onchange={(e) => { const v = e.currentTarget.value; nameFilter = v ? v.slice(2) : null }}>
@@ -231,14 +227,15 @@
              aria-label="Firebase events ล่าสุดอยู่บน — ใช้ลูกศรขึ้นลงเพื่อเลือก">
           {#each visible as e (e.id)}
             {#if e.kind === 'reset'}
-              <div class="sep" role="row"><span class="rule short"></span>resetAnalyticsData — แอปล้างข้อมูล analytics (เช่น ออกจากระบบ)<span class="rule"></span></div>
+              <div class="sep" role="row" title="resetAnalyticsData — แอปล้างข้อมูล analytics (เช่น ออกจากระบบ)"><span class="rule short"></span>resetAnalyticsData — แอปล้างข้อมูล analytics (เช่น ออกจากระบบ)<span class="rule"></span></div>
             {:else}
+              {@const params = summary(e)}
               <!-- svelte-ignore a11y_click_events_have_key_events -->
               <div class="row item" class:selected={e.id === selectedId} class:fresh={isFresh(e)} role="row" tabindex="-1"
                    aria-selected={e.id === selectedId} onclick={() => (selectedId = selectedId === e.id ? null : e.id)}>
                 <span class="mono ts">{time(e.ts)}</span>
                 <span class="mono ev" title={e.name}>{e.name}{#if e.source === 'debug-log'}<span class="auto" title="event อัตโนมัติของ Firebase SDK อ่านจาก debug log">อัตโนมัติ</span>{/if}</span>
-                <span class="mono params" title={summary(e)}>{summary(e)}</span>
+                <span class="mono params" title={params}>{params}</span>
               </div>
             {/if}
           {:else}

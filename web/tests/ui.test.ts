@@ -11,6 +11,7 @@ import {
   recordingText,
   historyOrder,
   initialTheme,
+  connectionText,
 } from '../src/lib/ui.ts'
 import type { RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -154,4 +155,12 @@ test('initialTheme', () => {
   assert.equal(initialTheme(null, true), 'dark')
   assert.equal(initialTheme(null, false), 'light')
   assert.equal(initialTheme('junk', true), 'dark')
+})
+
+test('connectionText', () => {
+  assert.equal(connectionText('connected', true), 'เชื่อมต่อแล้ว')
+  assert.equal(connectionText('running', true), 'กำลังเปิดแอป…')
+  assert.equal(connectionText('running', false), 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ')
+  assert.equal(connectionText('idle', false), 'ยังไม่ได้เปิด')
+  assert.equal(connectionText('none', false), 'ยังไม่ได้เลือกแอป')
 })

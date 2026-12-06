@@ -50,7 +50,7 @@
         {#if t.count !== null}
           <span class="count">{t.count}</span>
         {:else if badge}
-          <span class="pill {badge.tone === 'neutral' ? 'muted' : badge.tone}">
+          <span class="pill {badge.tone}">
             {#if badge.label === 'กำลังบันทึก'}<span class="rec" aria-hidden="true"></span>{/if}{badge.label}
           </span>
         {/if}

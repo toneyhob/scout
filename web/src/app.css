@@ -251,7 +251,6 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 .pill.ok { background: var(--ok-bg); color: var(--ok-fg); }
 .pill.err { background: var(--err-bg); color: var(--err-fg); }
 .pill.warn { background: var(--warn-bg); color: var(--warn-fg); }
-.pill.muted { background: var(--ink-100); color: var(--fg-3); }
 
 .mono { font-family: var(--mono); font-size: 12px; }
 .muted { color: var(--fg-3); }
@@ -310,7 +309,10 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 @media (min-width: 1100px) { .tbar { flex-wrap: nowrap; } }
 
 /* Columns under the toolbar: a side list (180 px), the main list, and a detail that docks on the right
-   (40 %, at least 380 px). Below 1100 px the side list folds into a toolbar select and the detail covers the list. */
+   (40 %, at least 380 px). The view around them (`.cols-area`, Network and Firebase) is the `cols` container:
+   below 1000 px of it (COLS_DOCK_MIN in lib/ui.ts) the side list folds into a toolbar select and the detail covers
+   the list, so a docked detail always leaves the Network path column about 160 px, device panel open or not. */
+.cols-area { container: cols / inline-size; }
 .cols {
   position: relative;
   flex: 1 1 0;
@@ -335,14 +337,14 @@ select.field:disabled { cursor: default; opacity: 0.6; }
 }
 @keyframes col-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
 .only-narrow { display: none; }
-@media (max-width: 1099.98px) {
+@container cols (width < 1000px) {
   .col-side { display: none; }
   .only-narrow { display: block; }
   .col-detail { position: absolute; inset: 0; z-index: 4; min-width: 0; border-left: 0; }
 }
 
 /* Wrapper of an icon button and its popover. */
-.info { position: relative; display: inline-block; }
+.info-wrap { position: relative; display: inline-block; }
 
 /* A small popover opened from an icon button; the parent is position: relative. */
 .popover {

@@ -4,6 +4,7 @@
   import { isError } from '../lib/format'
   import { CAPACITY, CATEGORY_CAPS, net } from '../lib/net.svelte'
   import type { Category, Row } from '../lib/types'
+  import { COLS_DOCK_MIN } from '../lib/ui'
   import DetailPane from './DetailPane.svelte'
   import Icon from './Icon.svelte'
   import NetList from './NetList.svelte'
@@ -150,15 +151,10 @@
       : 'ไม่มี request ที่ตรงกับตัวกรอง — ลองแท็บ "ทั้งหมด" หรือล้างคำค้นหา',
   )
 
-  /** The detail covers the list below 1100 px; move focus into it so keyboard users are not left behind it. */
-  let narrow = $state(false)
-  $effect(() => {
-    const mq = matchMedia('(max-width: 1099.98px)')
-    const sync = () => (narrow = mq.matches)
-    sync()
-    mq.addEventListener('change', sync)
-    return () => mq.removeEventListener('change', sync)
-  })
+  /** The view's width, as the `cols` container query in app.css reads it. Below COLS_DOCK_MIN the detail covers
+      the list; move focus into it so keyboard users are not left behind it. */
+  let view = $state<DOMRectReadOnly>()
+  const narrow = $derived((view?.width ?? 0) < COLS_DOCK_MIN)
   $effect(() => {
     if (selectedId != null && narrow) {
       tick().then(() => document.querySelector<HTMLElement>('.col-detail .close-btn')?.focus())
@@ -168,12 +164,12 @@
   function onwindowkey(e: KeyboardEvent) {
     if (e.key !== 'Escape' || !infoOpen) return
     infoOpen = false
-    // The button exists twice (hosts column, count line); one is hidden by the breakpoint.
-    const buttons = [...document.querySelectorAll<HTMLElement>('.info > button')]
+    // The button exists twice (hosts column, count line); one is hidden at the current width.
+    const buttons = [...document.querySelectorAll<HTMLElement>('.info-wrap > button')]
     buttons.find((b) => b.offsetParent)?.focus()
   }
   function onwindowpointer(e: Event) {
-    if (infoOpen && !(e.target as Element).closest('.info')) infoOpen = false
+    if (infoOpen && !(e.target as Element).closest('.info-wrap')) infoOpen = false
   }
 
   async function clear() {
@@ -200,7 +196,7 @@
 <svelte:window onkeydown={onwindowkey} onpointerdown={onwindowpointer} />
 
 {#snippet info()}
-  <span class="info">
+  <span class="info-wrap">
     <button class="icon-btn" aria-label="ข้อมูลการดักจับ" title="ข้อมูลการดักจับ" aria-expanded={infoOpen} onclick={() => (infoOpen = !infoOpen)}>
       <Icon name="info" size={20} />
     </button>
@@ -213,7 +209,7 @@
   </span>
 {/snippet}
 
-<div class="net">
+<div class="net cols-area" bind:contentRect={view}>
   <div class="tbar">
     <select class="field only-narrow side-select" aria-label="กรองตาม host" value={hostFilter == null ? '' : `h:${hostFilter}`}
             onchange={(e) => { const v = e.currentTarget.value; hostFilter = v ? v.slice(2) : null }}>

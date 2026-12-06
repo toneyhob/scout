@@ -50,10 +50,11 @@
 <div class="card-row" class:selected>
   <button class="open" aria-current={selected ? 'true' : undefined} onclick={onopen}>
     <span class="name" title={test.name}>{test.name}</span>
-    <span class="meta small muted">{test.stepCount} step{ts ? ` · ${shortDate(ts)}` : ''}</span>
+    <span class="meta small muted">{test.stepCount} step · {shortDate(test.updatedAt)}</span>
     <span class="status">
       <span class="pill {badge.tone}">{badge.label}{playingStep ? ` step ${playingStep}` : ''}</span>
       {#if result?.status === 'failed'}<span class="small muted">ผ่าน {result.passed} ใน {test.stepCount}</span>{/if}
+      {#if ts}<span class="small muted">{shortDate(ts)}</span>{/if}
     </span>
   </button>
   <span class="menu-wrap" bind:this={wrap}>

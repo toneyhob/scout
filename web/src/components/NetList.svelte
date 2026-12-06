@@ -215,10 +215,11 @@
   .rule.short { flex: 0 0 12px; }
   .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
 
-  /* A docked detail leaves the list a narrow column: drop the time, the bar and the size. */
-  @media (min-width: 1100px) {
+  /* A docked detail leaves the list a narrow column: drop the time, the bar and the size (`cols` is the view, app.css). */
+  @container cols (width >= 1000px) {
     .compact { --cols: 72px 56px minmax(0, 1fr) 64px; }
-    .compact .ts, .compact .size, .compact .track, .compact .dur-h { display: none; }
+    .compact .ts, .compact .size, .compact .track { display: none; }
+    .compact .dur-h { text-align: right; }
     .compact .row, .compact .viewport { min-width: 0; }
   }
 </style>
