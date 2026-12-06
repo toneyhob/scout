@@ -35,6 +35,8 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Each remote press (up, down, left, right, select, menu, play/pause) becomes a step, labelled from the accessibility tree, with a screenshot taken once focus has been still for 300 ms
 - Tests are saved on your Mac as JSON and PNG files; only tvOS is supported for now
 - Play one test or all of them with "▶ เล่น" (Play): SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows each step's result with a screenshot
+- Recording also saves the app's API responses with the test. Set a test's "ข้อมูล API" (API data) to "ที่บันทึกไว้" (Recorded) and it plays on those responses, so the screens look the same every run; open "ข้อมูล API" on a test card to see or edit a response
+- "ทำสำเนา" (Duplicate) copies a test with its steps, settings and recorded data
 - Checks other than focus, export and iOS come in later milestones
 
 **Simulators**
