@@ -20,6 +20,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Copy as cURL, and Export HAR to open in Proxyman or Charles
 - Screen separators: each request sits under the screen that made it (the boundary comes from `viewWillAppear`, the name from Firebase `screen_view`)
 - Pause, and show errors only
+- One toolbar, then three columns: hosts, the request list, and the details of the selected request
 
 **Firebase Events**
 - A timeline of the events the app logs with `logEvent`, with their parameters
@@ -27,12 +28,13 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - The latest User ID, user properties and default parameters the app set
 - A separator wherever the app calls `resetAnalyticsData` (for example on logout)
 - Filter by event name, search, and Export JSON
+- The same three columns: event names, the timeline, and the parameters of the selected event
 
 **UI Tests (recording and replay, tvOS)**
 - A "UI Tests" tab (UI Tests) where you create a test with "+ Test ใหม่" (New test), press "● บันทึก" (Record), use the app, and press "■ หยุดบันทึก" (Stop recording)
 - Each remote press (up, down, left, right, select, menu, play/pause) becomes a step, labelled from the accessibility tree, with a screenshot taken once focus has been still for 300 ms
 - Tests are saved on your Mac as JSON and PNG files; only tvOS is supported for now
-- Play one test or all of them with "▶ เล่น" (Play): SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows a report with a screenshot per step
+- Play one test or all of them with "▶ เล่น" (Play): SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows each step's result with a screenshot
 - Checks other than focus, export and iOS come in later milestones
 
 **Simulators**
@@ -93,12 +95,12 @@ npm uninstall -g @toneyhob/scout        # uninstall
    ```
 2. Open http://127.0.0.1:7420.
 3. Pick a simulator and an app: an app already installed in the simulator, or a build found in DerivedData.
-4. Tick "เปิด Firebase DebugView" (Turn on Firebase DebugView) if you also want the SDK's automatic events.
-5. Press **เปิดแอปผ่าน SCOUT** (Launch through SCOUT) at the bottom of the แอป (App) card in the sidebar. The connection status sits above the button. SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
-6. Use the app in Simulator.app as usual. Requests and events appear live in the Network and Firebase Events tabs.
+4. Open "ตัวเลือกการเปิด" (Launch options) and tick "เปิด Firebase DebugView" (Turn on Firebase DebugView) if you also want the SDK's automatic events.
+5. Press **เปิดแอปผ่าน SCOUT** (Launch through SCOUT) in the device panel on the left, under the app picker. The status card at the top of the panel shows whether the app is connected. SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
+6. Use the app in Simulator.app as usual. Requests and events appear live in the Network and Firebase tabs; the tabs in the top bar show live counts.
 7. Stop SCOUT with Ctrl-C.
 
-The web UI is in Thai. Apps must be launched through SCOUT; an app opened from the Simulator's home screen runs without the probe.
+The web UI is in Thai and has a light and a dark theme: the button at the right of the top bar switches between them (it follows the system setting until you pick one). The button at the left of the top bar folds the device panel to a thin rail. Apps must be launched through SCOUT; an app opened from the Simulator's home screen runs without the probe.
 
 ## Commands
 
