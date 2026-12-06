@@ -78,3 +78,12 @@ export function initialTheme(saved: string | null, prefersDark: boolean): 'light
   if (saved === 'light' || saved === 'dark') return saved
   return prefersDark ? 'dark' : 'light'
 }
+
+/** Status card and rail share this text, so the two never disagree. */
+export function statusText(state: 'none' | 'connected' | 'running' | 'idle', relaunching: boolean): string {
+  return state === 'connected' ? 'เชื่อมต่อแล้ว'
+    : relaunching ? 'กำลังเปิดแอป…'
+    : state === 'running' ? 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ'
+    : state === 'idle' ? 'ยังไม่ได้เปิด'
+    : 'ยังไม่ได้เลือกแอป'
+}

@@ -11,7 +11,7 @@
   import { cubicOut } from 'svelte/easing'
   import { slide } from 'svelte/transition'
 
-  const NARROW = '(max-width: 900px)'
+  const NARROW = '(max-width: 899.98px)'
   const narrowQuery = matchMedia(NARROW)
   let narrow = $state(narrowQuery.matches)
   $effect(() => {
@@ -92,7 +92,7 @@
   .relaunch { border: 0; background: var(--warn-solid); color: var(--on-warn-solid); }
   .relaunch:hover:not(:disabled) { background: var(--warn-solid-hover); border: 0; }
   /* Narrow: panel above the content, and the page scrolls. */
-  @media (max-width: 900px) {
+  @media (max-width: 899.98px) {
     .layout { flex-direction: column; overflow-y: auto; }
     .side { width: auto; border-right: 0; border-bottom: 1px solid var(--border); overflow: visible; transition: none; }
     .content { flex: 1 0 480px; }

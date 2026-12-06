@@ -1,5 +1,6 @@
 <script lang="ts">
   import { session as s } from '../lib/session.svelte'
+  import { statusText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import Icon from './Icon.svelte'
   import StatusCard from './StatusCard.svelte'
@@ -11,13 +12,7 @@
   const booted = $derived(s.supportedSims.filter((x) => x.state === 'Booted').reverse())
   const others = $derived(s.supportedSims.filter((x) => x.state !== 'Booted'))
   const runtimes = $derived([...new Set(others.map((x) => x.runtime))].sort().reverse())
-  const railStatus = $derived(
-    s.state === 'connected' ? 'เชื่อมต่อแล้ว'
-      : u.relaunching ? 'กำลังเปิดแอป…'
-      : s.state === 'running' ? 'เปิดอยู่ แต่ยังไม่เชื่อมต่อ'
-      : s.state === 'idle' ? 'ยังไม่ได้เปิด'
-      : 'ยังไม่ได้เลือกแอป',
-  )
+  const railStatus = $derived(statusText(s.state, u.relaunching))
 
   let optionsOpen = $state(localStorage.getItem('scout.panel.options') === '1')
   let helpOpen = $state(localStorage.getItem('scout.panel.help') === '1')
@@ -137,7 +132,7 @@
   .dot.connected { background: var(--dot-connected); }
   .dot.running { background: var(--dot-running); }
   /* When the panel stacks above the content, lay its parts out in columns so the content stays near the top. */
-  @media (max-width: 900px) {
+  @media (max-width: 899.98px) {
     aside:not(.rail) { width: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: start; }
     details { border-top: 0; padding-top: 0; }
   }
