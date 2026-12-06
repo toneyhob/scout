@@ -79,7 +79,7 @@
     return () => mq.removeEventListener('change', sync)
   })
   $effect(() => {
-    if (selectedId != null && narrow) {
+    if (selected != null && narrow) {
       tick().then(() => document.querySelector<HTMLElement>('.col-detail .close-btn')?.focus())
     }
   })
@@ -221,7 +221,7 @@
       <div class="side-foot">{@render info()}</div>
     </div>
 
-    <div class="col-main" inert={narrow && selectedId != null}>
+    <div class="col-main" inert={narrow && selected != null}>
       <div class="list">
         <div class="row head" role="row">
           <span role="columnheader">Time</span><span role="columnheader">Event</span><span role="columnheader">Params</span>
