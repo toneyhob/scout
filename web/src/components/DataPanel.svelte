@@ -168,7 +168,7 @@
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
   .empty { margin: auto; }
-  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 2fr) 3fr; gap: 12px; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr); gap: 12px; }
   .list { min-height: 0; overflow: auto; border-right: 1px solid var(--border); padding-right: 8px; }
   h3 { margin: 8px 0 4px; font-weight: 600; }
   ul { margin: 0; padding: 0; list-style: none; }
@@ -180,12 +180,12 @@
   .row.selected { background: var(--accent-soft); }
   .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
   .pill { flex: none; font-size: 11px; font-weight: 600; }
-  .editor { min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .editor { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
   .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
   .status { width: 120px; }
   .grow { flex: 1; min-height: 0; }
-  .grow textarea { flex: 1; min-height: 160px; resize: none; font-size: 12px; }
+  .grow textarea { flex: 1; width: 100%; min-height: 160px; resize: none; font-size: 12px; box-sizing: border-box; }
   .btns { display: flex; gap: 8px; }
   .pick { margin: auto; }
   @media (max-width: 760px) {
