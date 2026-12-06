@@ -1,5 +1,6 @@
 import Foundation
 import Shared
+import UITest
 
 @_cdecl("scout_probe_start")
 public func scoutProbeStart() {
@@ -20,6 +21,13 @@ final class Probe {
         guard !started, env["SCOUT_PROBE_DISABLE"] != "1" else { return }
         started = true
         log("loaded into \(Bundle.main.bundleIdentifier ?? "?") pid \(getpid())")
+
+        // Read before the hooks so the app's first request already sees the data.
+        if let path = env["SCOUT_DATA"], !path.isEmpty {
+            NetworkHook.server = DataServer.load(contentsOf: URL(fileURLWithPath: path))
+            log(NetworkHook.server == nil ? "recorded data: could not read \(path)" : "recorded data: loaded")
+        }
+        ScoutURLProtocol.wholeBodies = env["SCOUT_RECORD_BODIES"] == "1"
 
         hookStatus.merge(NetworkHook.install()) { $1 }
         hookStatus.merge(FirebaseHook.install()) { $1 }

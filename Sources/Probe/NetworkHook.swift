@@ -1,5 +1,6 @@
 import Foundation
 import ObjectiveC
+import UITest
 
 /// Adds ScoutURLProtocol to every configuration returned by
 /// +[NSURLSessionConfiguration defaultSessionConfiguration] / ephemeralSessionConfiguration.
@@ -7,6 +8,8 @@ import ObjectiveC
 enum NetworkHook {
     typealias ConfigGetter = @convention(c) (AnyObject, Selector) -> URLSessionConfiguration
     static var originalDefault: ConfigGetter?
+    /// Recorded responses of the test being played; set once at start from `SCOUT_DATA`, nil otherwise.
+    static var server: DataServer?
 
     static func install() -> [String: String] {
         var status: [String: String] = [:]
@@ -47,10 +50,14 @@ enum NetworkHook {
 
 /// Observes a request and forwards it unchanged through an inner URLSession.
 /// Read-only: the app gets the same response bytes; we only record metadata
-/// (+ JSON bodies up to 1 MB, never image/binary bodies).
+/// (+ JSON bodies up to 1 MB, never image/binary bodies). In a Recorded launch a request that
+/// matches the test's data is answered from it instead, without a connection.
 final class ScoutURLProtocol: URLProtocol {
     static let handledKey = "ScoutProbeHandled"
     static let bodyCap = 1 << 20
+    /// Set once at start from `SCOUT_RECORD_BODIES`: a recording needs JSON bodies whole.
+    static var wholeBodies = false
+    private static var cap: Int { wholeBodies ? Int.max : bodyCap }
 
     private var innerTask: URLSessionDataTask?
     private var startedAt = Date()
@@ -59,6 +66,7 @@ final class ScoutURLProtocol: URLProtocol {
     private var responseBody = Data()
     private var captureBody = false
     private var response: HTTPURLResponse?
+    private var served = false
     private let reqId = UUID().uuidString
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -88,7 +96,25 @@ final class ScoutURLProtocol: URLProtocol {
         let url = request.url
         Probe.shared.emit("net.start", ["reqId": reqId, "method": request.httpMethod ?? "GET",
                                         "url": url?.absoluteString, "host": url?.host, "path": url?.path])
+        if let url, let hit = NetworkHook.server?.answer(method: request.httpMethod ?? "GET", url: url.absoluteString,
+                                                         body: requestBody) {
+            serve(hit, url: url)
+            return
+        }
         innerTask = ForwardingSession.shared.start(inner as URLRequest, for: self)
+    }
+
+    /// Answers from recorded data on the loading thread; no connection is opened.
+    private func serve(_ hit: ServedEntry, url: URL) {
+        guard let resp = HTTPURLResponse(url: url, statusCode: hit.status, httpVersion: "HTTP/1.1", headerFields: hit.headers) else {
+            innerTask = ForwardingSession.shared.start(request, for: self)
+            return
+        }
+        served = true
+        let body = Data(hit.body.utf8)
+        didReceive(resp)
+        didReceive(body)
+        didComplete(nil)
     }
 
     override func stopLoading() {
@@ -105,8 +131,8 @@ final class ScoutURLProtocol: URLProtocol {
 
     func didReceive(_ data: Data) {
         bytesIn += data.count
-        if captureBody && responseBody.count < Self.bodyCap {
-            responseBody.append(data.prefix(Self.bodyCap - responseBody.count))
+        if captureBody && responseBody.count < Self.cap {
+            responseBody.append(data.prefix(Self.cap - responseBody.count))
         }
         client?.urlProtocol(self, didLoad: data)
     }
@@ -143,12 +169,13 @@ final class ScoutURLProtocol: URLProtocol {
             "error": error.map { ($0 as NSError).localizedDescription },
         ]
         if let body = requestBody, Self.isTextual(reqType) {
-            data["reqBody"] = String(decoding: body.prefix(Self.bodyCap), as: UTF8.self)
+            data["reqBody"] = String(decoding: body.prefix(Self.cap), as: UTF8.self)
         }
         if captureBody, !responseBody.isEmpty {
             data["respBody"] = String(decoding: responseBody, as: UTF8.self)
-            data["respTruncated"] = bytesIn > Self.bodyCap
+            data["respTruncated"] = bytesIn > Self.cap
         }
+        if served { data["served"] = true }
         Probe.shared.emit("net.response", data)
     }
 

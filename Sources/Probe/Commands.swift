@@ -22,6 +22,8 @@ enum Commands {
                 InputHook.watching = true
             case "cmd.watch.stop":
                 InputHook.watching = false
+            case "cmd.data.off":
+                NetworkHook.server?.off()
             default:
                 break
             }
