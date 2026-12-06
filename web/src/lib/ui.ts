@@ -17,7 +17,7 @@ export function methodTone(method?: string): MethodTone {
 }
 
 export function statusTone(status?: number, error?: string): Tone {
-  if (status === undefined) return error === 'timed out' ? 'err' : 'neutral'
+  if (status === undefined) return error && error !== 'cancelled' ? 'err' : 'neutral'
   if (status >= 500) return 'err'
   if (status >= 400) return 'warn'
   if (status >= 200 && status < 300) return 'ok'

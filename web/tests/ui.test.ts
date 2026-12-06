@@ -63,6 +63,7 @@ test('statusTone', () => {
   assert.equal(statusTone(500), 'err')
   assert.equal(statusTone(503), 'err')
   assert.equal(statusTone(undefined, 'timed out'), 'err')
+  assert.equal(statusTone(undefined, 'The Internet connection appears to be offline.'), 'err')
   assert.equal(statusTone(undefined, 'cancelled'), 'neutral')
   assert.equal(statusTone(undefined, undefined), 'neutral')
 })
