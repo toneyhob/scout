@@ -36,6 +36,7 @@ codesign --force --sign - "$OUT/bin/scout" "$OUT/bin/libswiftCompatibilitySpan.d
 (cd web && npm ci && npm run build)
 cp -R web/dist "$OUT/share/scout/web"
 cp -R driver "$OUT/share/scout/driver"
+cp LICENSE "$OUT/"
 
 cat > "$OUT/package.json" <<JSON
 {
@@ -47,7 +48,7 @@ cat > "$OUT/package.json" <<JSON
   "files": ["bin", "share"],
   "os": ["darwin"],
   "cpu": ["arm64"],
-  "license": "UNLICENSED"
+  "license": "MIT"
 }
 JSON
 
