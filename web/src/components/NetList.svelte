@@ -74,6 +74,8 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    // Under the narrow detail overlay the list is inert; it must not change the selection.
+    if ((e.currentTarget as HTMLElement).closest('[inert]')) return
     e.preventDefault()
     const nets = rows.filter((r) => r.kind === 'net')
     const i = nets.findIndex((r) => r.id === selectedId)

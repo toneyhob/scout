@@ -151,8 +151,16 @@
   )
 
   /** The detail covers the list below 1100 px; move focus into it so keyboard users are not left behind it. */
+  let narrow = $state(false)
   $effect(() => {
-    if (selectedId != null && matchMedia('(max-width: 1099.98px)').matches) {
+    const mq = matchMedia('(max-width: 1099.98px)')
+    const sync = () => (narrow = mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  })
+  $effect(() => {
+    if (selectedId != null && narrow) {
       tick().then(() => document.querySelector<HTMLElement>('.col-detail .close-btn')?.focus())
     }
   })
@@ -277,7 +285,7 @@
       <div class="side-foot">{@render info()}</div>
     </div>
 
-    <div class="col-main">
+    <div class="col-main" inert={narrow && selectedId != null}>
       <NetList rows={visible} bind:selectedId bind:newestFirst compact={selectedId != null} showHost={hostFilter == null} empty={emptyText} />
 
       <div class="count small muted">
@@ -310,7 +318,6 @@
   .errors { flex: none; padding: 0 10px; font-weight: 600; }
   .errors.has { border-color: var(--err-line); background: var(--err-bg); color: var(--err-fg); }
   .errors[aria-pressed='true'] { border-color: var(--err-fg); background: var(--err-fg); color: var(--err-bg); }
-  .host-select { flex: 0 1 200px; }
 
   .side-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
   .side-foot { flex: none; padding: 4px 8px; border-top: 1px solid var(--border); }
