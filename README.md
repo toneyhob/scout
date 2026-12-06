@@ -1,11 +1,8 @@
 <p align="center">
-  <img src="web/public/logo.svg" width="96" height="96" alt="SCOUT logo">
+  <img src="docs/assets/hero.png" width="880" alt="SCOUT: see what your Simulator app is really doing. Live network requests, Firebase events and UI tests for tvOS and iOS, with no SDK, no proxy and no code changes. The web UI shows a request list with a JSON response in dark theme, and Firebase events in light theme.">
 </p>
 
-<h1 align="center">SCOUT</h1>
-
-<p align="center">Scenario Capture, Observation &amp; UI Testing<br>
-Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.</p>
+<p align="center"><strong>SCOUT</strong>: Scenario Capture, Observation &amp; UI Testing</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@toneyhob/scout"><img src="https://img.shields.io/npm/v/@toneyhob/scout?label=npm&color=cb3837&logo=npm" alt="npm version"></a>
