@@ -1,0 +1,32 @@
+import Foundation
+import Shared
+
+/// Commands the Host sends to the probe (`cmd.*`). Unknown types are ignored.
+enum Commands {
+    /// Called on the transport queue; the work runs on the main queue.
+    static func handle(_ m: ScoutMessage) {
+        DispatchQueue.main.async {
+            switch m.type {
+            case "cmd.ping":
+                Probe.shared.emit("probe.pong", [:])
+            case "cmd.ax.enable":
+                Probe.shared.emit("ax.enabled", ["ok": AXReader.enable()])
+            case "cmd.ax.snapshot":
+                Probe.shared.emit("ax.snapshot", ["reqId": m.data["reqId"]?.string, "nodes": InputHook.json(AXReader.nodes()),
+                                                  "focus": InputHook.json(AXReader.focusedFrame())])
+            case "cmd.record.start":
+                InputHook.recording = true
+            case "cmd.record.stop":
+                InputHook.recording = false
+            case "cmd.watch.start":
+                InputHook.watching = true
+            case "cmd.watch.stop":
+                InputHook.watching = false
+            case "cmd.data.off":
+                NetworkHook.server?.off()
+            default:
+                break
+            }
+        }
+    }
+}

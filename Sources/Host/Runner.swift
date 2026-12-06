@@ -1,0 +1,474 @@
+import Foundation
+import Hummingbird
+import UITest
+
+protocol ReplayDriver: Sendable {
+    func press(_ key: RemoteKey) async throws -> Int
+}
+
+protocol DriverStopping: Sendable {
+    func stop() async
+}
+
+protocol DriverFactory: Sendable {
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping
+}
+
+/// `Driver` as a `ReplayDriver`, with the driver's default press timeout.
+struct DriverReplayAdapter: ReplayDriver, DriverStopping {
+    let driver: Driver
+    func press(_ key: RemoteKey) async throws -> Int { try await driver.press(key) }
+    func stop() async { await driver.stop() }
+}
+
+/// Boots the simulator, then starts the shared `Driver` against the app installed on it.
+struct SimulatorDriverFactory: DriverFactory {
+    let driver: Driver
+    var boot: @Sendable (String) async throws -> Void = { udid in
+        try await Simctl.boot(udid)
+        await Simctl.showWindow(udid)
+    }
+    var appContainer: @Sendable (String, String) async throws -> String = { udid, bundleId in
+        try await Simctl.appContainer(udid: udid, bundleId: bundleId)
+    }
+
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
+        // `get_app_container` fails on a shut-down simulator, so boot first.
+        do { try await boot(udid) } catch let e as CancellationError { throw e } catch {
+            throw RunnerError.bootFailed(String(describing: error))
+        }
+        let app: String
+        do { app = try await appContainer(udid, bundleId) } catch let e as CancellationError { throw e } catch {
+            throw RunnerError.appNotInstalled
+        }
+        try await driver.start(udid: udid, bundleId: bundleId, platform: .tvOS, targetApp: app)
+        return DriverReplayAdapter(driver: driver)
+    }
+}
+
+protocol ReplaySignals: Sendable {
+    func inFlight(udid: String, ignoring: [String]) async -> Int
+    func lastFocusChange(udid: String) async -> Double?
+    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
+    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
+}
+
+extension Hub: ReplaySignals {
+    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
+        await axSnapshot(udid: udid, bundleId: bundleId, timeout: .seconds(2))
+    }
+}
+
+protocol AppRelauncher: Sendable {
+    /// Terminates and launches the app through SCOUT. Returns once the new probe said `hello` with `replay`
+    /// and has been sent `cmd.ax.enable` and `cmd.watch.start`; throws `.appDidNotConnect` or `.probeTooOld`.
+    /// `dataFile` is the served file the probe answers from (Recorded mode); `recordBodies` asks for whole API bodies.
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws
+}
+
+enum RunnerError: Error {
+    case busy, notRunning, appDidNotConnect, probeTooOld, unsupportedPlatform, appNotInstalled
+    case bootFailed(String)
+}
+
+/// Stands in for the driver of a lead-in with no steps; never pressed.
+private struct NoDriver: ReplayDriver {
+    func press(_ key: RemoteKey) async throws -> Int { 0 }
+}
+
+/// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
+/// A queue plays one or more tests with one driver; one queue at a time.
+actor Runner {
+    private let store: TestStore
+    private let signals: ReplaySignals
+    private let launcher: AppRelauncher
+    private let shots: Screenshotter
+    private let now: @Sendable () -> Double
+    /// The running queue; nil when idle.
+    private(set) var progress: RunProgress?
+    private var onProgress: (@Sendable (RunProgress?) -> Void)?
+    private var stopped = false
+
+    init(store: TestStore, signals: ReplaySignals, launcher: AppRelauncher, shots: Screenshotter,
+         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
+        self.store = store; self.signals = signals; self.launcher = launcher
+        self.shots = shots; self.now = now
+    }
+
+    /// Starts a queue on its own task and returns at once; throws `.busy` while one runs.
+    func start(udid: String, bundleId: String, tests: [UITestCase], device: String, osVersion: String,
+               firebaseDebug: Bool, drivers: DriverFactory,
+               onProgress: @escaping @Sendable (RunProgress?) -> Void) throws {
+        guard progress == nil else { throw RunnerError.busy }
+        stopped = false
+        self.onProgress = onProgress
+        progress = RunProgress(udid: udid, bundleId: bundleId, queue: tests.map(\.id))
+        onProgress(progress)
+        Task {
+            await runQueue(tests, udid: udid, bundleId: bundleId, device: device, osVersion: osVersion,
+                           firebaseDebug: firebaseDebug, drivers: drivers)
+        }
+    }
+
+    /// The test being played ends `.stopped` before its next step; the tests after it are not played.
+    func stop() throws {
+        guard progress != nil else { throw RunnerError.notRunning }
+        stopped = true
+    }
+
+    private func runQueue(_ tests: [UITestCase], udid: String, bundleId: String, device: String, osVersion: String,
+                          firebaseDebug: Bool, drivers: DriverFactory) async {
+        let driver: ReplayDriver & DriverStopping
+        do {
+            driver = try await drivers.start(udid: udid, bundleId: bundleId)
+        } catch {
+            let message = Self.driverStartMessage(error)
+            for test in tests {
+                let run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
+                                  device: device, osVersion: osVersion, startedAt: now(), finishedAt: now(),
+                                  status: .error, error: message, steps: test.steps.map { RunStep(stepId: $0.id) })
+                try? store.saveRun(run)
+            }
+            end()
+            return
+        }
+
+        for (i, test) in tests.enumerated() where !stopped {
+            update { $0.index = i; $0.phase = .launching; $0.current = nil }
+            // `play` runs on this actor and calls `onUpdate` synchronously, so the update can touch actor state.
+            let run = await play(test: test, udid: udid, device: device, osVersion: osVersion,
+                                 firebaseDebug: firebaseDebug, driver: driver, isStopped: { await self.stopped },
+                                 onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } })
+            update { $0.finished[test.id] = run.summary }
+        }
+        await driver.stop()
+        end()
+    }
+
+    /// Relaunches and plays the first `steps` steps of `test` with checks, stopping at the first failure; saves no run
+    /// and takes no screenshots. Reports progress like a queue of one and stops the driver before returning.
+    /// With `steps == 0` it only relaunches. Throws `.busy` while a queue runs.
+    func lead(test: UITestCase, steps: Int, udid: String, device: String, osVersion: String, firebaseDebug: Bool,
+              drivers: DriverFactory, onProgress: @escaping @Sendable (RunProgress?) -> Void) async throws -> TestRun {
+        guard progress == nil else { throw RunnerError.busy }
+        stopped = false
+        self.onProgress = onProgress
+        progress = RunProgress(udid: udid, bundleId: test.bundleId, queue: [test.id])
+        onProgress(progress)
+
+        var driver: (ReplayDriver & DriverStopping)?
+        if steps > 0 {
+            do {
+                driver = try await drivers.start(udid: udid, bundleId: test.bundleId)
+            } catch {
+                end()
+                return TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
+                               device: device, osVersion: osVersion, startedAt: now(), finishedAt: now(),
+                               status: .error, error: Self.driverStartMessage(error),
+                               steps: test.steps.prefix(steps).map { RunStep(stepId: $0.id) })
+            }
+        }
+        update { $0.index = 0; $0.phase = .launching }
+        var run = await play(test: test, udid: udid, device: device, osVersion: osVersion, firebaseDebug: firebaseDebug,
+                             driver: driver ?? NoDriver(), isStopped: { await self.stopped },
+                             onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } },
+                             leadSteps: steps)
+        // A stop during the relaunch or the last step comes after `playSteps` last looked; it still must not hand over.
+        if stopped { run.status = .stopped }
+        await driver?.stop()
+        end()
+        return run
+    }
+
+    /// How many saved steps a re-record keeps after its lead-in: all lead steps when it passed; after a failure at
+    /// step n, the steps before it, plus step n itself when its press was sent and only its checks failed.
+    static func keep(after lead: TestRun) -> Int {
+        guard let n = lead.steps.firstIndex(where: { $0.status == .failed }) else { return lead.steps.count }
+        return lead.steps[n].checks.contains { !$0.passed } ? n + 1 : n
+    }
+
+    /// Changes the running queue's progress and reports it; does nothing when no queue runs.
+    private func update(_ change: (inout RunProgress) -> Void) {
+        guard var p = progress else { return }
+        change(&p)
+        progress = p
+        onProgress?(p)
+    }
+
+    private func end() {
+        progress = nil
+        onProgress?(nil)
+        onProgress = nil
+    }
+
+    /// Never throws: a run that could not start ends `.error` with its steps still `.pending`. The run is saved at the end.
+    /// With `leadSteps` only that many steps are played, no screenshots are taken and the run is not saved.
+    func play(test: UITestCase, udid: String, device: String, osVersion: String, firebaseDebug: Bool,
+              driver: ReplayDriver, isStopped: @Sendable () async -> Bool,
+              onUpdate: @Sendable (TestRun) -> Void, leadSteps: Int? = nil) async -> TestRun {
+        let s = test.settings ?? TestSettings()
+        let steps = leadSteps.map { Array(test.steps.prefix($0)) } ?? test.steps
+        let save = leadSteps == nil
+        var run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
+                          device: device, osVersion: osVersion, startedAt: now(), status: .running,
+                          steps: steps.map { RunStep(stepId: $0.id) })
+        guard test.platform == "tvOS" else {
+            return finish(&run, .error, error: "Replay supports tvOS first — iOS comes later", save: save, onUpdate: onUpdate)
+        }
+        onUpdate(run)
+
+        var dataFile: URL?
+        if s.dataMode == .recorded {
+            do {
+                dataFile = try store.writeServed(test)
+            } catch {
+                return finish(&run, .error, error: "Couldn't write the recorded data", save: save, onUpdate: onUpdate)
+            }
+            // Playing on the real API while the test says Recorded would hide that the data is gone.
+            guard dataFile != nil else {
+                return finish(&run, .error, error: "No recorded data — record the test again or switch to the real API",
+                              save: save, onUpdate: onUpdate)
+            }
+        }
+        do {
+            // A lead-in is followed by recording, which keeps whole API bodies.
+            try await launcher.relaunch(udid: udid, bundleId: test.bundleId, firebaseDebug: firebaseDebug,
+                                        dataFile: dataFile, recordBodies: leadSteps != nil)
+        } catch {
+            return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
+        }
+        _ = await wait(udid: udid, after: now(), timeout: s.launchTimeout, settings: s)
+        update { $0.phase = .playing }
+
+        let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
+                                     capture: save, isStopped: isStopped, onUpdate: onUpdate)
+        return finish(&run, status, save: save, onUpdate: onUpdate)
+    }
+
+    /// Plays `steps` into `run.steps` (same order). Returns `.passed` when every step passed; after a failure or a stop
+    /// the remaining steps are marked skipped. Does not save or finish the run. Takes no screenshots when `capture` is false.
+    private func playSteps(_ steps: [Step], test: UITestCase, run: inout TestRun, udid: String, settings s: TestSettings,
+                           driver: ReplayDriver, capture: Bool, isStopped: @Sendable () async -> Bool,
+                           onUpdate: @Sendable (TestRun) -> Void) async -> RunStatus {
+        /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
+        /// the screen the test expects next. Holds that step's index until then.
+        var deferred: Int?
+        for (i, step) in steps.enumerated() {
+            let stepStart = now()
+            if await isStopped() {
+                if let d = deferred { run.steps[d].screenshot = await captureStep(run, test, steps[d].id) }
+                skip(&run, from: i, onUpdate: onUpdate)
+                return .stopped
+            }
+            var result = run.steps[i]
+            result.startedAt = stepStart
+            var flushTime = 0.0
+            let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver, focusReady: {
+                if let d = deferred {
+                    let t = now()
+                    run.steps[d].screenshot = await captureStep(run, test, steps[d].id)
+                    deferred = nil
+                    flushTime = now() - t
+                }
+            })
+            // Press to settled: the checks and the previous step's deferred screenshot do not count.
+            result.durationMs = Int(((now() - stepStart - flushTime) * 1000).rounded())
+
+            // Requests from before the press belong to the previous step.
+            let since = pressed ?? stepStart
+            var checked: (requests: [RunRequest], events: [RunEvent])?
+            if result.error == nil, !step.checks.isEmpty {
+                let done = await runChecks(step.checks, test: test, udid: udid, since: since, settings: s)
+                result.checks = done.results
+                checked = done.activity
+                if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
+            }
+            let final: (requests: [RunRequest], events: [RunEvent])
+            if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: since, to: now()) }
+            result.requests = final.requests
+            if s.dataMode == .recorded {
+                // Unserved calls that failed for real: what the recorded data is missing.
+                result.dataMisses = final.requests.filter {
+                    $0.served != true && !DataRules.isExcluded(host: $0.host ?? "", list: s.dataExcludeHosts)
+                        && (($0.status ?? 0) >= 400 || $0.error != nil)
+                }
+            }
+            result.events = final.events.map(\.name)
+            result.status = result.error == nil ? .passed : .failed
+
+            if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
+                deferred = i
+            } else {
+                result.screenshot = capture ? await captureStep(run, test, step.id) : false
+                if let d = deferred {
+                    // The next step's focus check failed: both steps show the screen it failed on.
+                    run.steps[d].screenshot = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
+                    deferred = nil
+                }
+            }
+            run.steps[i] = result
+            onUpdate(run)
+
+            if result.status == .failed {
+                skip(&run, from: i + 1, onUpdate: onUpdate)
+                return .failed
+            }
+        }
+        return .passed
+    }
+
+    private func captureStep(_ run: TestRun, _ test: UITestCase, _ stepId: String) async -> Bool {
+        guard let url = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId)
+        else { return false }
+        return await capture(udid: run.udid, to: url)
+    }
+
+    private func copyImage(_ run: TestRun, _ test: UITestCase, from: String, to: String) -> Bool {
+        guard let src = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: from),
+              let dst = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: to)
+        else { return false }
+        try? FileManager.default.removeItem(at: dst)
+        return (try? FileManager.default.copyItem(at: src, to: dst)) != nil
+    }
+
+    /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
+    /// `noApiErrors` once over the final window. Results come in the order of `checks`.
+    private func runChecks(_ checks: [Check], test: UITestCase, udid: String, since: Double,
+                           settings s: TestSettings) async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent])) {
+        let deadline = now() + s.focusRecheck
+        var results = [CheckResult?](repeating: nil, count: checks.count)
+        var activity = (requests: [RunRequest](), events: [RunEvent]())
+        let polled = checks.indices.filter { checks[$0].kind != .noApiErrors }
+        if !polled.isEmpty {
+            while true {
+                let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
+                activity = await signals.stepActivity(udid: udid, from: since, to: now())
+                for j in polled {
+                    results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events)
+                }
+                if polled.allSatisfy({ results[$0]?.passed == true }) || now() >= deadline { break }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        } else {
+            activity = await signals.stepActivity(udid: udid, from: since, to: now())
+        }
+        for j in checks.indices where checks[j].kind == .noApiErrors {
+            results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events)
+        }
+        return (results.compactMap { $0 }, activity)
+    }
+
+    /// Focus check, select gap, press and wait. A failure is left in `result.error`.
+    /// `focusReady` runs once the recorded focus is confirmed, before the press.
+    /// Returns when the press was sent (or tried); nil when the focus check failed first.
+    private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
+                         settings s: TestSettings, driver: ReplayDriver, focusReady: () async -> Void) async -> Double? {
+        guard case .press(let key) = step.action else { return nil }
+
+        if let target = step.target {
+            let deadline = now() + s.focusRecheck
+            var snap: AXSnapshot?
+            var actual: StepTarget?
+            while true {
+                snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
+                actual = snap.flatMap { sn in sn.focus.map { AXMatch.target(forFocus: $0, in: sn.nodes) } }
+                if let actual, target.sameElement(as: actual) { await focusReady(); break }
+                if now() >= deadline {
+                    result.error = snap == nil ? "Couldn't read the screen" : "Focus isn't on the recorded element"
+                    result.expected = target.describe
+                    result.actual = actual?.describe ?? "Nothing is focused"
+                    return nil
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+
+        if key == .select, let last = await signals.lastFocusChange(udid: udid) {
+            // A loop rather than one sleep: the injected clock decides when the gap has passed.
+            while now() - last < s.selectGap {
+                try? await Task.sleep(for: .seconds(s.selectGap - (now() - last)))
+            }
+        }
+
+        let pressed = now()
+        do {
+            _ = try await driver.press(key)
+        } catch {
+            result.error = Self.pressMessage(error)
+            return pressed
+        }
+        result.settled = await wait(udid: udid, after: now(), timeout: s.stepTimeout, settings: s)
+        return pressed
+    }
+
+    /// Polls every 50 ms until nothing counted is in flight and focus has been still for `quiet` since `after`.
+    /// False at the timeout.
+    private func wait(udid: String, after: Double, timeout: Double, settings s: TestSettings) async -> Bool {
+        let deadline = now() + timeout
+        while true {
+            let busy = await signals.inFlight(udid: udid, ignoring: s.waitIgnore)
+            let lastFocus = await signals.lastFocusChange(udid: udid) ?? 0
+            if busy == 0, now() - max(lastFocus, after) >= s.quiet { return true }
+            if now() >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// True when a non-empty image was written; a failed capture leaves no file.
+    private func capture(udid: String, to url: URL) async -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try await shots.capture(udid: udid, to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        if size == 0 { try? FileManager.default.removeItem(at: url) }
+        return size > 0
+    }
+
+    private func skip(_ run: inout TestRun, from index: Int, onUpdate: @Sendable (TestRun) -> Void) {
+        guard index < run.steps.count else { return }
+        for j in index..<run.steps.count { run.steps[j].status = .skipped }
+        onUpdate(run)
+    }
+
+    private func finish(_ run: inout TestRun, _ status: RunStatus, error: String? = nil, save: Bool = true,
+                        onUpdate: @Sendable (TestRun) -> Void) -> TestRun {
+        run.status = status
+        run.error = error
+        run.finishedAt = now()
+        if save { try? store.saveRun(run) }
+        onUpdate(run)
+        return run
+    }
+
+    private static func launchMessage(_ error: Error) -> String {
+        switch error {
+        case RunnerError.appDidNotConnect: return "The app didn't connect in time"
+        case RunnerError.probeTooOld: return "The probe in the app is out of date — run scripts/build-probe.sh and try again"
+        // Launcher answers with Thai HTTP errors.
+        case let e as HTTPError: return "Couldn't open the app: \(e.body ?? "")"
+        default: return "Couldn't open the app: \(String(describing: error))"
+        }
+    }
+
+    private static func driverStartMessage(_ error: Error) -> String {
+        switch error {
+        case let e as DriverError: return e.message
+        case RunnerError.appNotInstalled: return "Couldn't find this app in the Simulator — install the app first"
+        case RunnerError.bootFailed(let detail): return "Couldn't boot the Simulator: \(detail)"
+        default: return "Couldn't start the driver: \(String(describing: error))"
+        }
+    }
+
+    private static func pressMessage(_ error: Error) -> String {
+        switch error {
+        // Its message already starts with "Couldn't press the button: ".
+        case let e as DriverPressFailed: return e.message
+        case let e as DriverError: return "Couldn't press the button: \(e.message)"
+        default: return "Couldn't press the button: \(String(describing: error))"
+        }
+    }
+}

@@ -1,24 +1,33 @@
 <script lang="ts">
+  import { t } from './lib/i18n'
+  import { nav } from './lib/nav.svelte'
   import { net } from './lib/net.svelte'
   import { session as s } from './lib/session.svelte'
+  import { uitests as u } from './lib/uitests.svelte'
   import Header from './components/Header.svelte'
   import FirebaseView from './components/FirebaseView.svelte'
   import NetworkView from './components/NetworkView.svelte'
+  import UITestsView from './components/UITestsView.svelte'
   import Sidebar from './components/Sidebar.svelte'
   import { cubicOut } from 'svelte/easing'
   import { slide } from 'svelte/transition'
 
-  const NARROW = '(max-width: 900px)'
-  /** Wide: the sidebar slides sideways and the inspector widens with it.
-      Narrow: it sits above the inspector, so it folds up instead. No motion with Reduce Motion on. */
-  const sidebarMotion = () => ({
-    axis: matchMedia(NARROW).matches ? ('y' as const) : ('x' as const),
+  const NARROW = '(max-width: 899.98px)'
+  const narrowQuery = matchMedia(NARROW)
+  let narrow = $state(narrowQuery.matches)
+  $effect(() => {
+    const on = () => (narrow = narrowQuery.matches)
+    narrowQuery.addEventListener('change', on)
+    return () => narrowQuery.removeEventListener('change', on)
+  })
+
+  /** Narrow: the panel sits above the content and folds up. Wide: it is always there, and its width animates between panel and rail (CSS).
+      No motion with Reduce Motion on. */
+  const foldMotion = () => ({
+    axis: 'y' as const,
     duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 220,
     easing: cubicOut,
   })
-
-  let tab = $state(localStorage.getItem('scout.tab') === 'firebase' ? 'firebase' : 'network')
-  $effect(() => localStorage.setItem('scout.tab', tab))
 
   net.connect()
 </script>
@@ -26,63 +35,68 @@
 <div class="page">
   <Header />
 
-  {#if !net.connected}
-    <div class="note err banner" role="alert">ติดต่อ SCOUT Host ไม่ได้ — กำลังเชื่อมต่อใหม่ ตรวจว่า <span class="mono">scout run</span> ยังรันอยู่</div>
-  {/if}
-  {#if s.error}
-    <div class="note err banner" role="alert">
-      <span>เปิดแอปไม่สำเร็จ: {s.error}</span>
-      <button class="btn sm" onclick={() => (s.error = '')}>ปิด</button>
-    </div>
-  {/if}
-
   <div class="layout">
-    {#if s.sidebarOpen}
-      <div class="side" transition:slide={sidebarMotion()}><Sidebar /></div>
+    {#if !narrow || s.sidebarOpen}
+      <div class="side" class:rail={!narrow && !s.sidebarOpen} transition:slide={foldMotion()}>
+        <Sidebar rail={!narrow && !s.sidebarOpen} />
+      </div>
     {/if}
 
-    <section class="card inspector">
-      <nav class="seg tabs" aria-label="Inspector">
-        <button aria-pressed={tab === 'network'} onclick={() => (tab = 'network')}>Network</button>
-        <button aria-pressed={tab === 'firebase'} onclick={() => (tab = 'firebase')}>Firebase Events</button>
-        <button disabled title="อยู่ในแผน Phase 1 — ยังไม่ได้ทำ">Snapshots · เร็วๆ นี้</button>
-      </nav>
+    <main class="content">
+      {#if !net.connected}
+        <div class="note err banner" role="alert"><span>{t('common.hostDownBefore')} <span class="mono">scout run</span> {t('common.hostDownAfter')}</span></div>
+      {/if}
+      {#if s.error}
+        <div class="note err banner" role="alert">
+          <span>{t('common.launchFailed', { error: s.error })}</span>
+          <button class="btn sm" onclick={() => (s.error = '')}>{t('common.close')}</button>
+        </div>
+      {/if}
+      {#if s.state === 'running' && !u.relaunching}
+        <div class="note warn lost">
+          <span><strong>{t('common.notConnectedTitle')}</strong> {t('common.notConnectedBody')}</span>
+          <button class="btn relaunch" onclick={() => s.launch()} disabled={s.busy}>{t(s.busy ? 'common.opening' : 'common.reopen')}</button>
+        </div>
+      {/if}
 
-      <div class="body">
-        {#if s.state === 'running'}
-          <div class="note warn lost">
-            <span><strong>แอปยังไม่เชื่อมต่อ</strong> — แอปถูกเปิดโดยไม่ผ่าน SCOUT ข้อมูล Network และ Firebase จะไม่ขึ้น</span>
-            <button class="btn relaunch" onclick={() => s.launch()} disabled={s.busy}>{s.busy ? 'กำลังเปิด…' : 'เปิดแอปใหม่ผ่าน SCOUT'}</button>
-          </div>
-        {/if}
-        {#if tab === 'network'}
+      <div class="body" id="tabpanel" role="tabpanel" aria-labelledby="tab-{nav.tab}">
+        {#if nav.tab === 'network'}
           <NetworkView udid={s.udid} bundleId={s.bundleId} />
-        {:else}
+        {:else if nav.tab === 'firebase'}
           <FirebaseView udid={s.udid} bundleId={s.bundleId} />
+        {:else}
+          <UITestsView />
         {/if}
       </div>
-    </section>
+    </main>
   </div>
 </div>
 
 <style>
-  .page { min-height: 100vh; display: flex; flex-direction: column; }
-  .banner { margin: 16px 16px 0; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-  .layout { display: flex; flex-wrap: wrap; gap: 16px 0; padding: 16px; align-items: flex-start; }
-  /* The gap to the inspector is the wrapper's margin, so it shrinks with the slide
-     instead of snapping away when the sidebar is removed. */
-  .side { flex: 0 0 auto; margin-right: 16px; }
-  @media (max-width: 900px) { .side { flex: 1 1 100%; margin-right: 0; } }
-  .inspector { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; }
-  .tabs {
-    border-radius: var(--radius-card) var(--radius-card) 0 0;
-    border-bottom: 1px solid var(--ink-200);
-    padding: 8px;
+  .page { height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .layout { display: flex; min-height: 0; }
+  .side {
+    flex: none;
+    width: 240px;
+    overflow: hidden auto;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    transition: width 220ms cubic-bezier(0.2, 0, 0, 1);
   }
-  .tabs > button { height: 40px; padding: 0 16px; font-size: 14px; }
-  .body { padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .lost { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .side.rail { width: 48px; }
+  /* Fills the height left by the top bar. Banners stay on top; the views below scroll inside `.body`. */
+  .content { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+  .banner { flex: none; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .body { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .lost { flex: none; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .lost span { flex: 1 1 260px; }
-  .relaunch { border: 0; background: var(--warn-fg); color: #fff; }
-  .relaunch:hover:not(:disabled) { background: #5e3900; border: 0; }
+  .relaunch { border: 0; background: var(--warn-solid); color: var(--on-warn-solid); }
+  .relaunch:hover:not(:disabled) { background: var(--warn-solid-hover); border: 0; }
+  /* Narrow: panel above the content, and the page scrolls. */
+  @media (max-width: 899.98px) {
+    .layout { flex-direction: column; overflow-y: auto; }
+    .side { width: auto; border-right: 0; border-bottom: 1px solid var(--border); overflow: visible; transition: none; }
+    .content { flex: 1 0 480px; }
+    .body { flex: 1 0 auto; overflow: visible; }
+  }
 </style>

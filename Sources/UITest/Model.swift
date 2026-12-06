@@ -1,0 +1,394 @@
+import Foundation
+
+public struct Rect: Codable, Sendable, Equatable {
+    public var x, y, w, h: Double
+
+    public init(x: Double, y: Double, w: Double, h: Double) {
+        self.x = x; self.y = y; self.w = w; self.h = h
+    }
+
+    public func contains(_ p: (Double, Double)) -> Bool {
+        p.0 >= x && p.0 <= x + w && p.1 >= y && p.1 <= y + h
+    }
+
+    public var center: (Double, Double) { (x + w / 2, y + h / 2) }
+
+    public func approxEquals(_ o: Rect, tolerance: Double = 1) -> Bool {
+        abs(x - o.x) <= tolerance && abs(y - o.y) <= tolerance
+            && abs(w - o.w) <= tolerance && abs(h - o.h) <= tolerance
+    }
+}
+
+public struct AXNode: Codable, Sendable, Equatable {
+    public var label: String?
+    public var value: String?
+    public var identifier: String?
+    public var traits: UInt64
+    public var frame: Rect
+
+    public init(label: String?, value: String?, identifier: String?, traits: UInt64, frame: Rect) {
+        self.label = label; self.value = value; self.identifier = identifier
+        self.traits = traits; self.frame = frame
+    }
+}
+
+public struct AXSnapshot: Codable, Sendable, Equatable {
+    public var nodes: [AXNode]
+    public var focus: Rect?
+
+    public init(nodes: [AXNode], focus: Rect?) {
+        self.nodes = nodes; self.focus = focus
+    }
+}
+
+public enum RemoteKey: String, Codable, Sendable, Equatable {
+    case up, down, left, right, select, menu, playPause
+}
+
+public struct StepTarget: Codable, Sendable, Equatable {
+    public var identifier: String?
+    public var label: String?
+    public var frame: Rect
+
+    public init(identifier: String? = nil, label: String? = nil, frame: Rect) {
+        self.identifier = identifier; self.label = label; self.frame = frame
+    }
+
+    /// Identifier when both sides have one, else label when this one has one, else frame within 4 points.
+    /// Labels also match when they differ only in time text (countdowns, clock times).
+    public func sameElement(as actual: StepTarget) -> Bool {
+        if let a = identifier, let b = actual.identifier { return a == b }
+        if let label {
+            guard let other = actual.label else { return false }
+            return label == other || Self.withoutTimes(label) == Self.withoutTimes(other)
+        }
+        return frame.approxEquals(actual.frame, tolerance: 4)
+    }
+
+    private static let clockTime = #"\d{1,2}:\d{2}(?::\d{2})?"#
+    private static let duration = #"\d+(?:\.\d+)?\s*(?:ชั่วโมง|ชม\.|วินาที|นาที|วิ|น\.|(?:hrs|hr|h|mins|min|m|sec|s)\b)"#
+
+    /// `label` with every clock time and number-with-time-unit replaced by `#`; other numbers stay.
+    static func withoutTimes(_ label: String) -> String {
+        label.replacingOccurrences(of: clockTime, with: "#", options: .regularExpression)
+            .replacingOccurrences(of: duration, with: "#", options: .regularExpression)
+    }
+
+    public var describe: String {
+        if let label { return "\"\(label)\"" }
+        if let identifier { return "#\(identifier)" }
+        return "(\(Int(frame.x.rounded())), \(Int(frame.y.rounded())))"
+    }
+}
+
+/// Encoded as a single-key object, e.g. `{"press":"select"}`.
+public enum StepAction: Codable, Sendable, Equatable {
+    case press(RemoteKey)
+
+    private enum CodingKeys: String, CodingKey { case press }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self = .press(try c.decode(RemoteKey.self, forKey: .press))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .press(let key): try c.encode(key, forKey: .press)
+        }
+    }
+}
+
+public struct Step: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var action: StepAction
+    /// The element focused before the press.
+    public var target: StepTarget?
+    /// Whether `steps/<id>.png` exists.
+    public var screenshot: Bool
+    /// Whether `steps/<id>.json` (a `StepScreen`) exists.
+    public var screen: Bool
+    public var ts: Double
+    public var checks: [Check]
+
+    public init(id: String, action: StepAction, target: StepTarget? = nil, screenshot: Bool = false,
+                screen: Bool = false, ts: Double = 0, checks: [Check] = []) {
+        self.id = id; self.action = action; self.target = target
+        self.screenshot = screenshot; self.screen = screen; self.ts = ts; self.checks = checks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        action = try c.decode(StepAction.self, forKey: .action)
+        target = try c.decodeIfPresent(StepTarget.self, forKey: .target)
+        screenshot = try c.decode(Bool.self, forKey: .screenshot)
+        screen = try c.decodeIfPresent(Bool.self, forKey: .screen) ?? false
+        ts = try c.decode(Double.self, forKey: .ts)
+        checks = try c.decodeIfPresent([Check].self, forKey: .checks) ?? []
+    }
+}
+
+/// What the app showed and did during one recorded step, kept so checks can be built after recording.
+public struct StepScreen: Codable, Sendable, Equatable {
+    public var snapshot: AXSnapshot?
+    /// The node CheckEval treats as focused.
+    public var focused: StepTarget?
+    public var requests: [RunRequest]
+    public var events: [RunEvent]
+
+    public init(snapshot: AXSnapshot? = nil, focused: StepTarget? = nil, requests: [RunRequest] = [],
+                events: [RunEvent] = []) {
+        self.snapshot = snapshot; self.focused = focused; self.requests = requests; self.events = events
+    }
+
+    // `nil` must encode as `null`, not be left out.
+    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(snapshot, forKey: .snapshot)
+        try c.encode(focused, forKey: .focused)
+        try c.encode(requests, forKey: .requests)
+        try c.encode(events, forKey: .events)
+    }
+}
+
+public enum DataMode: String, Codable, Sendable { case real, recorded }
+
+/// Replay tuning, in seconds. Missing in test.json written before replay existed.
+public struct TestSettings: Codable, Sendable, Equatable {
+    public var stepTimeout: Double = 10
+    public var quiet: Double = 0.3
+    public var selectGap: Double = 0.3
+    public var launchTimeout: Double = 30
+    /// How long a step waits for focus to reach its recorded element before it fails.
+    /// A cap, not a pace: the step goes on as soon as focus is there.
+    public var focusRecheck: Double = 15
+    /// URL substrings that are not counted as in flight.
+    public var waitIgnore: [String] = []
+    /// Real API, or the responses recorded with the test.
+    public var dataMode: DataMode = .real
+    /// Host prefixes never recorded or answered from recorded data; empty means `DataRules.defaultExcludeHosts`.
+    public var dataExcludeHosts: [String] = []
+    /// Query parameters left out of matching; empty means `DataRules.defaultVolatileParams`.
+    public var volatileParams: [String] = []
+
+    public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
+                launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = [],
+                dataMode: DataMode = .real, dataExcludeHosts: [String] = [], volatileParams: [String] = []) {
+        self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
+        self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
+        self.dataMode = dataMode; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, dataMode, dataExcludeHosts, volatileParams
+    }
+
+    // Settings written before recorded data have no data keys.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stepTimeout = try c.decode(Double.self, forKey: .stepTimeout)
+        quiet = try c.decode(Double.self, forKey: .quiet)
+        selectGap = try c.decode(Double.self, forKey: .selectGap)
+        launchTimeout = try c.decode(Double.self, forKey: .launchTimeout)
+        focusRecheck = try c.decode(Double.self, forKey: .focusRecheck)
+        waitIgnore = try c.decode([String].self, forKey: .waitIgnore)
+        dataMode = try c.decodeIfPresent(DataMode.self, forKey: .dataMode) ?? .real
+        dataExcludeHosts = try c.decodeIfPresent([String].self, forKey: .dataExcludeHosts) ?? []
+        volatileParams = try c.decodeIfPresent([String].self, forKey: .volatileParams) ?? []
+    }
+
+    /// Thai text for the first value outside its range (or not finite); nil when all are valid.
+    public var validationError: String? {
+        let limits: [(label: String, value: Double, range: ClosedRange<Double>)] = [
+            ("Wait for the screen to settle per step", stepTimeout, 1...120),
+            ("Stillness needed to count as settled", quiet, 0.1...5),
+            ("Pause before pressing select", selectGap, 0...5),
+            ("Wait for the app to open", launchTimeout, 5...300),
+            ("Longest wait for the screen to reach its recorded state", focusRecheck, 1...120),
+        ]
+        for l in limits where !l.value.isFinite || !l.range.contains(l.value) {
+            return "\(l.label) must be between \(Self.format(l.range.lowerBound))–\(Self.format(l.range.upperBound)) seconds"
+        }
+        return nil
+    }
+
+    private static func format(_ v: Double) -> String {
+        v == v.rounded() ? String(Int(v)) : String(v)
+    }
+}
+
+public struct UITestCase: Codable, Sendable, Equatable {
+    public var schema: Int = 1
+    public var id: String
+    public var name: String
+    public var bundleId: String
+    public var platform: String
+    public var device: String
+    public var osVersion: String
+    public var createdAt: Double
+    public var updatedAt: Double
+    public var steps: [Step]
+    public var settings: TestSettings?
+
+    public init(schema: Int = 1, id: String, name: String, bundleId: String, platform: String, device: String,
+                osVersion: String, createdAt: Double, updatedAt: Double, steps: [Step], settings: TestSettings? = nil) {
+        self.schema = schema; self.id = id; self.name = name; self.bundleId = bundleId
+        self.platform = platform; self.device = device; self.osVersion = osVersion
+        self.createdAt = createdAt; self.updatedAt = updatedAt; self.steps = steps
+        self.settings = settings
+    }
+}
+
+public struct TestSummary: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var bundleId: String
+    public var stepCount: Int
+    public var updatedAt: Double
+    public var lastRun: RunSummary?
+    /// The test's data mode, so the list can mark tests that play on recorded data.
+    public var dataMode: DataMode?
+
+    public init(id: String, name: String, bundleId: String, stepCount: Int, updatedAt: Double, lastRun: RunSummary? = nil,
+                dataMode: DataMode? = nil) {
+        self.id = id; self.name = name; self.bundleId = bundleId
+        self.stepCount = stepCount; self.updatedAt = updatedAt; self.lastRun = lastRun; self.dataMode = dataMode
+    }
+}
+
+public enum RunStatus: String, Codable, Sendable, Equatable { case running, passed, failed, error, stopped }
+public enum StepStatus: String, Codable, Sendable, Equatable { case pending, passed, failed, skipped }
+
+public struct RunRequest: Codable, Sendable, Equatable {
+    public var method: String?
+    public var host: String?
+    public var path: String?
+    public var status: Int?
+    public var op: String?
+    public var error: String?
+    public var durationMs: Int?
+    /// True when the probe answered it from recorded data.
+    public var served: Bool?
+
+    public init(method: String? = nil, host: String? = nil, path: String? = nil, status: Int? = nil,
+                op: String? = nil, error: String? = nil, durationMs: Int? = nil, served: Bool? = nil) {
+        self.method = method; self.host = host; self.path = path; self.status = status
+        self.op = op; self.error = error; self.durationMs = durationMs; self.served = served
+    }
+}
+
+public struct RunStep: Codable, Sendable, Equatable {
+    public var stepId: String
+    public var status: StepStatus
+    public var startedAt: Double?
+    public var durationMs: Int?
+    public var settled: Bool
+    public var screenshot: Bool
+    /// Thai, ready to show.
+    public var error: String?
+    public var expected: String?
+    public var actual: String?
+    public var requests: [RunRequest]
+    public var events: [String]
+    public var checks: [CheckResult]
+    /// Recorded mode: requests the recorded data did not answer that then failed on the real API.
+    public var dataMisses: [RunRequest]
+
+    public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
+                settled: Bool = true, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
+                actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
+                checks: [CheckResult] = [], dataMisses: [RunRequest] = []) {
+        self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
+        self.settled = settled; self.screenshot = screenshot; self.error = error; self.expected = expected
+        self.actual = actual; self.requests = requests; self.events = events; self.checks = checks
+        self.dataMisses = dataMisses
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stepId = try c.decode(String.self, forKey: .stepId)
+        status = try c.decode(StepStatus.self, forKey: .status)
+        startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
+        durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
+        settled = try c.decode(Bool.self, forKey: .settled)
+        screenshot = try c.decode(Bool.self, forKey: .screenshot)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        expected = try c.decodeIfPresent(String.self, forKey: .expected)
+        actual = try c.decodeIfPresent(String.self, forKey: .actual)
+        requests = try c.decode([RunRequest].self, forKey: .requests)
+        events = try c.decode([String].self, forKey: .events)
+        checks = try c.decodeIfPresent([CheckResult].self, forKey: .checks) ?? []
+        dataMisses = try c.decodeIfPresent([RunRequest].self, forKey: .dataMisses) ?? []
+    }
+}
+
+public struct RunSummary: Codable, Sendable, Equatable {
+    public var id: String
+    public var status: RunStatus
+    public var startedAt: Double
+    public var finishedAt: Double?
+    public var passed: Int
+    public var failed: Int
+    public var unsettled: Int
+
+    public init(id: String, status: RunStatus, startedAt: Double, finishedAt: Double?,
+                passed: Int, failed: Int, unsettled: Int) {
+        self.id = id; self.status = status; self.startedAt = startedAt; self.finishedAt = finishedAt
+        self.passed = passed; self.failed = failed; self.unsettled = unsettled
+    }
+}
+
+public struct TestRun: Codable, Sendable, Equatable {
+    public var schema: Int = 1
+    /// `r-` + 8 hex.
+    public var id: String
+    public var testId: String
+    public var bundleId: String
+    public var udid: String
+    public var device: String
+    public var osVersion: String
+    public var startedAt: Double
+    public var finishedAt: Double?
+    public var status: RunStatus
+    public var error: String?
+    public var steps: [RunStep]
+
+    public init(schema: Int = 1, id: String, testId: String, bundleId: String, udid: String, device: String,
+                osVersion: String, startedAt: Double, finishedAt: Double? = nil, status: RunStatus,
+                error: String? = nil, steps: [RunStep]) {
+        self.schema = schema; self.id = id; self.testId = testId; self.bundleId = bundleId; self.udid = udid
+        self.device = device; self.osVersion = osVersion; self.startedAt = startedAt
+        self.finishedAt = finishedAt; self.status = status; self.error = error; self.steps = steps
+    }
+
+    public var summary: RunSummary {
+        RunSummary(id: id, status: status, startedAt: startedAt, finishedAt: finishedAt,
+                   passed: steps.filter { $0.status == .passed }.count,
+                   failed: steps.filter { $0.status == .failed }.count,
+                   unsettled: steps.filter { $0.status == .passed && !$0.settled }.count)
+    }
+}
+
+public enum RunPhase: String, Codable, Sendable, Equatable { case preparing, launching, playing }
+
+public struct RunProgress: Codable, Sendable, Equatable {
+    public var udid: String
+    public var bundleId: String
+    /// Test ids.
+    public var queue: [String]
+    public var index: Int
+    public var phase: RunPhase
+    public var current: TestRun?
+    /// Keyed by test id.
+    public var finished: [String: RunSummary]
+
+    public init(udid: String, bundleId: String, queue: [String], index: Int = 0, phase: RunPhase = .preparing,
+                current: TestRun? = nil, finished: [String: RunSummary] = [:]) {
+        self.udid = udid; self.bundleId = bundleId; self.queue = queue; self.index = index
+        self.phase = phase; self.current = current; self.finished = finished
+    }
+}

@@ -20,6 +20,8 @@ export interface Row {
   op?: string
   cat?: Category
   truncated?: boolean
+  /** Answered by the probe from the test's recorded data. */
+  served?: boolean
   screen?: string
   /** View controller instance of a nav row; the same value means the same screen came back. */
   vc?: string
@@ -100,4 +102,237 @@ export interface AnaState {
   userProps: Record<string, string>
   defaultParams?: Record<string, unknown>
   updatedAt: number
+}
+
+export type RemoteKey = 'up' | 'down' | 'left' | 'right' | 'select' | 'menu' | 'playPause'
+
+export interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface StepTarget {
+  identifier?: string
+  label?: string
+  frame: Rect
+}
+
+export interface Step {
+  id: string
+  action: { press: RemoteKey }
+  /** The element focused before the press. */
+  target?: StepTarget
+  /** Whether the step's image exists on the Host. */
+  screenshot: boolean
+  /** Whether the Host kept the step's screen data, which adding a check needs. False for older steps. */
+  screen: boolean
+  ts: number
+  checks?: Check[]
+}
+
+export type CheckKind = 'textIs' | 'textContains' | 'visible' | 'focusIs' | 'apiCalled' | 'noApiErrors' | 'eventSent'
+
+export interface Check {
+  /** `c-` + 8 hex; empty when sent for the Host to assign. */
+  id: string
+  kind: CheckKind
+  element?: StepTarget
+  onFocus?: boolean
+  text?: string
+  /** apiCalled: GraphQL op, or a path substring. */
+  api?: string
+  event?: string
+  /** eventSent: each must match as text. */
+  params?: Record<string, string>
+}
+
+export interface CheckResult {
+  checkId: string
+  passed: boolean
+  expected: string
+  actual: string
+}
+
+export interface RunEvent {
+  name: string
+  params: Record<string, string>
+}
+
+export interface AXNode {
+  label?: string
+  value?: string
+  identifier?: string
+  traits: number
+  frame: Rect
+}
+
+export interface AXSnapshot {
+  nodes: AXNode[]
+  focus?: Rect
+}
+
+/** What the app showed and did during one recorded step. */
+export interface StepScreen {
+  snapshot: AXSnapshot | null
+  /** The node the Host treats as focused. */
+  focused: StepTarget | null
+  requests: RunRequest[]
+  events: RunEvent[]
+}
+
+/** Replay tuning, in seconds. Missing in tests written before replay existed. */
+export interface TestSettings {
+  stepTimeout: number
+  quiet: number
+  selectGap: number
+  launchTimeout: number
+  focusRecheck: number
+  /** URL substrings that are not counted as in flight. */
+  waitIgnore: string[]
+  /** Missing means real. */
+  dataMode?: DataMode
+  /** Host prefixes never recorded or answered; empty means the Host's defaults. */
+  dataExcludeHosts?: string[]
+  /** Query parameters left out when matching; empty means the Host's defaults. */
+  volatileParams?: string[]
+}
+
+export type DataMode = 'real' | 'recorded'
+
+/** One recorded response as the data list shows it; `step` null is the app's launch. */
+export interface DataEntrySummary {
+  id: string
+  step: string | null
+  method: string
+  host: string
+  path: string
+  op: string | null
+  status: number
+  edited: boolean
+  /** Body length in bytes. */
+  size: number
+}
+
+export interface RecordedEntry {
+  id: string
+  step?: string | null
+  method: string
+  url: string
+  op?: string | null
+  vars?: string | null
+  status: number
+  headers: Record<string, string>
+  body: string
+  edited: boolean
+}
+
+export interface UITestCase {
+  schema: number
+  id: string
+  name: string
+  bundleId: string
+  platform: string
+  device: string
+  osVersion: string
+  createdAt: number
+  updatedAt: number
+  steps: Step[]
+  settings?: TestSettings | null
+}
+
+export interface TestSummary {
+  id: string
+  name: string
+  bundleId: string
+  stepCount: number
+  updatedAt: number
+  lastRun?: RunSummary
+  dataMode?: DataMode
+}
+
+/** The recording in progress; `steps` are the live session steps, not yet saved into the test's list. */
+export interface RecordingState {
+  udid: string
+  bundleId: string
+  testId: string
+  connected: boolean
+  steps: Step[]
+  /** Saved steps kept in front of the recorded ones. */
+  keep: number
+}
+
+export type RunStatus = 'running' | 'passed' | 'failed' | 'error' | 'stopped'
+export type StepStatus = 'pending' | 'passed' | 'failed' | 'skipped'
+
+export interface RunRequest {
+  method?: string
+  host?: string
+  path?: string
+  status?: number
+  op?: string
+  error?: string
+  durationMs?: number
+  /** Answered from the test's recorded data. */
+  served?: boolean
+}
+
+export interface RunStep {
+  stepId: string
+  status: StepStatus
+  startedAt?: number
+  durationMs?: number
+  settled: boolean
+  screenshot: boolean
+  /** Thai, ready to show. */
+  error?: string
+  expected?: string
+  actual?: string
+  requests: RunRequest[]
+  events: string[]
+  checks?: CheckResult[]
+  /** Recorded mode: calls the recorded data did not answer that then failed on the real API. */
+  dataMisses?: RunRequest[]
+}
+
+export interface RunSummary {
+  id: string
+  status: RunStatus
+  startedAt: number
+  finishedAt?: number
+  passed: number
+  failed: number
+  unsettled: number
+}
+
+export interface TestRun {
+  schema: number
+  /** `r-` + 8 hex. */
+  id: string
+  testId: string
+  bundleId: string
+  udid: string
+  device: string
+  osVersion: string
+  startedAt: number
+  finishedAt?: number
+  status: RunStatus
+  error?: string
+  steps: RunStep[]
+}
+
+export type RunPhase = 'preparing' | 'launching' | 'playing'
+
+/** The running queue; null on the wire when idle. */
+export interface RunProgress {
+  udid: string
+  bundleId: string
+  /** Test ids. */
+  queue: string[]
+  index: number
+  phase: RunPhase
+  current?: TestRun
+  /** Keyed by test id. */
+  finished: Record<string, RunSummary>
 }

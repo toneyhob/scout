@@ -1,4 +1,5 @@
-import type { Detail, Row } from './types'
+import { t } from './i18n.ts'
+import type { Check, Detail, Row, RunStatus, Step, StepTarget } from './types'
 
 export const SENSITIVE = new Set([
   'authorization', 'proxy-authorization', 'cookie', 'set-cookie', 'x-api-key', 'x-auth-token', 'x-access-token',
@@ -7,7 +8,7 @@ export const SENSITIVE = new Set([
 export function maskHeaders(h: Record<string, string>, mask: boolean): [string, string][] {
   return Object.entries(h)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => [k, mask && SENSITIVE.has(k.toLowerCase()) ? '•••• (ซ่อนไว้)' : v])
+    .map(([k, v]) => [k, mask && SENSITIVE.has(k.toLowerCase()) ? t('common.hidden') : v])
 }
 
 export function time(ts: number): string {
@@ -38,7 +39,7 @@ export function isError(r: Row): boolean {
 
 export function statusText(r: Row): string {
   if (r.status != null) return String(r.status)
-  if (r.error === 'cancelled') return 'ยกเลิก'
+  if (r.error === 'cancelled') return t('common.cancelled')
   return r.error ? 'ERR' : '…'
 }
 
@@ -64,23 +65,82 @@ export function curl(d: Detail, mask: boolean): string {
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 /** Above this size the body is shown as plain text: thousands of spans would make the pane slow. */
-const HIGHLIGHT_LIMIT = 300 * 1024
+export const HIGHLIGHT_LIMIT = 300 * 1024
 
 /**
- * Pretty-prints a body and, when it is JSON, wraps keys, strings and literals in spans
- * (j-key / j-str / j-lit) so the pane can colour them. Returns escaped HTML.
+ * Wraps JSON tokens in spans so they can be coloured: punctuation (j-p), keys (j-key), strings (j-str), numbers and
+ * true/false/null (j-lit). The text itself is unchanged apart from HTML escaping. Works on unfinished JSON too, so an
+ * editor keeps its colours while typing. Above HIGHLIGHT_LIMIT the text comes back escaped but plain.
  */
+export function highlightJson(text: string): string {
+  if (text.length > HIGHLIGHT_LIMIT) return escapeHtml(text)
+  return escapeHtml(text).replace(
+    /("(?:\\.|[^"\\])*")(\s*)(:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}[\],:]/g,
+    (m, str: string | undefined, space: string, colon: string | undefined, lit: string | undefined) => {
+      if (str) return colon ? `<span class="j-key">${str}</span>${space}<span class="j-p">:</span>` : `<span class="j-str">${str}</span>${space}`
+      if (lit || /^-?\d/.test(m)) return `<span class="j-lit">${m}</span>`
+      return `<span class="j-p">${m}</span>`
+    },
+  )
+}
+
+/** Pretty-prints a body and colours it when it is JSON (see highlightJson). Returns escaped HTML. */
 export function highlightBody(body?: string): string {
   const text = prettyBody(body)
   if (!text) return ''
   let isJson = false
   try { JSON.parse(text); isJson = true } catch {}
-  if (!isJson || text.length > HIGHLIGHT_LIMIT) return escapeHtml(text)
-  return escapeHtml(text).replace(
-    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
-    (m, str: string | undefined, colon: string | undefined) => {
-      if (str) return colon ? `<span class="j-key">${str}</span>${colon}` : `<span class="j-str">${str}</span>`
-      return `<span class="j-lit">${m}</span>`
-    },
-  )
+  return isJson ? highlightJson(text) : escapeHtml(text)
 }
+
+/** Same text as AXMatch.describe on the Host: `"label" → key`, `#id → key`, `(x, y) → key`, `key`. */
+export function describeStep(step: Step): string {
+  const key = step.action.press
+  const t = step.target
+  if (!t) return key
+  if (t.label) return `"${t.label}" → ${key}`
+  if (t.identifier) return `#${t.identifier} → ${key}`
+  return `(${Math.round(t.frame.x)}, ${Math.round(t.frame.y)}) → ${key}`
+}
+
+/** `text` is a getter, so it follows the language switch. */
+export const RUN_STATUS: Record<RunStatus, { readonly text: string; pill: string }> = {
+  running: { get text() { return t('common.playing') }, pill: 'neutral' },
+  passed: { get text() { return t('common.passed') }, pill: 'ok' },
+  failed: { get text() { return t('common.failed') }, pill: 'err' },
+  error: { get text() { return t('common.cantPlay') }, pill: 'err' },
+  stopped: { get text() { return t('common.stopped') }, pill: 'neutral' },
+}
+
+export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })
+
+/** Same text as StepTarget.describe on the Host. */
+function describeTarget(t?: StepTarget): string {
+  if (!t) return ''
+  if (t.label) return `"${t.label}"`
+  if (t.identifier) return `#${t.identifier}`
+  return `(${Math.round(t.frame.x)}, ${Math.round(t.frame.y)})`
+}
+
+/** `name`, plus ` (k=v, …)` with params sorted by key; same as CheckEval.eventText on the Host. */
+export function eventText(name: string, params: Record<string, string> = {}): string {
+  const keys = Object.keys(params).sort()
+  return keys.length ? `${name} (${keys.map((k) => `${k}=${params[k]}`).join(', ')})` : name
+}
+
+/** Same Thai text as Check.describe on the Host. */
+export function describeCheck(c: Check): string {
+  switch (c.kind) {
+    case 'textIs': return t('common.checkTextIs', { text: c.text ?? '' })
+    case 'textContains': return t('common.checkTextContains', { text: c.text ?? '' })
+    case 'visible': return t('common.checkVisible', { target: describeTarget(c.element) })
+    case 'focusIs': return t('common.checkFocusIs', { target: describeTarget(c.element) })
+    case 'apiCalled': return t('common.checkApiCalled', { api: c.api ?? '' })
+    case 'noApiErrors': return t('common.checkNoApiErrors')
+    case 'eventSent': return t('common.checkEventSent', { event: eventText(c.event ?? '', c.params) })
+  }
+}
+
+/** Confirmation text before re-recording from step `n` (1-based). */
+export const rerecordPrompt = (n: number) =>
+  n === 1 ? t('common.rerecordAll') : t('common.rerecordFrom', { n, prev: n - 1 })

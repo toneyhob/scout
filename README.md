@@ -1,11 +1,17 @@
 <p align="center">
-  <img src="web/public/logo.svg" width="96" height="96" alt="SCOUT logo">
+  <img src="docs/assets/hero.png" width="880" alt="SCOUT: see what your Simulator app is really doing. Live network requests, Firebase events and UI tests for tvOS and iOS, with no SDK, no proxy and no code changes. The web UI shows a request list with a JSON response in dark theme, and Firebase events in light theme.">
 </p>
 
-<h1 align="center">SCOUT</h1>
+<p align="center"><strong>SCOUT</strong>: Scenario Capture, Observation &amp; UI Testing</p>
 
-<p align="center">Scenario Capture, Observation &amp; UI Testing<br>
-Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.</p>
+<p align="center">
+  <a href="https://www.npmjs.com/package/@toneyhob/scout"><img src="https://img.shields.io/npm/v/@toneyhob/scout?label=npm&color=cb3837&logo=npm" alt="npm version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platform-iOS%2017%2B%20%7C%20tvOS%2017%2B%20Simulator-0a84ff?logo=apple" alt="Platform: iOS 17+ and tvOS 17+ Simulator">
+  <img src="https://img.shields.io/badge/runs%20on-macOS%2014%2B%20%C2%B7%20Apple%20silicon-555?logo=apple" alt="Runs on macOS 14+ with Apple silicon">
+  <img src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white" alt="Swift 6">
+  <img src="https://img.shields.io/badge/web%20UI-EN%20%7C%20TH-2ea44f" alt="Web UI in English and Thai">
+</p>
 
 ---
 
@@ -20,6 +26,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Copy as cURL, and Export HAR to open in Proxyman or Charles
 - Screen separators: each request sits under the screen that made it (the boundary comes from `viewWillAppear`, the name from Firebase `screen_view`)
 - Pause, and show errors only
+- One toolbar, then up to three columns: hosts, the request list, and the details of the selected request (shown once a request is selected)
 
 **Firebase Events**
 - A timeline of the events the app logs with `logEvent`, with their parameters
@@ -27,6 +34,16 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - The latest User ID, user properties and default parameters the app set
 - A separator wherever the app calls `resetAnalyticsData` (for example on logout)
 - Filter by event name, search, and Export JSON
+- The same layout of up to three columns: event names, the timeline, and the parameters of the selected event (shown once an event is selected)
+
+**UI Tests (recording and replay, tvOS)**
+- A "UI Tests" tab where you create a test with "+ New test", press "● Record", use the app, and press "■ Stop recording"
+- Each remote press (up, down, left, right, select, menu, play/pause) becomes a step, labelled from the accessibility tree, with a screenshot taken once focus has been still for 300 ms
+- Tests are saved on your Mac as JSON and PNG files; only tvOS is supported for now
+- Play one test or all of them with "▶ Play": SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows each step's result with a screenshot
+- Recording also saves the app's API responses with the test. Set a test's "API data" to "Recorded" and it plays on those responses, so the screens look the same every run; open "API data" on a test card to see or edit a response
+- "Duplicate" copies a test with its steps, settings and recorded data
+- Checks other than focus, export and iOS come in later milestones
 
 **Simulators**
 - Pick a Simulator (tvOS or iOS) and an installed app, or a build from DerivedData, and launch it through SCOUT in one step
@@ -86,12 +103,12 @@ npm uninstall -g @toneyhob/scout        # uninstall
    ```
 2. Open http://127.0.0.1:7420.
 3. Pick a simulator and an app: an app already installed in the simulator, or a build found in DerivedData.
-4. Tick "เปิด Firebase DebugView" (Turn on Firebase DebugView) if you also want the SDK's automatic events.
-5. Press **เปิดแอปผ่าน SCOUT** (Launch through SCOUT). SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
-6. Use the app in Simulator.app as usual. Requests and events appear live in the Network and Firebase Events tabs.
+4. Open "Launch options" and tick "Enable Firebase DebugView" if you also want the SDK's automatic events.
+5. Press **Open with SCOUT** in the device panel on the left, under the app picker. The status card at the top of the panel shows whether the app is connected. SCOUT boots the simulator if needed, installs the build if you picked one, and launches the app with the probe.
+6. Use the app in Simulator.app as usual. Requests and events appear live in the Network and Firebase tabs; the tabs in the top bar show live counts.
 7. Stop SCOUT with Ctrl-C.
 
-The web UI is in Thai. Apps must be launched through SCOUT; an app opened from the Simulator's home screen runs without the probe.
+The web UI is in English or Thai: the "EN" / "TH" button at the right of the top bar switches the language (English by default, remembered in the browser). It also has a light and a dark theme: the button next to it switches between them (it follows the system setting until you pick one). The button at the left of the top bar folds the device panel to a thin rail. Apps must be launched through SCOUT; an app opened from the Simulator's home screen runs without the probe.
 
 ## Commands
 
@@ -129,9 +146,9 @@ xcrun simctl list devices booted                            # find a simulator's
 |---|---|
 | The simulator list is empty | Install a tvOS or iOS Simulator runtime in Xcode (Settings → Components) |
 | `scout run` fails because the port is in use | Another SCOUT is running, or use `--port` with another port |
-| The app runs but the header says "แอปยังไม่เชื่อมต่อ" (App not connected yet) | The app was opened outside SCOUT. Press "เปิดแอปใหม่ผ่าน SCOUT" (Relaunch through SCOUT) |
+| The app runs but a yellow warning says "The app is not connected" | The app was opened outside SCOUT. Press "Reopen with SCOUT" |
 | Some requests are missing | Requests through `URLSession.shared` or a non-URLSession library are not captured (see below) |
-| `session_start` / `user_engagement` don't appear | Tick "เปิด Firebase DebugView" before launching the app |
+| `session_start` / `user_engagement` don't appear | Tick "Enable Firebase DebugView" before launching the app |
 | A local build is not in the app list | It is built for the other platform, or it is outside DerivedData: add its folder with `--builds` |
 
 ## Build from source
@@ -165,10 +182,14 @@ scripts/package.sh                                # release build of the npm pac
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. The Snapshots tab is not done yet.
+Phase 1, the network inspector and Firebase events, is working. UI test recording and replay on tvOS work (see [docs/running.md](docs/running.md#ui-tests)); checks other than focus are not done yet. The Snapshots tab is not done yet.
 
 ## Docs
 
 - [docs/running.md](docs/running.md): how to run, options and known limits
 - [docs/handoff.md](docs/handoff.md): the full spec and plan
 - [docs/phase0-results.md](docs/phase0-results.md): results of the early experiments
+
+## License
+
+SCOUT is released under the [MIT License](LICENSE). Copyright (c) 2026 Damrongdech.

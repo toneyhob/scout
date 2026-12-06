@@ -2,14 +2,22 @@ import Foundation
 import Hummingbird
 import HummingbirdWebSocket
 import Shared
+import UITest
 
 struct ServerOptions {
     var port: Int = 7420
     var webDir: String = "web/dist"
     /// Holds tvos/ScoutProbe.dylib and ios/ScoutProbe.dylib (scripts/build-probe.sh).
     var probeDir: String = "build"
+    /// Holds ScoutDriverUITests.swift (the XCUITest source the Host compiles into the runner).
+    var driverDir: String = "driver"
+    /// Where assembled runner apps are cached per Xcode build.
+    var driverCache: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/SCOUT/driver")
     var buildRoots: [String] = []
     var logPath: String?
+    /// Where UI tests are stored.
+    var testRoot: URL = TestStore.defaultRoot
 }
 
 struct Items<T: Codable & Sendable>: ResponseEncodable {
@@ -22,6 +30,10 @@ struct LaunchRequest: Decodable {
     var appPath: String?
     var clear: Bool?
     var firebaseDebug: Bool?
+    /// Recording: the probe sends API bodies whole.
+    var recordBodies: Bool?
+    /// Recorded mode: the served file the probe answers from.
+    var dataFile: String?
 }
 
 struct LaunchResult: ResponseEncodable {
@@ -36,13 +48,141 @@ struct AppStatus: ResponseEncodable {
     var probeConnected: Bool
 }
 
+struct ProbeCommandRequest: Decodable { var udid: String; var bundleId: String; var type: String? }
 struct ClearRequest: Decodable { var udid: String? }
 struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
 
+struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
+struct RecordStartRequest: Decodable {
+    var udid: String; var bundleId: String; var testId: String; var firebaseDebug: Bool?
+    /// Re-record: play the test up to this step, then record from there.
+    var fromStepId: String?
+}
+struct LeadFailedAnswer: ResponseEncodable {
+    var leadFailed: String
+    /// The first saved step (1-based) the recording replaces.
+    var from: Int
+}
+struct RunStartRequest: Decodable { var udid: String; var bundleId: String; var testIds: [String]?; var firebaseDebug: Bool? }
+
+/// The app could not be launched for a recording; wraps the launcher's own error.
+struct LaunchFailed: Error { var underlying: Error }
+
 extension Detail: ResponseEncodable {}
+extension UITestCase: ResponseEncodable {}
+extension TestRun: ResponseEncodable {}
+extension StepScreen: ResponseEncodable {}
+extension RecordedEntry: ResponseEncodable {}
+
+/// A recorded response without its body, for the data list.
+struct DataEntrySummary: Codable, Sendable {
+    var id: String
+    var step: String?
+    var method: String
+    var host: String
+    var path: String
+    var op: String?
+    var status: Int
+    var edited: Bool
+    var size: Int
+
+    init(_ e: RecordedEntry) {
+        let c = URLComponents(string: e.url)
+        id = e.id; step = e.step; method = e.method; host = c?.host ?? ""; path = c?.path ?? ""
+        op = e.op; status = e.status; edited = e.edited; size = e.body.utf8.count
+    }
+}
+struct EntryEditRequest: Decodable { var status: Int; var body: String }
+
+/// Switching a test to Recorded needs recorded data. A test already on Recorded stays editable when its data runs out;
+/// its runs then end with an error that says so.
+func dataModeError(new: TestSettings?, stored: TestSettings?, hasData: Bool) -> String? {
+    guard new?.dataMode == .recorded, stored?.dataMode != .recorded, !hasData else { return nil }
+    return "No recorded data yet — record the test to capture data"
+}
+
+/// Recorded bodies are kept whole (a homepage can be several MB), past the router's 2 MB default.
+let maxEntryEditSize = 64 * 1024 * 1024
+
+func decodeEntryEdit(_ req: Request) async throws -> EntryEditRequest {
+    let buffer = try await req.body.collect(upTo: maxEntryEditSize)
+    do {
+        return try JSONDecoder().decode(EntryEditRequest.self, from: buffer)
+    } catch {
+        throw HTTPError(.badRequest, message: "Invalid data")
+    }
+}
+
+/// Maps store and recorder errors to the HTTP answers of the UI test API.
+func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch TestStoreError.notFound {
+        throw HTTPError(.notFound, message: "Couldn't find this test")
+    } catch TestStoreError.invalidId {
+        throw HTTPError(.badRequest, message: "Invalid id")
+    } catch RecorderError.alreadyRecording {
+        throw HTTPError(.conflict, message: "Already recording")
+    } catch RecorderError.appDidNotConnect {
+        throw HTTPError(.gatewayTimeout, message: "The app didn't connect within 15 seconds — try launching it again through SCOUT")
+    } catch RecorderError.probeTooOld {
+        throw HTTPError(.conflict, message: "The probe in the app is out of date — run scripts/build-probe.sh and launch the app again through SCOUT")
+    } catch RecorderError.notRecording {
+        throw HTTPError(.conflict, message: "Not recording")
+    }
+}
+
+/// Gives every check without an id one (`c-` + 8 hex) and rejects an `apiCalled` check with no API.
+func prepareChecks(_ t: inout UITestCase) throws {
+    for i in t.steps.indices {
+        for j in t.steps[i].checks.indices {
+            if t.steps[i].checks[j].id.isEmpty {
+                t.steps[i].checks[j].id = "c-" + String(format: "%08x", UInt32.random(in: .min ... .max))
+            }
+            let c = t.steps[i].checks[j]
+            if c.kind == .apiCalled, c.api?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                throw HTTPError(.badRequest, message: "Specify the API to check")
+            }
+        }
+    }
+}
+
+/// Maps run queue errors to the HTTP answers of the run API.
+func mapRunError<T>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch RunnerError.busy {
+        throw HTTPError(.conflict, message: "Already playing a test")
+    } catch RunnerError.notRunning {
+        throw HTTPError(.conflict, message: "Not playing")
+    }
+}
+
+/// Relaunches the app through `Launcher` for a replay and waits for the new run's probe.
+struct LauncherRelauncher: AppRelauncher {
+    let hub: Hub
+    let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
+
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
+        let launched = try await launch(LaunchRequest(udid: udid, bundleId: bundleId, appPath: nil, clear: false,
+                                                      firebaseDebug: firebaseDebug, recordBodies: recordBodies,
+                                                      dataFile: dataFile?.path))
+        let deadline = ContinuousClock.now + .seconds(15)
+        var probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
+        // The old run's probe can still be connected for a moment; wait for the new pid.
+        while probe == nil || probe?.pid != launched.pid {
+            guard ContinuousClock.now < deadline else { throw RunnerError.appDidNotConnect }
+            try? await Task.sleep(for: .milliseconds(100))
+            probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
+        }
+        guard probe?.replay == true else { throw RunnerError.probeTooOld }
+        _ = await hub.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
+        _ = await hub.send(udid: udid, bundleId: bundleId, type: "cmd.watch.start")
+    }
+}
 
 /// Host server (Hummingbird, 127.0.0.1 only): serves the Web UI, the REST API,
-/// `/ws/probe` for Probes inside apps and `/ws/ui` for browsers.
+/// `/ws/probe` for Probes inside apps, `/ws/driver` for the XCUITest runner and `/ws/ui` for browsers.
 enum Server {
     static func run(_ opt: ServerOptions) async throws {
         let hub = Hub(logPath: opt.logPath)
@@ -53,15 +193,52 @@ enum Server {
             let platform = runtime.hasPrefix("tvOS") ? "tvos" : runtime.hasPrefix("iOS") ? "ios" : nil
             return platform.map { probeDir.appendingPathComponent("\($0)/ScoutProbe.dylib").path }
         }
+        let store = TestStore(root: opt.testRoot)
+        // Recorder changes reach the Hub through one stream, so the Web sees them in order.
+        let (recordingChanges, recordingSink) = AsyncStream<RecordingState?>.makeStream()
+        let recorder = Recorder(store: store, link: hub, shots: SnapshotScreenshotter(), screens: hub,
+                                onChange: { recordingSink.yield($0) })
+        await hub.attach(recorder)
+        let recordingPump = Task { for await s in recordingChanges { await hub.recordingChanged(s) } }
+        defer { recordingPump.cancel() }
+
+        let driver = Driver(
+            builder: DriverBuilder(sourceDir: URL(fileURLWithPath: opt.driverDir).standardizedFileURL,
+                                   cacheRoot: opt.driverCache, developerDir: "", runner: SystemCommandRunner()),
+            spawner: XcodebuildSpawner(), port: opt.port)
+        let drivers = SimulatorDriverFactory(driver: driver)
+        // Like recording changes, run progress reaches the Hub through one stream to keep its order.
+        let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
+        let runner = Runner(
+            store: store, signals: hub,
+            launcher: LauncherRelauncher(hub: hub, launch: { r in
+                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+            }),
+            shots: SnapshotScreenshotter())
+        let runPump = Task { for await p in runChanges { await hub.runChanged(p) } }
+        defer { runPump.cancel() }
+        /// True when the test is in the running queue.
+        @Sendable func isQueued(bundleId: String, id: String) async -> Bool {
+            guard let p = await runner.progress else { return false }
+            return p.bundleId == bundleId && p.queue.contains(id)
+        }
+
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
 
         // MARK: WebSockets
-        router.ws("/ws/probe") { _, _ in .upgrade() } onUpgrade: { inbound, _, _ in
-            let conn = await hub.probeConnected()
+        router.ws("/ws/probe") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, _ in
+            let (conn, commands) = await hub.probeConnected()
             defer { Task { await hub.probeDisconnected(conn) } }
-            for try await message in inbound.messages(maxSize: 16 << 20) {
-                if case .text(let text) = message { await hub.probeMessage(conn, text: text) }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for try await message in inbound.messages(maxSize: 16 << 20) {
+                        if case .text(let text) = message { await hub.probeMessage(conn, text: text) }
+                    }
+                }
+                group.addTask { for await text in commands { try await outbound.write(.text(text)) } }
+                try await group.next()
+                group.cancelAll()
             }
         }
         router.ws("/ws/ui") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, _ in
@@ -74,6 +251,22 @@ enum Server {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 group.addTask { for try await _ in inbound {} }
                 group.addTask { for await text in stream { try await outbound.write(.text(text)) } }
+                try await group.next()
+                group.cancelAll()
+            }
+        }
+
+        router.ws("/ws/driver") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, ctx in
+            guard let token = ctx.request.uri.queryParameters.get("token"),
+                  let frames = await driver.connected(token: token) else { return }
+            defer { Task { await driver.disconnected() } }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    for try await message in inbound.messages(maxSize: 1 << 20) {
+                        if case .text(let text) = message { await driver.received(text) }
+                    }
+                }
+                group.addTask { for await text in frames { try await outbound.write(.text(text)) } }
                 try await group.next()
                 group.cancelAll()
             }
@@ -96,49 +289,7 @@ enum Server {
         api.get("builds") { _, _ in Items(items: Simctl.findBuilds(in: opt.buildRoots)) }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
-                throw HTTPError(.badRequest, message: "ไม่พบ Simulator นี้")
-            }
-            guard let probe = probePath(runtime: sim.runtime) else {
-                throw HTTPError(.badRequest, message: "SCOUT รองรับเฉพาะ tvOS และ iOS Simulator (เครื่องนี้เป็น \(sim.runtime))")
-            }
-            guard FileManager.default.fileExists(atPath: probe) else {
-                throw HTTPError(.internalServerError, message: "ไม่พบ ScoutProbe.dylib ที่ \(probe) — รัน scripts/build-probe.sh")
-            }
-            var bundleId = r.bundleId
-            try await Simctl.boot(r.udid)
-            await Simctl.showWindow(r.udid)
-            if let path = r.appPath, !path.isEmpty {
-                guard let info = Simctl.appInfo(at: path) else {
-                    throw HTTPError(.badRequest, message: "ไม่ใช่ไฟล์ .app ที่ถูกต้อง: \(path)")
-                }
-                try await Simctl.simctl(["install", r.udid, path])
-                bundleId = info.bundleId
-            }
-            guard let bundleId else { throw HTTPError(.badRequest, message: "ต้องระบุแอป") }
-            if r.clear ?? false {
-                await hub.clear(udid: r.udid)
-                await hub.clearAnalytics(udid: r.udid)
-            }
-            _ = try? await Simctl.simctl(["terminate", r.udid, bundleId])
-            var args = ["launch", r.udid, bundleId]
-            // Debug mode sticks across launches until the app is started with -FIRDebugDisabled,
-            // so an unticked launch turns it off explicitly.
-            args.append(r.firebaseDebug ?? false ? "-FIRAnalyticsDebugEnabled" : "-FIRDebugDisabled")
-            let out = try await Simctl.simctl(args, env: [
-                "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probe,
-                "SIMCTL_CHILD_SCOUT_HOST_PORT": String(opt.port),
-            ])
-            // "com.example.app: 1234"
-            let pid = out.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            // Automatic Firebase events (session_start, user_engagement) never pass the hook;
-            // with debug mode on, the SDK logs them, so read that log for this run.
-            if r.firebaseDebug ?? false, let pid {
-                await firebaseLog.start(udid: r.udid, bundleId: bundleId, pid: pid)
-            } else {
-                await firebaseLog.stop(udid: r.udid)
-            }
-            return LaunchResult(bundleId: bundleId, pid: pid)
+            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
@@ -146,10 +297,280 @@ enum Server {
             return HTTPResponse.Status.noContent
         }
 
+        // MARK: UI tests and recording
+        api.get("tests") { req, _ in
+            guard let bundleId = req.uri.queryParameters.get("bundleId") else {
+                throw HTTPError(.badRequest, message: "An app is required")
+            }
+            return try await mapTestError { Items(items: try store.list(bundleId: bundleId)) }
+        }
+        api.post("tests") { req, ctx in
+            let r = try await req.decode(as: CreateTestRequest.self, context: ctx)
+            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
+            }
+            // "tvOS 27.0" → platform "tvOS", osVersion "27.0"
+            let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+            // The simulator's name, as at run start, so the device check compares like with like.
+            return try await mapTestError {
+                try store.create(name: r.name, bundleId: r.bundleId, platform: parts.first ?? sim.runtime,
+                                 device: sim.name, osVersion: parts.count > 1 ? parts[1] : "")
+            }
+        }
+        api.get("tests/:bundleId/:id") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { try store.load(bundleId: bundleId, id: id) }
+        }
+        api.put("tests/:bundleId/:id") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            var t = try await req.decode(as: UITestCase.self, context: ctx)
+            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
+                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
+            }
+            if await isQueued(bundleId: bundleId, id: id) {
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
+            }
+            guard t.bundleId == bundleId, t.id == id else {
+                throw HTTPError(.badRequest, message: "id doesn't match the URL")
+            }
+            if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
+            if t.settings?.dataMode == .recorded {
+                let stored = try await mapTestError { try store.load(bundleId: bundleId, id: id) }.settings
+                let hasData = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }.entries.isEmpty == false
+                if let message = dataModeError(new: t.settings, stored: stored, hasData: hasData) {
+                    throw HTTPError(.badRequest, message: message)
+                }
+            }
+            try prepareChecks(&t)
+            try await mapTestError {
+                _ = try store.load(bundleId: bundleId, id: id)
+                try store.save(t)
+            }
+            return HTTPResponse.Status.noContent
+        }
+        api.delete("tests/:bundleId/:id") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
+                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
+            }
+            if await isQueued(bundleId: bundleId, id: id) {
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
+            }
+            try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
+            return HTTPResponse.Status.noContent
+        }
+        /// Data can't change under a test that is recording or queued.
+        @Sendable func checkDataIdle(_ bundleId: String, _ id: String) async throws {
+            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
+                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
+            }
+            if await isQueued(bundleId: bundleId, id: id) {
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
+            }
+        }
+        @Sendable func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
+            guard entryId.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil else {
+                throw HTTPError(.badRequest, message: "Invalid id")
+            }
+            guard let i = data.entries.firstIndex(where: { $0.id == entryId }) else {
+                throw HTTPError(.notFound, message: "Couldn't find this entry")
+            }
+            return i
+        }
+        api.get("tests/:bundleId/:id/data") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let data = try await mapTestError { () -> RecordedData in
+                _ = try store.load(bundleId: bundleId, id: id)
+                return try store.loadData(bundleId: bundleId, testId: id)
+            }
+            return Items(items: data.entries.map(DataEntrySummary.init))
+        }
+        api.get("tests/:bundleId/:id/data/:entryId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
+            return data.entries[try entryIndex(data, try ctx.parameters.require("entryId"))]
+        }
+        api.put("tests/:bundleId/:id/data/:entryId") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let edit = try await decodeEntryEdit(req)
+            guard (100...599).contains(edit.status) else {
+                throw HTTPError(.badRequest, message: "status must be between 100–599")
+            }
+            try await checkDataIdle(bundleId, id)
+            var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
+            let i = try entryIndex(data, try ctx.parameters.require("entryId"))
+            data.entries[i].status = edit.status
+            data.entries[i].body = edit.body
+            data.entries[i].edited = true
+            try await mapTestError { try store.saveData(data, bundleId: bundleId, testId: id) }
+            return HTTPResponse.Status.noContent
+        }
+        api.delete("tests/:bundleId/:id/data/:entryId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            try await checkDataIdle(bundleId, id)
+            var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
+            data.entries.remove(at: try entryIndex(data, try ctx.parameters.require("entryId")))
+            try await mapTestError { try store.saveData(data, bundleId: bundleId, testId: id) }
+            return HTTPResponse.Status.noContent
+        }
+        api.post("tests/:bundleId/:id/duplicate") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { try store.duplicate(bundleId: bundleId, id: id) }
+        }
+        api.get("tests/:bundleId/:id/steps/:stepId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let stepId = try ctx.parameters.require("stepId")
+            let url = try await mapTestError { try store.stepImageURL(bundleId: bundleId, testId: id, stepId: stepId) }
+            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "Couldn't find the image for this step") }
+            var headers = HTTPFields()
+            headers[.contentType] = "image/png"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+        }
+        api.get("tests/:bundleId/:id/steps/:stepId/screen") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let stepId = try ctx.parameters.require("stepId")
+            do {
+                return try await mapTestError {
+                    try store.stepScreen(bundleId: bundleId, testId: id, stepId: stepId)
+                }
+            } catch let e as HTTPError where e.status == .notFound {
+                throw HTTPError(.notFound, message: "No screen data for this step yet")
+            }
+        }
+        api.post("record/start") { req, ctx in
+            let r = try await req.decode(as: RecordStartRequest.self, context: ctx)
+            if await runner.progress != nil {
+                throw HTTPError(.conflict, message: "A test is playing — stop it first")
+            }
+            if let fromStepId = r.fromStepId {
+                if await recorder.state != nil { throw HTTPError(.conflict, message: "Already recording") }
+                let test = try await mapTestError { try store.load(bundleId: r.bundleId, id: r.testId) }
+                guard let k = test.steps.firstIndex(where: { $0.id == fromStepId }) else {
+                    throw HTTPError(.badRequest, message: "Couldn't find this step")
+                }
+                guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                    throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
+                }
+                let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+                let lead = try await mapRunError {
+                    try await runner.lead(test: test, steps: k, udid: r.udid, device: sim.name,
+                                          osVersion: parts.count > 1 ? parts[1] : "",
+                                          firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
+                                          onProgress: { runSink.yield($0) })
+                }
+                if lead.status == .stopped { return Response(status: .noContent) }
+                if lead.status == .error {
+                    throw HTTPError(.badGateway, message: lead.error ?? "Couldn't play before recording")
+                }
+                // After a failed lead-in, QA's catch-up presses replace the saved steps from the first one not replayed.
+                let keep = Runner.keep(after: lead)
+                try await mapTestError {
+                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep)
+                }
+                guard lead.status == .failed, let n = lead.steps.firstIndex(where: { $0.status == .failed }) else {
+                    return Response(status: .noContent)
+                }
+                var headers = HTTPFields()
+                headers[.contentType] = "application/json"
+                let body = try JSONEncoder().encode(
+                    LeadFailedAnswer(leadFailed: "step \(n + 1): \(lead.steps[n].error ?? "")", from: keep + 1))
+                return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: body)))
+            }
+            do {
+                try await mapTestError {
+                    _ = try store.load(bundleId: r.bundleId, id: r.testId)
+                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
+                        do {
+                            _ = try await Launcher.launch(
+                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false,
+                                              firebaseDebug: r.firebaseDebug ?? false, recordBodies: true),
+                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                        } catch { throw LaunchFailed(underlying: error) }
+                    }
+                }
+            } catch let failed as LaunchFailed {
+                let detail = (failed.underlying as? HTTPError)?.body ?? String(describing: failed.underlying)
+                throw HTTPError(.badGateway, message: "Couldn't open the app — check that it's installed in the Simulator"
+                                + (detail.isEmpty ? "" : ": \(detail)"))
+            }
+            return Response(status: .noContent)
+        }
+        api.post("record/stop") { _, _ in
+            try await mapTestError { try await recorder.stop() }
+        }
+
+        // MARK: Replay
+        api.post("run/start") { req, ctx in
+            let r = try await req.decode(as: RunStartRequest.self, context: ctx)
+            if await recorder.state != nil {
+                throw HTTPError(.conflict, message: "Recording in progress — stop recording first")
+            }
+            let tests = try await mapTestError {
+                let ids = try r.testIds.flatMap { $0.isEmpty ? nil : $0 } ?? store.list(bundleId: r.bundleId).map(\.id)
+                return try ids.map { try store.load(bundleId: r.bundleId, id: $0) }
+            }
+            guard !tests.isEmpty else { throw HTTPError(.badRequest, message: "This app has no tests yet") }
+            guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
+                throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
+            }
+            // "tvOS 27.0" → "27.0"
+            let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+            try await mapRunError {
+                try await runner.start(udid: r.udid, bundleId: r.bundleId, tests: tests, device: sim.name,
+                                       osVersion: parts.count > 1 ? parts[1] : "",
+                                       firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
+                                       onProgress: { runSink.yield($0) })
+            }
+            return HTTPResponse.Status.noContent
+        }
+        api.post("run/stop") { _, _ in
+            try await mapRunError { try await runner.stop() }
+            return HTTPResponse.Status.noContent
+        }
+        api.get("tests/:bundleId/:id/runs") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { Items(items: try store.listRuns(bundleId: bundleId, testId: id)) }
+        }
+        api.get("tests/:bundleId/:id/runs/:runId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId")
+            return try await mapTestError { try store.loadRun(bundleId: bundleId, testId: id, runId: runId) }
+        }
+        api.get("tests/:bundleId/:id/runs/:runId/steps/:stepId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId"), stepId = try ctx.parameters.require("stepId")
+            let url = try await mapTestError {
+                try store.runImageURL(bundleId: bundleId, testId: id, runId: runId, stepId: stepId)
+            }
+            guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "Couldn't find the image for this step") }
+            var headers = HTTPFields()
+            headers[.contentType] = "image/png"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+        }
+
+        // Debug route for the command channel.
+        api.post("probe/ping") { req, ctx in
+            let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
+            guard await hub.send(udid: r.udid, bundleId: r.bundleId, type: "cmd.ping") else {
+                throw HTTPError(.notFound, message: "The app isn't connected yet")
+            }
+            return HTTPResponse.Status.noContent
+        }
+
+        // Debug route: send any `cmd.*` message to the probe, e.g. {"type":"cmd.record.start"}.
+        api.post("probe/cmd") { req, ctx in
+            let r = try await req.decode(as: ProbeCommandRequest.self, context: ctx)
+            guard let type = r.type, type.hasPrefix("cmd."),
+                  await hub.send(udid: r.udid, bundleId: r.bundleId, type: type) else {
+                throw HTTPError(.notFound, message: "The app isn't connected yet")
+            }
+            return HTTPResponse.Status.noContent
+        }
+
         // MARK: Network (F-NET-09/10/18)
         api.get("net/:id") { _, ctx in
             guard let d = await hub.detail(try ctx.parameters.require("id", as: Int.self)) else {
-                throw HTTPError(.notFound, message: "รายการนี้ถูกลบออกจาก buffer แล้ว")
+                throw HTTPError(.notFound, message: "This entry was dropped from the buffer")
             }
             return d
         }
@@ -183,6 +604,7 @@ enum Server {
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
         try await app.runService()
         await firebaseLog.stopAll()
+        await driver.stop()
     }
 }
 

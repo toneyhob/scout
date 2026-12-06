@@ -1,0 +1,328 @@
+import { api } from './api'
+import { t } from './i18n'
+import { session } from './session.svelte'
+import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** UI tests of the selected app, the recording and the run queue in progress (fed by /ws/ui, see net.svelte.ts). */
+class UITests {
+  list = $state<TestSummary[]>([])
+  current = $state<UITestCase | null>(null)
+  recording = $state<RecordingState | null>(null)
+  run = $state<RunProgress | null>(null)
+  /** Runs of the open test, newest first. */
+  runs = $state<RunSummary[]>([])
+  /** The run shown in the open test's report. */
+  report = $state<TestRun | null>(null)
+  /** A recording or run is (re)launching the app, so its probe is briefly not connected. */
+  relaunching = $derived(
+    (!!this.recording && !this.recording.connected) || (!!this.run && this.run.phase !== 'playing'),
+  )
+  /** Host error text (Thai), shown as it came back. */
+  error = $state('')
+  busy = $state(false)
+  /** A re-record's lead-in is playing: it holds `busy` but can still be stopped. */
+  leading = $state(false)
+  /** Shown in the recording banner when the steps replayed before a re-record did not pass; cleared when recording stops. */
+  leadNote = $state('')
+  /** Recorded responses of the open test. */
+  dataCount = $state(0)
+
+  private bundleId = ''
+  private udid = ''
+
+  /** The queue's result wins over the stored one; the test being played reads as running. */
+  lastResult(t: TestSummary): RunSummary | undefined {
+    const done = this.run?.finished[t.id]
+    if (done) return done
+    const cur = this.run?.current
+    if (cur?.testId === t.id) {
+      const count = (s: string) => cur.steps.filter((x) => x.status === s).length
+      return { id: cur.id, status: 'running', startedAt: cur.startedAt, finishedAt: cur.finishedAt, passed: count('passed'), failed: count('failed'), unsettled: cur.steps.filter((x) => x.status === 'passed' && !x.settled).length }
+    }
+    return t.lastRun
+  }
+
+  /** Reload the test list for an app; drops the open test when it belongs to another app. */
+  async load(bundleId: string, udid: string) {
+    this.bundleId = bundleId
+    this.udid = udid
+    if (this.current && this.current.bundleId !== bundleId) this.select(null)
+    if (!bundleId) { this.list = []; return }
+    try {
+      const list = await api.tests.list(bundleId)
+      if (this.bundleId !== bundleId) return
+      this.list = list
+      this.error = ''
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async open(id: string) {
+    const bundleId = this.bundleId
+    if (!bundleId) return
+    this.error = ''
+    try {
+      const t = await api.tests.get(bundleId, id)
+      if (this.bundleId !== bundleId) return
+      this.select(t)
+      await this.loadRuns()
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  private select(t: UITestCase | null) {
+    this.current = t
+    this.runs = []
+    this.report = null
+    this.dataCount = 0
+    this.loadDataCount()
+  }
+
+  /** Recounts the open test's recorded responses. */
+  async loadDataCount() {
+    const t = this.current
+    if (!t) return
+    try {
+      const items = await api.tests.data(t.bundleId, t.id)
+      if (this.current?.id === t.id) this.dataCount = items.length
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  /** Reload the open test's runs and show the newest one. */
+  private async loadRuns() {
+    const t = this.current
+    if (!t) return
+    try {
+      const runs = await api.tests.runs(t.bundleId, t.id)
+      if (this.current?.id !== t.id) return
+      this.runs = runs
+      if (runs[0]) await this.openRun(runs[0].id)
+      else this.report = null
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async openRun(runId: string) {
+    const t = this.current
+    if (!t) return
+    try {
+      const r = await api.tests.run(t.bundleId, t.id, runId)
+      if (this.current?.id === t.id) this.report = r
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async create(name: string) {
+    if (!this.bundleId || !this.udid) return
+    this.error = ''
+    try {
+      const t = await api.tests.create({ name, bundleId: this.bundleId, udid: this.udid })
+      this.select(t)
+      await this.load(this.bundleId, this.udid)
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async startRecording() {
+    if (!this.current || !this.udid || this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, firebaseDebug: session.firebaseDebug })
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  /** Replays the steps in front of this one, then records from it; the later saved steps are replaced when recording stops. */
+  async rerecord(stepId: string) {
+    if (!this.current || !this.udid || this.busy || this.recording || this.run) return
+    this.busy = true
+    this.leading = true
+    this.error = ''
+    this.leadNote = ''
+    try {
+      const r = await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
+      if (r?.leadFailed) this.leadNote = t('common.leadFailed', { step: r.leadFailed, from: r.from ?? '' })
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+      this.leading = false
+    }
+  }
+
+  /** Saves the test's replay settings; null restores the defaults. */
+  async saveSettings(settings: TestSettings | null) {
+    const t = this.current
+    if (!t || this.recording || this.run) return
+    this.error = ''
+    try {
+      const next = { ...t, settings }
+      await api.tests.save(next)
+      this.current = next
+      // The list marks tests that play on recorded data.
+      await this.load(this.bundleId, this.udid)
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async stopRecording() {
+    if (this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      const t = await api.record.stop()
+      // The WS `recording: null` may not have arrived yet; drop the live steps before the saved ones grow.
+      this.recording = null
+      this.leadNote = ''
+      if (this.current?.id === t.id) this.current = t
+      await this.load(this.bundleId, this.udid)
+      await this.loadDataCount()
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  /** Copies a test with its steps, settings and data (not its runs), then opens the copy. */
+  async duplicate(t: TestSummary) {
+    if (!this.bundleId || this.recording || this.run) return
+    this.error = ''
+    try {
+      const copy = await api.tests.duplicate(t.bundleId, t.id)
+      await this.load(this.bundleId, this.udid)
+      this.select(copy)
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  /** Replaces the checks of one saved step; true when saved. */
+  async saveChecks(stepId: string, checks: Check[]) {
+    const t = this.current
+    if (!t || this.recording || this.run) return false
+    this.error = ''
+    try {
+      const next = { ...t, steps: t.steps.map((s) => (s.id === stepId ? { ...s, checks } : s)) }
+      await api.tests.save(next)
+      this.current = next
+      return true
+    } catch (e) {
+      this.error = message(e)
+      return false
+    }
+  }
+
+  /** Appends a check to one saved step. The Host assigns its id, so the test is reloaded after saving; true when saved. */
+  async addCheckTo(stepId: string, check: Check) {
+    const t = this.current
+    const step = t?.steps.find((s) => s.id === stepId)
+    if (!t || !step || !(await this.saveChecks(stepId, [...(step.checks ?? []), { ...check, id: '' }]))) return false
+    try {
+      const fresh = await api.tests.get(t.bundleId, t.id)
+      if (this.current?.id === fresh.id) this.current = fresh
+    } catch (e) {
+      this.error = message(e)
+    }
+    return true
+  }
+
+  /** No ids plays every test of the selected app. */
+  async play(testIds?: string[]) {
+    if (!this.bundleId || !this.udid || this.busy) return
+    this.busy = true
+    this.error = ''
+    try {
+      await api.run.start({ udid: this.udid, bundleId: this.bundleId, testIds, firebaseDebug: session.firebaseDebug })
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.busy = false
+    }
+  }
+
+  async stopRun() {
+    if (this.busy && !this.leading) return
+    // During a lead-in `busy` stays with the re-record; clearing `leading` disables the stop button until it ends.
+    const own = !this.leading
+    this.busy = true
+    this.leading = false
+    this.error = ''
+    try {
+      await api.run.stop()
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      if (own) this.busy = false
+    }
+  }
+
+  /** Deletes the test with its steps, screenshots and runs. */
+  async remove(id: string) {
+    if (!this.bundleId || this.recording || this.run) return
+    this.error = ''
+    try {
+      await api.tests.remove(this.bundleId, id)
+      if (this.current?.id === id) this.select(null)
+      await this.load(this.bundleId, this.udid)
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  async deleteStep(stepId: string) {
+    const t = this.current
+    if (!t || this.recording || this.run) return
+    this.error = ''
+    try {
+      const next = { ...t, steps: t.steps.filter((s) => s.id !== stepId) }
+      await api.tests.save(next)
+      this.current = next
+      await this.load(this.bundleId, this.udid)
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  /** Called for every `recording` message and snapshot. When a recording ends, re-fetch the test it filled. */
+  setRecording(r: RecordingState | null) {
+    const ended = this.recording
+    this.recording = r
+    if (!r) this.leadNote = ''
+    if (ended && !r && this.current?.id === ended.testId) {
+      const bundleId = ended.bundleId
+      api.tests.get(bundleId, ended.testId).then((t) => {
+        if (this.current?.id === t.id) this.current = t
+        this.loadDataCount()
+        return this.load(this.bundleId, this.udid)
+      }).catch((e) => (this.error = message(e)))
+    }
+  }
+
+  /** Called for every `run` message and snapshot. When the queue ends, reload the last results and show the open test's newest run.
+   *  When the open test finishes inside the queue, show its new run at once: the queue moves on and stops reporting it. */
+  setRun(p: RunProgress | null) {
+    const ended = !!this.run && !p
+    const id = this.current?.id
+    const finished = !!id && !!p?.finished[id] && !this.run?.finished[id]
+    this.run = p
+    if (ended) this.load(this.bundleId, this.udid).then(() => this.loadRuns())
+    else if (finished) this.loadRuns()
+  }
+}
+
+export const uitests = new UITests()

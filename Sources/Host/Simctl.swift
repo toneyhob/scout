@@ -123,6 +123,11 @@ enum Simctl {
         return nil
     }
 
+    /// Path of the installed `.app` bundle inside the simulator.
+    static func appContainer(udid: String, bundleId: String) async throws -> String {
+        try await simctl(["get_app_container", udid, bundleId, "app"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func appInfo(at path: String) -> AppBuild? {
         let url = URL(fileURLWithPath: path)
         guard let info = NSDictionary(contentsOf: url.appendingPathComponent("Info.plist")) as? [String: Any],

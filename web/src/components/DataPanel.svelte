@@ -1,0 +1,228 @@
+<script lang="ts">
+  import { api } from '../lib/api'
+  import { t } from '../lib/i18n'
+  import { dataPanelNote, entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
+  import type { DataEntrySummary, DataMode, RecordedEntry, Step } from '../lib/types'
+  import { HIGHLIGHT_LIMIT, highlightJson } from '../lib/format'
+  import Icon from './Icon.svelte'
+
+  /** The recorded API data of one test: the list grouped by step, and an editor for the chosen response. */
+  let { bundleId, testId, name, locked, onchange, onclose }: {
+    bundleId: string
+    testId: string
+    name: string
+    /** The test is recording or playing: the data can be read, not changed. */
+    locked: boolean
+    /** After an entry was saved or removed. */
+    onchange: () => void
+    onclose: () => void
+  } = $props()
+
+  let dlg = $state<HTMLDialogElement>()
+  let steps = $state<Step[]>([])
+  let mode = $state<DataMode | undefined>()
+  let entries = $state<DataEntrySummary[]>([])
+  let loaded = $state(false)
+  let error = $state('')
+  let chosen = $state<RecordedEntry | null>(null)
+  let status = $state<number | null>(null)
+  let body = $state('')
+  let saving = $state(false)
+
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+  const groups = $derived(groupEntries(entries, steps))
+  let area = $state<HTMLTextAreaElement>()
+  let shade = $state<HTMLPreElement>()
+  const colored = $derived(body.length <= HIGHLIGHT_LIMIT)
+  /** Keeps the coloured copy lined up with the textarea as it scrolls. */
+  function syncScroll() {
+    if (area && shade) shade.scrollTop = area.scrollTop
+  }
+  // A new entry or an edit may move the textarea's scroll without a scroll event.
+  $effect(() => { void body; void shade; syncScroll() })
+  const validStatus = $derived(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
+
+  $effect(() => { dlg?.showModal() })
+  $effect(() => { load(bundleId, testId) })
+
+  async function load(b: string, id: string) {
+    error = ''
+    try {
+      const [t, items] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id)])
+      steps = t.steps
+      mode = t.settings?.dataMode
+      entries = items
+    } catch (e) {
+      error = message(e)
+    } finally {
+      loaded = true
+    }
+  }
+
+  async function choose(e: DataEntrySummary) {
+    error = ''
+    try {
+      const full = await api.tests.dataEntry(bundleId, testId, e.id)
+      chosen = full
+      status = full.status
+      body = prettyJson(full.body).text
+    } catch (err) {
+      error = message(err)
+    }
+  }
+
+  async function save() {
+    if (!chosen || !validStatus) return
+    if (!prettyJson(body).ok && !window.confirm(t('uitests.dataInvalidJson'))) return
+    saving = true
+    error = ''
+    try {
+      await api.tests.saveEntry(bundleId, testId, chosen.id, { status: status!, body })
+      const id = chosen.id
+      entries = await api.tests.data(bundleId, testId)
+      chosen = { ...chosen, status: status!, body, edited: true }
+      if (!entries.some((e) => e.id === id)) chosen = null
+      onchange()
+    } catch (e) {
+      error = message(e)
+    } finally {
+      saving = false
+    }
+  }
+
+  async function remove() {
+    if (!chosen || !window.confirm(t('uitests.dataConfirmRemove'))) return
+    saving = true
+    error = ''
+    try {
+      await api.tests.removeEntry(bundleId, testId, chosen.id)
+      chosen = null
+      entries = await api.tests.data(bundleId, testId)
+      onchange()
+    } catch (e) {
+      error = message(e)
+    } finally {
+      saving = false
+    }
+  }
+</script>
+
+<!-- A click on the scrim (the dialog itself, outside the panel) closes it, as Esc does. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+<dialog bind:this={dlg} aria-label={t('uitests.dataPanelLabel', { name })} onclose={onclose} onclick={(e) => { if (e.target === dlg) dlg?.close() }}>
+  <div class="panel">
+    <div class="bar">
+      <strong class="title">{t('uitests.dataPanelTitle', { name })}</strong>
+      <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
+    </div>
+    {#if error}<div class="note err" role="alert">{error}</div>{/if}
+    {#if loaded && entries.length && dataPanelNote(mode)}<div class="note warn">{dataPanelNote(mode)}</div>{/if}
+    {#if loaded && !entries.length}
+      <p class="empty muted">{t('uitests.dataEmpty')}</p>
+    {:else if loaded}
+      <div class="body">
+        <div class="list">
+          {#each groups as g (g.title)}
+            <section>
+              <h3 class="small muted">{g.title}</h3>
+              <ul>
+                {#each g.items as e (e.id)}
+                  <li>
+                    <button class="row" class:selected={chosen?.id === e.id} aria-current={chosen?.id === e.id ? 'true' : undefined}
+                            onclick={() => choose(e)}>
+                      <span class="pill mono {methodTone(e.method)}">{e.method}</span>
+                      <span class="name mono" title={e.host + e.path}>{entryTitle(e)}</span>
+                      <span class="pill mono {statusTone(e.status)}">{e.status}</span>
+                      {#if e.edited}<span class="pill neutral">{t('uitests.dataEdited')}</span>{/if}
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </section>
+          {/each}
+        </div>
+        <div class="editor">
+          {#if chosen}
+            <div class="url mono small muted" title={chosen.url}>{chosen.method} {chosen.url}</div>
+            <label class="lbl">
+              <span>status</span>
+              <input class="field mono status" type="number" min="100" max="599" step="1" bind:value={status} disabled={locked} />
+            </label>
+            <label class="lbl grow">
+              <span>body</span>
+              <!-- The coloured copy lies over the textarea and lets clicks through; the textarea's own text is transparent,
+                   so its caret and selection show beneath the colours. Big bodies stay plain to keep typing fast. -->
+              <div class="code-edit" class:plain={!colored}>
+                <textarea class="mono" bind:value={body} bind:this={area} disabled={locked} spellcheck="false"
+                          onscroll={syncScroll}></textarea>
+                {#if colored}<pre class="mono" aria-hidden="true" bind:this={shade}>{@html highlightJson(body)}{'\n'}</pre>{/if}
+              </div>
+            </label>
+            <div class="btns">
+              <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>{t('uitests.dataSave')}</button>
+              <button class="btn sm" onclick={remove} disabled={locked || saving}>{t('uitests.dataUseReal')}</button>
+            </div>
+          {:else}
+            <p class="pick muted small">{t('uitests.dataPick')}</p>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  </div>
+</dialog>
+
+<style>
+  dialog {
+    position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
+    margin: 0; padding: 24px; border: 0; background: var(--scrim); color: var(--text-1);
+  }
+  dialog[open] { display: flex; align-items: center; justify-content: center; }
+  dialog::backdrop { background: transparent; }
+  .panel {
+    display: flex; flex-direction: column; gap: 8px;
+    width: min(1200px, 100%); height: min(800px, 100%); padding: 8px 12px 12px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-pop);
+    animation: panel-in 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  @keyframes panel-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+  .empty { margin: auto; }
+  .body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 2fr) minmax(0, 3fr); gap: 12px; }
+  .list { min-height: 0; overflow: auto; border-right: 1px solid var(--border); padding-right: 8px; }
+  h3 { margin: 8px 0 4px; font-weight: 600; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  .row {
+    display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 4px 8px;
+    border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-1); text-align: left; cursor: pointer;
+  }
+  .row:hover:not(.selected) { background: var(--surface-raised); }
+  .row.selected { background: var(--accent-soft); }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .pill { flex: none; font-size: 11px; font-weight: 600; }
+  .editor { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+  .status { width: 120px; }
+  .grow { flex: 1; min-height: 0; }
+  .code-edit {
+    position: relative; flex: 1; min-height: 160px;
+    border: 1px solid var(--ink-300); border-radius: var(--radius-lg); background: var(--surface); overflow: hidden;
+  }
+  .code-edit:hover { border-color: var(--text-2); }
+  .code-edit:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .code-edit textarea, .code-edit pre {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 8px 10px; box-sizing: border-box;
+    border: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; tab-size: 2;
+    overflow-y: auto; scrollbar-gutter: stable;
+  }
+  .code-edit textarea { resize: none; background: transparent; color: transparent; caret-color: var(--text-1); outline: none; }
+  .code-edit.plain textarea { color: var(--text-1); }
+  .code-edit pre { pointer-events: none; overflow-y: hidden; color: var(--text-1b); }
+  .btns { display: flex; gap: 8px; }
+  .pick { margin: auto; }
+  @media (max-width: 760px) {
+    .body { grid-template-columns: 1fr; grid-template-rows: minmax(160px, 1fr) 2fr; }
+    .list { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; }
+  }
+</style>

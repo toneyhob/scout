@@ -1,0 +1,840 @@
+import XCTest
+import UITest
+@testable import Host
+
+let testClock: @Sendable () -> Double = { Date().timeIntervalSince1970 }
+
+final class FakeDriver: ReplayDriver, @unchecked Sendable {
+    struct Boom: Error {}
+    private let lock = NSLock()
+    private var _keys: [RemoteKey] = []
+    private var _times: [Double] = []
+    /// 1-based press number that throws.
+    let throwOn: Int?
+    init(throwOn: Int? = nil) { self.throwOn = throwOn }
+    var keys: [RemoteKey] { lock.withLock { _keys } }
+    var times: [Double] { lock.withLock { _times } }
+    func press(_ key: RemoteKey) async throws -> Int {
+        let n = lock.withLock { () -> Int in
+            _keys.append(key); _times.append(testClock())
+            return _keys.count
+        }
+        if n == throwOn { throw Boom() }
+        return 1
+    }
+}
+
+final class FakeSignals: ReplaySignals, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _inFlight = 0
+    private var _focusTime: Double?
+    /// Returned in order; the last one repeats.
+    private var _snapshots: [AXSnapshot?] = []
+    private var _activity: (requests: [RunRequest], events: [RunEvent]) = ([], [])
+    private var _snapshotCalls = 0
+    private var _activityFrom: [Double] = []
+
+    func set(inFlight: Int) { lock.withLock { _inFlight = inFlight } }
+    func set(focusTime: Double?) { lock.withLock { _focusTime = focusTime } }
+    func set(snapshots: [AXSnapshot?]) { lock.withLock { _snapshots = snapshots } }
+    func set(activity: (requests: [RunRequest], events: [RunEvent])) { lock.withLock { _activity = activity } }
+    var snapshotCalls: Int { lock.withLock { _snapshotCalls } }
+    /// The `from` of every `stepActivity` call.
+    var activityFrom: [Double] { lock.withLock { _activityFrom } }
+
+    func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
+    func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
+    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
+        lock.withLock {
+            _snapshotCalls += 1
+            guard !_snapshots.isEmpty else { return nil }
+            return _snapshots.count > 1 ? _snapshots.removeFirst() : _snapshots[0]
+        }
+    }
+    func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent]) {
+        lock.withLock { _activityFrom.append(from); return _activity }
+    }
+}
+
+final class FakeLauncher: AppRelauncher, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _launches: [(dataFile: URL?, recordBodies: Bool)] = []
+    private var _onRelaunch: (@Sendable () async -> Void)?
+    let error: Error?
+    init(error: Error? = nil) { self.error = error }
+    var calls: Int { lock.withLock { _launches.count } }
+    /// The data file and whole-bodies flag of every relaunch, in order.
+    var launches: [(dataFile: URL?, recordBodies: Bool)] { lock.withLock { _launches } }
+    func set(onRelaunch: @escaping @Sendable () async -> Void) { lock.withLock { _onRelaunch = onRelaunch } }
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
+        lock.withLock { _launches.append((dataFile, recordBodies)) }
+        if let hook = lock.withLock({ _onRelaunch }) { await hook() }
+        if let error { throw error }
+    }
+}
+
+final class Updates: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _all: [TestRun] = []
+    var all: [TestRun] { lock.withLock { _all } }
+    func add(_ r: TestRun) { lock.withLock { _all.append(r) } }
+}
+
+/// A driver for queue tests: counts stops and can run a hook inside a press.
+final class FakeQueueDriver: ReplayDriver, DriverStopping, @unchecked Sendable {
+    let inner = FakeDriver()
+    private let lock = NSLock()
+    private var _stops = 0
+    private var _onPress: (@Sendable () async -> Void)?
+    var stops: Int { lock.withLock { _stops } }
+    var keys: [RemoteKey] { inner.keys }
+    func set(onPress: @escaping @Sendable () async -> Void) { lock.withLock { _onPress = onPress } }
+    func press(_ key: RemoteKey) async throws -> Int {
+        let n = try await inner.press(key)
+        if let hook = lock.withLock({ _onPress }) { await hook() }
+        return n
+    }
+    func stop() async { lock.withLock { _stops += 1 } }
+}
+
+final class FakeDriverFactory: DriverFactory, @unchecked Sendable {
+    let driver = FakeQueueDriver()
+    let error: Error?
+    let delay: Duration
+    private let lock = NSLock()
+    private var _starts = 0
+    init(error: Error? = nil, delay: Duration = .zero) { self.error = error; self.delay = delay }
+    var starts: Int { lock.withLock { _starts } }
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
+        lock.withLock { _starts += 1 }
+        try? await Task.sleep(for: delay)
+        if let error { throw error }
+        return driver
+    }
+}
+
+final class StepLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _all: [String] = []
+    var all: [String] { lock.withLock { _all } }
+    func add(_ s: String) { lock.withLock { _all.append(s) } }
+}
+
+final class RunProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _all: [RunProgress?] = []
+    var all: [RunProgress?] { lock.withLock { _all } }
+    func add(_ p: RunProgress?) { lock.withLock { _all.append(p) } }
+    /// True once the queue reported its end (a nil after at least one value).
+    var ended: Bool { lock.withLock { _all.count > 1 && _all.last! == nil } }
+}
+
+final class RunnerTests: XCTestCase {
+    var root: URL!
+    var store: TestStore!
+    var signals: FakeSignals!
+    var shots: FakeShots!
+    var updates: Updates!
+    let bundle = "com.tvs.truevisionsnow.stg"
+    let udid = "SIM-1"
+    let small = TestSettings(stepTimeout: 0.3, quiet: 0.02, selectGap: 0.05, launchTimeout: 0.3, focusRecheck: 0.1)
+    let focus = Rect(x: 100, y: 200, w: 300, h: 150)
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        store = TestStore(root: root)
+        signals = FakeSignals(); shots = FakeShots(); updates = Updates()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeTest(_ steps: [Step], platform: String = "tvOS", settings: TestSettings? = nil) throws -> UITestCase {
+        var t = try store.create(name: "Home", bundleId: bundle, platform: platform, device: "AppleTV14,1", osVersion: "27.0")
+        t.steps = steps
+        t.settings = settings ?? small
+        return t
+    }
+
+    private func step(_ id: String, _ key: RemoteKey, label: String? = nil) -> Step {
+        Step(id: id, action: .press(key), target: label.map { StepTarget(label: $0, frame: focus) })
+    }
+
+    private func snapshot(_ label: String) -> AXSnapshot {
+        AXSnapshot(nodes: [AXNode(label: label, value: nil, identifier: nil, traits: 0, frame: focus)], focus: focus)
+    }
+
+    private func play(_ test: UITestCase, driver: ReplayDriver, launcher: FakeLauncher = FakeLauncher(),
+                      isStopped: @escaping @Sendable () async -> Bool = { false }) async -> TestRun {
+        let runner = Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
+        let u = updates!
+        return await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
+                                 driver: driver, isStopped: isStopped, onUpdate: { u.add($0) })
+    }
+
+    func testAllStepsPassInOrderAndRunIsSaved() async throws {
+        let test = try makeTest([step("a", .right, label: "Home"), step("b", .right, label: "Movies"),
+                                 step("c", .select, label: "Play")])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Movies"), snapshot("Play")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(driver.keys, [.right, .right, .select])
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertNotNil(run.finishedAt)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed, .passed])
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true, true])
+        XCTAssertEqual(run.steps.map(\.settled), [true, true, true])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 1)
+        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id), run)
+        let img = try store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: "c")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: img.path))
+        XCTAssertEqual(updates.all.first?.status, .running)
+        XCTAssertEqual(updates.all.last, run)
+    }
+
+    func testFocusMismatchFailsStepAndSkipsRest() async throws {
+        let test = try makeTest([step("a", .right, label: "Home"), step("b", .select, label: "Watch Now"),
+                                 step("c", .select)])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Play")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(run.steps[1].error, "Focus isn't on the recorded element")
+        XCTAssertEqual(run.steps[1].expected, "\"Watch Now\"")
+        XCTAssertEqual(run.steps[1].actual, "\"Play\"")
+        XCTAssertTrue(run.steps[1].screenshot)
+        XCTAssertEqual(driver.keys, [.right])
+        XCTAssertEqual(run.status, .failed)
+    }
+
+    func testFocusRecheckWaitsForLateFocus() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([step("a", .select, label: "Watch Now")], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertEqual(signals.snapshotCalls, 2)
+    }
+
+    /// A slow screen is not a failure: by default the step waits well past the recorded pace for its focus.
+    func testDefaultFocusWaitOutlastsSlowScreen() async throws {
+        var s = small
+        s.focusRecheck = TestSettings().focusRecheck
+        let test = try makeTest([step("a", .select, label: "Watch Now")], settings: s)
+        // Ten polls 300 ms apart: the recorded element is focused only after about 2.7 s.
+        signals.set(snapshots: Array(repeating: snapshot("Play"), count: 9) + [snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertEqual(signals.snapshotCalls, 10)
+    }
+
+    func testUnreadableScreenFailsStep() async throws {
+        let test = try makeTest([step("a", .select, label: "Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .failed)
+        XCTAssertEqual(run.steps[0].error, "Couldn't read the screen")
+    }
+
+    func testUnsettledStepPassesAsNotSettled() async throws {
+        let test = try makeTest([step("a", .down)])
+        signals.set(inFlight: 1)
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertFalse(run.steps[0].settled)
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.summary.unsettled, 1)
+    }
+
+    func testPressErrorFailsStep() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let run = await play(test, driver: FakeDriver(throwOn: 1))
+
+        XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
+        XCTAssertTrue(run.steps[0].error?.hasPrefix("Couldn't press the button") ?? false)
+        XCTAssertEqual(run.status, .failed)
+    }
+
+    func testLaunchFailureIsRunError() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver, launcher: FakeLauncher(error: RunnerError.appDidNotConnect))
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "The app didn't connect in time")
+        XCTAssertEqual(run.steps.map(\.status), [.pending, .pending])
+        XCTAssertEqual(driver.keys, [])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 1)
+    }
+
+    func testLaunchCommandFailureGetsThaiPrefix() async throws {
+        let test = try makeTest([step("a", .down)])
+        let launcher = FakeLauncher(error: CommandError(description: "simctl launch failed: crashed"))
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "Couldn't open the app: simctl launch failed: crashed")
+    }
+
+    func testOldProbeIsRunError() async throws {
+        let test = try makeTest([step("a", .down)])
+        let run = await play(test, driver: FakeDriver(), launcher: FakeLauncher(error: RunnerError.probeTooOld))
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "The probe in the app is out of date — run scripts/build-probe.sh and try again")
+    }
+
+    func testStopSkipsRemainingSteps() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver, isStopped: { !driver.keys.isEmpty })
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .skipped, .skipped])
+        XCTAssertEqual(run.status, .stopped)
+        XCTAssertEqual(driver.keys, [.down])
+    }
+
+    func testSelectWaitsForGap() async throws {
+        var s = small
+        s.selectGap = 0.4
+        let test = try makeTest([step("a", .select)], settings: s)
+        let focusTime = testClock()
+        signals.set(focusTime: focusTime)
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(driver.times.first) - focusTime, s.selectGap)
+    }
+
+    func testIOSTestIsRejected() async throws {
+        let test = try makeTest([step("a", .select)], platform: "iOS")
+        let launcher = FakeLauncher()
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "Replay supports tvOS first — iOS comes later")
+        XCTAssertEqual(launcher.calls, 0)
+        XCTAssertEqual(run.steps.map(\.status), [.pending])
+    }
+
+    func testStepActivityIsStored() async throws {
+        let test = try makeTest([step("a", .select)])
+        let req = RunRequest(method: "GET", host: "api.example.com", path: "/home", status: 200, durationMs: 120)
+        signals.set(activity: ([req], [RunEvent(name: "screen_view")]))
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].requests, [req])
+        XCTAssertEqual(run.steps[0].events, ["screen_view"])
+        XCTAssertNotNil(run.steps[0].durationMs)
+        XCTAssertNotNil(run.steps[0].startedAt)
+    }
+
+    // MARK: Checks and screenshots
+
+    private func textCheck(_ text: String) -> Check {
+        Check(id: "c-00000001", kind: .textIs, element: StepTarget(label: "x", frame: focus), text: text)
+    }
+
+    func testFailedCheckFailsStepAndSkipsRest() async throws {
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")]), step("b", .down)])
+        signals.set(snapshots: [snapshot("Play")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [false])
+        XCTAssertEqual(run.steps[0].checks[0].actual, "\"Play\"")
+        XCTAssertEqual(run.steps[0].error, "A check failed")
+        XCTAssertEqual(run.status, .failed)
+    }
+
+    func testCheckWaitsForSlowScreen() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")])], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Play"), snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [true])
+        XCTAssertEqual(signals.snapshotCalls, 3)
+    }
+
+    func testNoApiErrorsUsesFinalWindow() async throws {
+        let check = Check(id: "c-00000002", kind: .noApiErrors)
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [check])])
+        signals.set(activity: ([RunRequest(method: "POST", host: "api.x.com", path: "/graphql", status: 500)], []))
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].status, .failed)
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [false])
+        XCTAssertEqual(run.steps[0].checks.first?.checkId, "c-00000002")
+    }
+
+    func testCheckWindowStartsAtPress() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let target = StepTarget(label: "Home", frame: focus)
+        let test = try makeTest([Step(id: "a", action: .press(.down), target: target,
+                                      checks: [Check(id: "c-00000003", kind: .noApiErrors)])], settings: s)
+        // The focus check needs a second look (300 ms later) before the press.
+        signals.set(snapshots: [snapshot("Other"), snapshot("Home")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        let pressed = try XCTUnwrap(driver.times.first)
+        XCTAssertGreaterThan(pressed - (run.steps[0].startedAt ?? 0), 0.2)
+        XCTAssertFalse(signals.activityFrom.isEmpty)
+        for from in signals.activityFrom { XCTAssertEqual(from, pressed, accuracy: 0.05) }
+    }
+
+    private final class LoggingDriver: ReplayDriver {
+        let log: StepLog
+        init(_ log: StepLog) { self.log = log }
+        func press(_ key: RemoteKey) async throws -> Int { log.add("press \(key.rawValue)"); return 1 }
+    }
+
+    private final class LoggingShots: Screenshotter, @unchecked Sendable {
+        let log: StepLog
+        init(_ log: StepLog) { self.log = log }
+        func capture(udid: String, to url: URL) async throws {
+            log.add("shot \(url.deletingPathExtension().lastPathComponent)")
+            try Data([1]).write(to: url)
+        }
+    }
+
+    func testScreenshotWaitsForNextFocus() async throws {
+        let log = StepLog()
+        shots = nil
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: LoggingShots(log), now: testClock)
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Play"), snapshot("Watch Now")])
+        let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
+                                    driver: LoggingDriver(log), isStopped: { false }, onUpdate: { _ in })
+
+        XCTAssertEqual(log.all, ["press down", "shot a", "press select", "shot b"])
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+    }
+
+    private final class SlowFirstShots: Screenshotter, @unchecked Sendable {
+        func capture(udid: String, to url: URL) async throws {
+            if url.lastPathComponent.hasPrefix("a.") { try await Task.sleep(for: .milliseconds(200)) }
+            try Data([1]).write(to: url)
+        }
+    }
+
+    func testDeferredScreenshotIsNotCountedInNextStepDuration() async throws {
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: SlowFirstShots(), now: testClock)
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Watch Now")])
+        let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
+                                    driver: FakeDriver(), isStopped: { false }, onUpdate: { _ in })
+
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+        XCTAssertLessThan(try XCTUnwrap(run.steps[1].durationMs), 150)
+    }
+
+    func testFocusFailureCopiesScreenshotToBothSteps() async throws {
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Play")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed])
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+        for id in ["a", "b"] {
+            let img = try store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: id)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: img.path))
+        }
+    }
+
+    // MARK: Queue
+
+    private func makeRunner(launcher: FakeLauncher = FakeLauncher()) -> Runner {
+        Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
+    }
+
+    private func startQueue(_ runner: Runner, _ tests: [UITestCase], factory: DriverFactory,
+                            log: RunProgressLog) async throws {
+        try await runner.start(udid: udid, bundleId: bundle, tests: tests, device: "Apple TV", osVersion: "27.0",
+                               firebaseDebug: false, drivers: factory, onProgress: { log.add($0) })
+    }
+
+    private func waitForEnd(_ log: RunProgressLog, timeout: Double = 5) async throws {
+        let deadline = testClock() + timeout
+        while !log.ended {
+            if testClock() >= deadline { XCTFail("queue did not end"); return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testQueuePlaysEveryTestWithOneDriver() async throws {
+        let t1 = try makeTest([step("a", .down)]), t2 = try makeTest([step("b", .up)])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        let runner = makeRunner()
+        try await startQueue(runner, [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(factory.starts, 1)
+        XCTAssertEqual(factory.driver.stops, 1)
+        XCTAssertEqual(factory.driver.keys, [.down, .up])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t1.id).map(\.status), [.passed])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t2.id).map(\.status), [.passed])
+        XCTAssertNil(log.all.last!)
+        let progress = await runner.progress
+        XCTAssertNil(progress)
+    }
+
+    func testFailedTestDoesNotStopQueue() async throws {
+        let t1 = try makeTest([step("a", .select, label: "Watch Now")]), t2 = try makeTest([step("b", .down)])
+        signals.set(snapshots: [snapshot("Play")])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        try await startQueue(makeRunner(), [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t1.id).map(\.status), [.failed])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t2.id).map(\.status), [.passed])
+        XCTAssertEqual(factory.driver.keys, [.down])
+    }
+
+    func testDriverFailureMarksEveryQueuedTestError() async throws {
+        let t1 = try makeTest([step("a", .down), step("b", .down)]), t2 = try makeTest([step("c", .up)])
+        let factory = FakeDriverFactory(error: DriverError.didNotConnect("log")), log = RunProgressLog()
+        let launcher = FakeLauncher()
+        try await startQueue(makeRunner(launcher: launcher), [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        for t in [t1, t2] {
+            let summaries = try store.listRuns(bundleId: bundle, testId: t.id)
+            XCTAssertEqual(summaries.map(\.status), [.error])
+            let run = try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id)
+            XCTAssertTrue(run.error?.contains("log") ?? false)
+            XCTAssertEqual(run.steps.map(\.status), t.steps.map { _ in .pending })
+            XCTAssertNotNil(run.finishedAt)
+        }
+        XCTAssertEqual(launcher.calls, 0)
+        XCTAssertNil(log.all.last!)
+    }
+
+    func testOtherDriverStartFailuresGetThaiErrors() async throws {
+        let cases: [(Error, String)] = [
+            (RunnerError.appNotInstalled, "Couldn't find this app in the Simulator — install the app first"),
+            (CommandError(description: "boom"), "Couldn't start the driver: boom"),
+        ]
+        let runner = makeRunner()
+        for (error, expected) in cases {
+            let t = try makeTest([step("a", .down)])
+            let log = RunProgressLog()
+            try await startQueue(runner, [t], factory: FakeDriverFactory(error: error), log: log)
+            try await waitForEnd(log)
+
+            let summaries = try store.listRuns(bundleId: bundle, testId: t.id)
+            XCTAssertEqual(summaries.map(\.status), [.error])
+            XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id).error, expected)
+        }
+    }
+
+    /// A real `SimulatorDriverFactory` whose simulator steps are fakes; its driver is never started.
+    private func simulatorFactory(boot: @escaping @Sendable (String) async throws -> Void,
+                                  appContainer: @escaping @Sendable (String, String) async throws -> String) -> SimulatorDriverFactory {
+        let driver = Driver(builder: DriverBuilder(sourceDir: root.appendingPathComponent("driver"),
+                                                   cacheRoot: root.appendingPathComponent("cache"),
+                                                   developerDir: "/Developer", runner: SystemCommandRunner()),
+                            spawner: XcodebuildSpawner(), port: 7420)
+        return SimulatorDriverFactory(driver: driver, boot: boot, appContainer: appContainer)
+    }
+
+    private func driverStartError(_ factory: DriverFactory) async throws -> String? {
+        let t = try makeTest([step("a", .down)])
+        let log = RunProgressLog()
+        try await startQueue(makeRunner(), [t], factory: factory, log: log)
+        try await waitForEnd(log)
+        let summaries = try store.listRuns(bundleId: bundle, testId: t.id)
+        XCTAssertEqual(summaries.map(\.status), [.error])
+        return try store.loadRun(bundleId: bundle, testId: t.id, runId: summaries[0].id).error
+    }
+
+    func testSimulatorBootFailureGetsThaiError() async throws {
+        let factory = simulatorFactory(boot: { _ in throw CommandError(description: "simctl bootstatus failed: x") },
+                                       appContainer: { _, _ in XCTFail("container looked up"); return "" })
+        let error = try await driverStartError(factory)
+        XCTAssertEqual(error, "Couldn't boot the Simulator: simctl bootstatus failed: x")
+    }
+
+    func testMissingAppAfterBootIsNotInstalled() async throws {
+        let order = StepLog()
+        let factory = simulatorFactory(boot: { order.add("boot:\($0)") },
+                                       appContainer: { udid, bundleId in
+                                           order.add("container:\(udid):\(bundleId)")
+                                           throw CommandError(description: "simctl get_app_container failed: x")
+                                       })
+        let error = try await driverStartError(factory)
+        XCTAssertEqual(error, "Couldn't find this app in the Simulator — install the app first")
+        XCTAssertEqual(order.all, ["boot:\(udid)", "container:\(udid):\(bundle)"])
+    }
+
+    func testSecondStartWhileBusyThrows() async throws {
+        let t1 = try makeTest([step("a", .down)])
+        let factory = FakeDriverFactory(delay: .milliseconds(300)), log = RunProgressLog()
+        let runner = makeRunner()
+        try await startQueue(runner, [t1], factory: factory, log: log)
+        do {
+            try await startQueue(runner, [t1], factory: factory, log: RunProgressLog())
+            XCTFail("expected busy")
+        } catch RunnerError.busy {}
+        try await waitForEnd(log)
+        XCTAssertEqual(factory.starts, 1)
+    }
+
+    func testStopEndsQueueAndStopsDriver() async throws {
+        let t1 = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let t2 = try makeTest([step("d", .up)])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        let runner = makeRunner()
+        factory.driver.set(onPress: { try? await runner.stop() })
+        try await startQueue(runner, [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        let summaries = try store.listRuns(bundleId: bundle, testId: t1.id)
+        XCTAssertEqual(summaries.map(\.status), [.stopped])
+        let run = try store.loadRun(bundleId: bundle, testId: t1.id, runId: summaries[0].id)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .skipped, .skipped])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: t2.id).count, 0)
+        XCTAssertEqual(factory.driver.keys, [.down])
+        XCTAssertEqual(factory.driver.stops, 1)
+        do {
+            try await runner.stop()
+            XCTFail("expected notRunning")
+        } catch RunnerError.notRunning {}
+    }
+
+    func testProgressReportsPhasesAndFinished() async throws {
+        let t1 = try makeTest([step("a", .down)]), t2 = try makeTest([step("b", .up)])
+        let factory = FakeDriverFactory(), log = RunProgressLog()
+        try await startQueue(makeRunner(), [t1, t2], factory: factory, log: log)
+        try await waitForEnd(log)
+
+        let all = log.all.compactMap { $0 }
+        XCTAssertEqual(all.first?.queue, [t1.id, t2.id])
+        var phases: [RunPhase] = []
+        for p in all where p.index == 0 && phases.last != p.phase { phases.append(p.phase) }
+        XCTAssertEqual(phases, [.preparing, .launching, .playing])
+        XCTAssertTrue(all.contains { $0.index == 0 && $0.current?.steps.first?.status == .passed })
+        XCTAssertEqual(all.last?.finished[t1.id]?.status, .passed)
+        XCTAssertEqual(all.last?.finished[t2.id]?.status, .passed)
+    }
+
+    private func runLead(_ runner: Runner, _ test: UITestCase, steps: Int, factory: DriverFactory) async throws -> TestRun {
+        try await runner.lead(test: test, steps: steps, udid: udid, device: "Apple TV", osVersion: "27.0",
+                              firebaseDebug: false, drivers: factory, onProgress: { _ in })
+    }
+
+    func testLeadPlaysOnlyFirstSteps() async throws {
+        let test = try makeTest([step("a", .right, label: "Home"), step("b", .right, label: "Movies"),
+                                 step("c", .select, label: "Play")])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Movies"), snapshot("Play")])
+        let factory = FakeDriverFactory()
+        let runner = makeRunner()
+        let run = try await runLead(runner, test, steps: 2, factory: factory)
+
+        XCTAssertEqual(factory.driver.keys, [.right, .right])
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
+        XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 0)
+        XCTAssertEqual(shots.calls, 0)
+        XCTAssertEqual(factory.driver.stops, 1)
+        let progress = await runner.progress
+        XCTAssertNil(progress)
+    }
+
+    func testLeadStopsAtFailure() async throws {
+        let test = try makeTest([step("a", .right, label: "Home"), step("b", .right, label: "Movies")])
+        signals.set(snapshots: [snapshot("Other")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 2, factory: factory)
+
+        XCTAssertEqual(run.status, .failed)
+        XCTAssertEqual(factory.driver.keys, [])
+        XCTAssertEqual(run.steps.map(\.status), [.failed, .skipped])
+        XCTAssertEqual(factory.driver.stops, 1)
+    }
+
+    func testLeadStoppedDoesNotHandOver() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let factory = FakeDriverFactory()
+        let runner = makeRunner()
+        factory.driver.set(onPress: { try? await runner.stop() })
+        let run = try await runLead(runner, test, steps: 2, factory: factory)
+
+        XCTAssertEqual(run.status, .stopped)
+        XCTAssertEqual(factory.driver.keys, [.down])
+    }
+
+    func testLeadZeroStepsOnlyRelaunches() async throws {
+        let test = try makeTest([step("a", .down)])
+        let factory = FakeDriverFactory(), launcher = FakeLauncher()
+        let run = try await runLead(makeRunner(launcher: launcher), test, steps: 0, factory: factory)
+
+        XCTAssertEqual(launcher.calls, 1)
+        XCTAssertEqual(factory.starts, 0)
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.steps, [])
+    }
+
+    func testLeadStoppedDuringRelaunchOfZeroStepsIsStopped() async throws {
+        let test = try makeTest([step("a", .down)])
+        let launcher = FakeLauncher()
+        let runner = makeRunner(launcher: launcher)
+        launcher.set(onRelaunch: { try? await runner.stop() })
+        let run = try await runLead(runner, test, steps: 0, factory: FakeDriverFactory())
+
+        XCTAssertEqual(run.status, .stopped)
+    }
+
+    func testLeadStoppedDuringLastStepIsStopped() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let factory = FakeDriverFactory()
+        let runner = makeRunner()
+        factory.driver.set(onPress: { try? await runner.stop() })
+        let run = try await runLead(runner, test, steps: 1, factory: factory)
+
+        XCTAssertEqual(factory.driver.keys, [.down])
+        XCTAssertEqual(run.status, .stopped)
+        let progress = await runner.progress
+        XCTAssertNil(progress)
+    }
+
+    func testHandOverKeepsEveryStepOfPassedLead() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let run = try await runLead(makeRunner(), test, steps: 3, factory: FakeDriverFactory())
+
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(Runner.keep(after: run), 3)
+    }
+
+    func testHandOverAfterFocusFailureDropsUnsentStep() async throws {
+        let test = try makeTest([step("a", .down, label: "Home"), step("b", .down, label: "Movies"),
+                                 step("c", .down, label: "Play")])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Other")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 3, factory: factory)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(factory.driver.keys, [.down])
+        XCTAssertEqual(Runner.keep(after: run), 1)
+    }
+
+    func testHandOverAfterCheckFailureKeepsSentStep() async throws {
+        let test = try makeTest([step("a", .down), Step(id: "b", action: .press(.down), checks: [textCheck("Watch Now")]),
+                                 step("c", .down)])
+        signals.set(snapshots: [snapshot("Play")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 3, factory: factory)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(factory.driver.keys, [.down, .down])
+        XCTAssertEqual(Runner.keep(after: run), 2)
+    }
+
+    func testHandOverAfterPressErrorDropsUnsentStep() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        let run = await play(test, driver: FakeDriver(throwOn: 2))
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(Runner.keep(after: run), 1)
+    }
+
+    func testLeadBusy() async throws {
+        let t1 = try makeTest([step("a", .down)])
+        let slow = FakeDriverFactory(delay: .milliseconds(300)), log = RunProgressLog()
+        let runner = makeRunner()
+        try await startQueue(runner, [t1], factory: slow, log: log)
+        do {
+            _ = try await runLead(runner, t1, steps: 1, factory: FakeDriverFactory())
+            XCTFail("expected busy")
+        } catch RunnerError.busy {}
+        try await waitForEnd(log)
+    }
+
+    // MARK: Recorded data
+
+    private func recordedTest(_ steps: [Step]) throws -> UITestCase {
+        var s = small
+        s.dataMode = .recorded
+        let t = try makeTest(steps, settings: s)
+        try store.save(t)
+        try store.saveData(RecordedData(entries: [RecordedEntry(id: "d-00000001", step: nil, method: "GET", url: "https://a.com/x",
+                                                                op: nil, vars: nil, status: 200, headers: [:], body: "{}",
+                                                                edited: false)]),
+                           bundleId: bundle, testId: t.id)
+        return t
+    }
+
+    func testRecordedTestPassesServedFile() async throws {
+        let test = try recordedTest([step("a", .down)])
+        let launcher = FakeLauncher()
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .passed)
+        let file = try XCTUnwrap(launcher.launches.first?.dataFile)
+        let served = try JSONDecoder().decode(ServedData.self, from: Data(contentsOf: file))
+        XCTAssertEqual(served.entries.map(\.key), ["GET https://a.com/x"])
+    }
+
+    func testRealTestAfterRecordedGetsNoDataFile() async throws {
+        let recorded = try recordedTest([step("a", .down)])
+        let real = try makeTest([step("b", .up)])
+        let launcher = FakeLauncher(), log = RunProgressLog()
+        try await startQueue(makeRunner(launcher: launcher), [recorded, real], factory: FakeDriverFactory(), log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(launcher.launches.count, 2)
+        XCTAssertNotNil(launcher.launches[0].dataFile)
+        XCTAssertNil(launcher.launches[1].dataFile)
+    }
+
+    func testLeadInAsksForWholeBodies() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down)])
+        let launcher = FakeLauncher()
+        _ = try await runLead(makeRunner(launcher: launcher), test, steps: 1, factory: FakeDriverFactory())
+        _ = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(launcher.launches.map(\.recordBodies), [true, false])
+    }
+
+    func testDataMissesListUnservedFailedRequests() async throws {
+        let requests = [
+            RunRequest(method: "GET", host: "a.com", path: "/served", status: 500, served: true),
+            RunRequest(method: "GET", host: "a.com", path: "/missing", status: 404),
+            RunRequest(method: "POST", host: "iam.example.com", path: "/token", status: 401),
+            RunRequest(method: "GET", host: "a.com", path: "/ok", status: 200),
+        ]
+        signals.set(activity: (requests, []))
+        let recorded = await play(try recordedTest([step("a", .down)]), driver: FakeDriver())
+        XCTAssertEqual(recorded.steps[0].dataMisses.map(\.path), ["/missing"])
+
+        let real = await play(try makeTest([step("a", .down)]), driver: FakeDriver())
+        XCTAssertEqual(real.steps[0].dataMisses, [])
+    }
+
+    func testRecordedTestWithoutDataIsRunError() async throws {
+        var s = small
+        s.dataMode = .recorded
+        let test = try makeTest([step("a", .down)], settings: s)
+        let launcher = FakeLauncher()
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .error)
+        XCTAssertEqual(run.error, "No recorded data — record the test again or switch to the real API")
+        XCTAssertEqual(launcher.calls, 0)
+    }
+}

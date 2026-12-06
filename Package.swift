@@ -15,17 +15,22 @@ let package = Package(
     ],
     targets: [
         .target(name: "Shared"),
+        // Test model and focus-to-element matching; Foundation only, so the probe can link it on every platform.
+        .target(name: "UITest"),
         // ObjC constructor that boots the Swift probe when the dylib is loaded.
         .target(name: "ProbeLoader"),
-        .target(name: "Probe", dependencies: ["Shared", "ProbeLoader"]),
+        .target(name: "Probe", dependencies: ["Shared", "UITest", "ProbeLoader"]),
         .executableTarget(
             name: "Host",
             dependencies: [
                 "Shared",
+                "UITest",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "HummingbirdWebSocket", package: "hummingbird-websocket"),
             ]
         ),
+        .testTarget(name: "UITestTests", dependencies: ["UITest"]),
+        .testTarget(name: "HostTests", dependencies: ["Host", "UITest"]),
     ],
     swiftLanguageModes: [.v5]
 )

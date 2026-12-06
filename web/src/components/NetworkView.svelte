@@ -1,25 +1,31 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { api } from '../lib/api'
   import { isError } from '../lib/format'
+  import { t } from '../lib/i18n'
+  import type { MessageKey } from '../lib/messages/index.ts'
   import { CAPACITY, CATEGORY_CAPS, net } from '../lib/net.svelte'
   import type { Category, Row } from '../lib/types'
+  import { COLS_DOCK_MIN } from '../lib/ui'
   import DetailPane from './DetailPane.svelte'
+  import Icon from './Icon.svelte'
   import NetList from './NetList.svelte'
 
   let { udid, bundleId }: { udid: string; bundleId: string } = $props()
 
-  const TABS: { id: Category | 'all'; label: string }[] = [
-    { id: 'all', label: 'ทั้งหมด' },
+  const TABS: { id: Category | 'all'; label: string | null; key?: MessageKey }[] = [
+    { id: 'all', label: null, key: 'inspect.tabAll' },
     { id: 'api', label: 'API' },
-    { id: 'image', label: 'รูปภาพ' },
+    { id: 'image', label: null, key: 'inspect.tabImage' },
     { id: 'analytics', label: 'Analytics' },
-    { id: 'ads', label: 'โฆษณา' },
-    { id: 'media', label: 'วิดีโอ' },
-    { id: 'other', label: 'อื่นๆ' },
+    { id: 'ads', label: null, key: 'inspect.tabAds' },
+    { id: 'media', label: null, key: 'inspect.tabMedia' },
+    { id: 'other', label: null, key: 'inspect.tabOther' },
   ]
-  const METHODS = ['ทุก method', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+  const ANY_METHOD = 'any'
+  const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
   const STATUSES = [
-    { id: 'all', label: 'ทุก status' },
+    { id: 'all', label: null },
     { id: '2', label: '2xx' },
     { id: '3', label: '3xx' },
     { id: '4', label: '4xx' },
@@ -28,7 +34,7 @@
 
   let tab = $state<Category | 'all'>('api')   // F-NET-11: API only by default
   let search = $state('')
-  let method = $state(METHODS[0])
+  let method = $state(ANY_METHOD)
   let statusFilter = $state('all')
   let errorsOnly = $state(false)
   let selectedId = $state<number | null>(null)
@@ -37,6 +43,7 @@
   let hostFilter = $state<string | null>(null)
   let newestFirst = $state(localStorage.getItem('scout.netNewestFirst') === '1')
   let exportError = $state('')
+  let infoOpen = $state(false)
 
   $effect(() => localStorage.setItem('scout.netNewestFirst', newestFirst ? '1' : '0'))
   // A host belongs to one app; switching app or simulator starts unfiltered.
@@ -68,7 +75,7 @@
     if (errorsOnly) {
       if (!isError(r)) return false
     } else if (tab !== 'all' && r.cat !== tab) return false
-    if (method !== METHODS[0] && r.method !== method) return false
+    if (method !== ANY_METHOD && r.method !== method) return false
     if (statusFilter !== 'all' && String(r.status ?? '')[0] !== statusFilter) return false
     if (search) {
       const q = search.toLowerCase()
@@ -130,8 +137,8 @@
         out.push({
           ...g.anchor,
           kind: 'screen',
-          screen: g.name ?? 'ใหม่',
-          hint: g.name ? undefined : `${g.route ?? ''} · แอปยังไม่ส่ง screen_view`,
+          screen: g.name ?? t('inspect.screenNew'),
+          hint: g.name ? undefined : `${g.route ?? ''} · ${t('inspect.noScreenView')}`,
         })
       }
       out.push(...(newestFirst ? g.rows.slice().reverse() : g.rows))
@@ -141,11 +148,32 @@
   const visibleCount = $derived(visible.filter((r) => r.kind === 'net').length)
 
   const emptyText = $derived(
-    !udid || !bundleId ? 'เลือก simulator และแอปทางซ้าย แล้วกด "เปิดแอปผ่าน SCOUT"'
-      : netRows.length === 0 ? 'ยังไม่มี request — เปิดแอปผ่าน SCOUT แล้วใช้งานแอปใน Simulator'
-      : errorsOnly ? 'ไม่มี request ที่ error'
-      : 'ไม่มี request ที่ตรงกับตัวกรอง — ลองแท็บ "ทั้งหมด" หรือล้างคำค้นหา',
+    !udid || !bundleId ? t('inspect.emptyNoApp')
+      : netRows.length === 0 ? t('inspect.emptyNoRequests')
+      : errorsOnly ? t('inspect.emptyNoErrors')
+      : t('inspect.emptyNoMatch'),
   )
+
+  /** The view's width, as the `cols` container query in app.css reads it. Below COLS_DOCK_MIN the detail covers
+      the list; move focus into it so keyboard users are not left behind it. */
+  let view = $state<DOMRectReadOnly>()
+  const narrow = $derived((view?.width ?? 0) < COLS_DOCK_MIN)
+  $effect(() => {
+    if (selectedId != null && narrow) {
+      tick().then(() => document.querySelector<HTMLElement>('.col-detail .close-btn')?.focus())
+    }
+  })
+
+  function onwindowkey(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !infoOpen) return
+    infoOpen = false
+    // The button exists twice (hosts column, count line); one is hidden at the current width.
+    const buttons = [...document.querySelectorAll<HTMLElement>('.info-wrap > button')]
+    buttons.find((b) => b.offsetParent)?.focus()
+  }
+  function onwindowpointer(e: Event) {
+    if (infoOpen && !(e.target as Element).closest('.info-wrap')) infoOpen = false
+  }
 
   async function clear() {
     selectedId = null
@@ -163,137 +191,156 @@
       a.click()
       URL.revokeObjectURL(a.href)
     } catch (e) {
-      exportError = `Export HAR ไม่สำเร็จ: ${e instanceof Error ? e.message : e}`
+      exportError = t('inspect.exportHarFailed', { error: e instanceof Error ? e.message : String(e) })
     }
   }
 </script>
 
-<div class="toolbar">
-  <div class="seg" role="group" aria-label="ประเภท request">
-    {#each TABS as t}
-      <button aria-pressed={!errorsOnly && tab === t.id} onclick={() => { tab = t.id; errorsOnly = false }}>
-        {t.label} <span class="n">{counts[t.id] ?? 0}</span>
-      </button>
-    {/each}
-  </div>
-  <button class="btn errors" class:has={errorCount > 0} aria-pressed={errorsOnly} onclick={() => (errorsOnly = !errorsOnly)}
-          title="แสดงเฉพาะ request ที่ error (4xx, 5xx, เชื่อมต่อไม่ได้)">
-    Errors {errorCount}
-  </button>
-  <span class="spacer"></span>
-  <button class="btn" onclick={() => net.setPaused(!net.paused)}>
-    {net.paused ? `ดำเนินต่อ (${net.held})` : 'หยุดชั่วคราว'}
-  </button>
-  <button class="btn" onclick={clear} disabled={!netRows.length}>ล้าง</button>
-  <button class="btn" onclick={exportHar} disabled={!visibleCount} title="Export รายการตามตัวกรองปัจจุบัน">Export HAR ({visibleCount})</button>
-</div>
+<svelte:window onkeydown={onwindowkey} onpointerdown={onwindowpointer} />
 
-{#if net.paused}
-  <div class="note warn">หยุดชั่วคราว — รายการไม่เลื่อน มี request ใหม่รออยู่ {net.held} รายการ กด "ดำเนินต่อ" เพื่อแสดง</div>
-{/if}
-{#if exportError}
-  <div class="note err">{exportError}</div>
-{/if}
-
-<div class="split">
-  <div class="hosts" role="group" aria-label="กรองตาม host">
-    <span class="small muted hosts-head">Hosts · กดเพื่อดูเฉพาะ host นั้น</span>
-    {#if hosts.length}
-      <button class="host" aria-pressed={hostFilter == null} onclick={() => (hostFilter = null)}>
-        <span class="host-name">ทุก host</span>
-        <span class="muted">{netRows.length}</span>
-      </button>
+{#snippet info()}
+  <span class="info-wrap">
+    <button class="icon-btn" aria-label={t('inspect.captureInfo')} title={t('inspect.captureInfo')} aria-expanded={infoOpen} onclick={() => (infoOpen = !infoOpen)}>
+      <Icon name="info" size={20} />
+    </button>
+    {#if infoOpen}
+      <div class="popover" role="note">
+        {t('inspect.captureNote')}
+      </div>
     {/if}
-    {#each hosts as [host, n] (host)}
-      <button class="host mono" aria-pressed={hostFilter === host} onclick={() => (hostFilter = hostFilter === host ? null : host)} title={host}>
-        <span class="host-name">{host}</span>
-        <span class="muted">{n}</span>
+  </span>
+{/snippet}
+
+<div class="net cols-area" bind:contentRect={view}>
+  <div class="tbar">
+    <select class="field only-narrow side-select" aria-label={t('inspect.filterByHost')} value={hostFilter == null ? '' : `h:${hostFilter}`}
+            onchange={(e) => { const v = e.currentTarget.value; hostFilter = v ? v.slice(2) : null }}>
+      <option value="">{t('inspect.allHostsCount', { n: netRows.length })}</option>
+      {#each hosts as [host, n] (host)}<option value="h:{host}">{host || t('inspect.noHost')} ({n})</option>{/each}
+    </select>
+    <label class="search">
+      <Icon name="search" size={16} />
+      <input class="field" type="search" placeholder={t('inspect.netSearchPlaceholder')} aria-label={t('inspect.search')} bind:value={search} />
+    </label>
+    <div class="seg" role="group" aria-label={t('inspect.requestType')}>
+      {#each TABS as tab_}
+        <button aria-pressed={!errorsOnly && tab === tab_.id} onclick={() => { tab = tab_.id; errorsOnly = false }}>
+          {tab_.key ? t(tab_.key) : tab_.label} <span class="n">{counts[tab_.id] ?? 0}</span>
+        </button>
+      {/each}
+    </div>
+    <button class="btn errors" class:has={errorCount > 0} aria-pressed={errorsOnly} onclick={() => (errorsOnly = !errorsOnly)}
+            title={t('inspect.errorsTitle')}>
+      Errors {errorCount}
+    </button>
+    <select class="field" bind:value={method} aria-label="Method">
+      <option value={ANY_METHOD}>{t('inspect.anyMethod')}</option>
+      {#each METHODS as m}<option>{m}</option>{/each}
+    </select>
+    <select class="field" bind:value={statusFilter} aria-label="Status">
+      {#each STATUSES as st}<option value={st.id}>{st.label ?? t('inspect.anyStatus')}</option>{/each}
+    </select>
+    <span class="tool-gap">
+      <button class="tool" onclick={() => net.setPaused(!net.paused)}
+              aria-label={net.paused ? t('inspect.resume', { n: net.held }) : t('inspect.pause')}
+              title={net.paused ? t('inspect.resume', { n: net.held }) : t('inspect.pause')}>
+        <Icon name={net.paused ? 'play' : 'pause'} size={20} />
+        {#if net.paused}<span class="badge" aria-hidden="true">{net.held}</span>{/if}
       </button>
-    {:else}
-      <span class="small muted hosts-head">ยังไม่มี request</span>
-    {/each}
+      <button class="tool" onclick={clear} disabled={!netRows.length} aria-label={t('inspect.clear')} title={t('inspect.clear')}><Icon name="trash" size={20} /></button>
+      <button class="tool" onclick={exportHar} disabled={!visibleCount}
+              aria-label={`Export HAR (${visibleCount})`} title={t('inspect.exportHarTitle', { n: visibleCount })}>
+        <Icon name="download" size={20} />
+      </button>
+    </span>
   </div>
 
-  <div class="main">
-    <div class="filters">
-      <label for="q" class="small muted">ค้นหา</label>
-      <input id="q" class="field grow" type="search" placeholder="path, host, operation, status" bind:value={search} />
-      <select class="field" bind:value={method} aria-label="Method">
-        {#each METHODS as m}<option>{m}</option>{/each}
-      </select>
-      <select class="field" bind:value={statusFilter} aria-label="Status">
-        {#each STATUSES as st}<option value={st.id}>{st.label}</option>{/each}
-      </select>
+  {#if net.paused}
+    <div class="note warn">{t('inspect.pausedNote', { n: net.held })}</div>
+  {/if}
+  {#if exportError}
+    <div class="note err">{exportError}</div>
+  {/if}
+
+  <div class="cols">
+    <div class="col-side" role="group" aria-label={t('inspect.filterByHost')}>
+      <div class="side-scroll">
+        <span class="small muted hosts-head">{t('inspect.hostsHead')}</span>
+        {#if hosts.length}
+          <button class="host" aria-pressed={hostFilter == null} onclick={() => (hostFilter = null)}>
+            <span class="host-name">{t('inspect.allHosts')}</span>
+            <span class="n">{netRows.length}</span>
+          </button>
+        {/if}
+        {#each hosts as [host, n] (host)}
+          <button class="host mono" aria-pressed={hostFilter === host} onclick={() => (hostFilter = hostFilter === host ? null : host)} title={host}>
+            <span class="host-name">{host}</span>
+            <span class="n">{n}</span>
+          </button>
+        {:else}
+          <span class="small muted hosts-head">{t('inspect.noRequestsYet')}</span>
+        {/each}
+      </div>
+      <div class="side-foot">{@render info()}</div>
     </div>
 
-    <NetList rows={visible} bind:selectedId bind:newestFirst compact={selectedId != null} empty={emptyText} />
+    <div class="col-main" inert={narrow && selectedId != null}>
+      <NetList rows={visible} bind:selectedId bind:newestFirst compact={selectedId != null} showHost={hostFilter == null} empty={emptyText} />
 
-    <span class="small muted">
-      แสดง {visibleCount.toLocaleString()} จาก {netRows.length.toLocaleString()} รายการ
-      <span title={`เก็บล่าสุด ${CAPACITY.toLocaleString()} รายการ โดยวิดีโอ รูป และ Analytics เก็บได้อย่างละ ${CATEGORY_CAPS.media} โฆษณา ${CATEGORY_CAPS.ads} เพื่อไม่ให้ดัน API หลุด`}>
-        (เก็บล่าสุด {CAPACITY.toLocaleString()})
-      </span>
-      {#if hostFilter}· เฉพาะ <span class="mono">{hostFilter}</span>{/if}
-      {#if probe?.dropped}
-        · <span class="dropped" title="Probe ส่งข้อมูลไม่ทันจนต้องทิ้งรายการเก่า (เช่น ตอนแอปยิง request ถี่มาก หรือ SCOUT Host ไม่ได้รัน)">
-          แอปส่งไม่ทัน ข้ามไป {probe.dropped.toLocaleString()} รายการ
+      <div class="count small muted">
+        <span class="only-narrow">{@render info()}</span>
+        <span>
+          {t('inspect.showing', { shown: visibleCount.toLocaleString(), total: netRows.length.toLocaleString() })}
+          <span title={t('inspect.capacityTitle', { cap: CAPACITY.toLocaleString(), media: CATEGORY_CAPS.media, ads: CATEGORY_CAPS.ads })}>
+            ({t('inspect.keepLast', { cap: CAPACITY.toLocaleString() })})
+          </span>
+          {#if hostFilter}· {t('inspect.onlyHost')} <span class="mono">{hostFilter}</span>{/if}
+          {#if probe?.dropped}
+            · <span class="dropped" title={t('inspect.droppedTitle')}>
+              {t('inspect.dropped', { n: probe.dropped.toLocaleString() })}
+            </span>
+          {/if}
         </span>
-      {/if}
-    </span>
+      </div>
+    </div>
 
     {#if selectedId != null}
-      <DetailPane id={selectedId} bind:mask onclose={() => (selectedId = null)} />
+      <div class="col-detail">
+        <DetailPane id={selectedId} bind:mask onclose={() => (selectedId = null)} />
+      </div>
     {/if}
   </div>
 </div>
 
-<p class="small muted foot">
-  ค่าเริ่มต้นแสดงเฉพาะ API · เก็บ body เฉพาะ JSON ไม่เกิน 1 MB ต่อ request · เส้นคั่นเริ่มตอนหน้าเริ่มแสดง (viewWillAppear) และใช้ชื่อจาก screen_view ของ Firebase ·
-  ดักผ่าน URLProtocol จึงไม่เห็น WebSocket และ segment ของวิดีโอที่ AVPlayer โหลดเอง
-</p>
-
 <style>
-  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .spacer { flex-grow: 1; }
-  .errors { font-weight: 600; }
+  .net { flex: 1 1 0; min-height: 480px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .errors { flex: none; padding: 0 10px; font-weight: 600; }
   .errors.has { border-color: var(--err-line); background: var(--err-bg); color: var(--err-fg); }
-  .errors[aria-pressed='true'] { border-color: var(--err-fg); background: var(--err-fg); color: #fff; }
+  .errors[aria-pressed='true'] { border-color: var(--err-fg); background: var(--err-fg); color: var(--err-bg); }
 
-  .split { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
-  .hosts {
-    flex: 1 1 190px;
-    max-width: 280px;
-    min-width: 0;
-    max-height: 640px;
-    overflow-y: auto;
-    border: 1px solid var(--ink-200);
-    border-radius: var(--radius-lg);
-    padding: 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
+  .side-scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+  .side-foot { flex: none; padding: 4px 8px; border-top: 1px solid var(--border); }
   .hosts-head { padding: 4px 6px; }
   .host {
+    flex: none;
     display: flex;
     gap: 8px;
     align-items: center;
-    min-height: 36px;
+    min-height: 32px;
     padding: 0 8px;
     border: 0;
     border-radius: var(--radius-md);
     background: transparent;
     text-align: left;
     cursor: pointer;
+    transition: background 120ms;
   }
-  .host:hover:not([aria-pressed='true']) { background: var(--ink-050); }
-  .host[aria-pressed='true'] { background: var(--accent-soft); color: var(--brand-blue); font-weight: 600; }
+  .host:hover:not([aria-pressed='true']) { background: var(--surface-raised); }
+  .host[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent-fg); font-weight: 600; }
   .host-name { flex-grow: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .n { flex: none; color: var(--text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .host[aria-pressed='true'] .n { color: inherit; }
 
-  .main { flex: 999 1 440px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-  .filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .grow { flex: 1 1 200px; }
-  .foot { margin: 0; }
+  .count { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-top: 1px solid var(--border); }
   .dropped { color: var(--warn-fg); font-weight: 600; }
-  @media (max-width: 760px) { .hosts { max-width: none; max-height: 200px; } }
 </style>

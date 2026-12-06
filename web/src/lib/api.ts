@@ -1,4 +1,4 @@
-import type { AppBuild, AppStatus, Detail, InstalledApp, Simulator } from './types'
+import type { AppBuild, AppStatus, DataEntrySummary, Detail, InstalledApp, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -20,6 +20,9 @@ const post = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+const enc = encodeURIComponent
+const testPath = (bundleId: string, id: string) => `/api/tests/${enc(bundleId)}/${enc(id)}`
+
 export const api = {
   simulators: () => request<{ items: Simulator[] }>('/api/simulators').then((r) => r.items),
   apps: (udid: string) => request<{ items: InstalledApp[] }>(`/api/simulators/${udid}/apps`).then((r) => r.items),
@@ -35,5 +38,43 @@ export const api = {
     const res = await fetch('/api/har', post({ ids, mask }))
     if (!res.ok) throw new Error(await res.text())
     return res.blob()
+  },
+  tests: {
+    list: (bundleId: string) => request<{ items: TestSummary[] }>(`/api/tests?bundleId=${enc(bundleId)}`).then((r) => r.items),
+    create: (body: { name: string; bundleId: string; udid: string }) => request<UITestCase>('/api/tests', post(body)),
+    get: (bundleId: string, id: string) => request<UITestCase>(testPath(bundleId, id)),
+    save: (t: UITestCase) =>
+      request<void>(testPath(t.bundleId, t.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }),
+    remove: (bundleId: string, id: string) => request<void>(testPath(bundleId, id), { method: 'DELETE' }),
+    /** Step ids are unique, so the URL never needs a cache buster. */
+    stepImage: (bundleId: string, id: string, stepId: string) => `${testPath(bundleId, id)}/steps/${enc(stepId)}`,
+    stepScreen: (bundleId: string, id: string, stepId: string) => request<StepScreen>(`${testPath(bundleId, id)}/steps/${enc(stepId)}/screen`),
+    /** Newest first. */
+    runs: (bundleId: string, id: string) => request<{ items: RunSummary[] }>(`${testPath(bundleId, id)}/runs`).then((r) => r.items),
+    run: (bundleId: string, id: string, runId: string) => request<TestRun>(`${testPath(bundleId, id)}/runs/${enc(runId)}`),
+    runImage: (bundleId: string, id: string, runId: string, stepId: string) =>
+      `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}`,
+    /** Recorded responses in request order. */
+    data: (bundleId: string, id: string) =>
+      request<{ items: DataEntrySummary[] }>(`${testPath(bundleId, id)}/data`).then((r) => r.items),
+    dataEntry: (bundleId: string, id: string, entryId: string) =>
+      request<RecordedEntry>(`${testPath(bundleId, id)}/data/${enc(entryId)}`),
+    saveEntry: (bundleId: string, id: string, entryId: string, edit: { status: number; body: string }) =>
+      request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { ...post(edit), method: 'PUT' }),
+    /** The request goes to the real API from then on. */
+    removeEntry: (bundleId: string, id: string, entryId: string) =>
+      request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { method: 'DELETE' }),
+    duplicate: (bundleId: string, id: string) => request<UITestCase>(`${testPath(bundleId, id)}/duplicate`, { method: 'POST' }),
+  },
+  record: {
+    /** Answers `{ leadFailed, from }` when recording started although replaying the steps in front failed;
+     *  `from` is the first saved step (1-based) the recording replaces. */
+    start: (body: { udid: string; bundleId: string; testId: string; fromStepId?: string; firebaseDebug: boolean }) =>
+      request<{ leadFailed?: string; from?: number } | undefined>('/api/record/start', post(body)),
+    stop: () => request<UITestCase>('/api/record/stop', { method: 'POST' }),
+  },
+  run: {
+    start: (body: { udid: string; bundleId: string; testIds?: string[]; firebaseDebug: boolean }) => request<void>('/api/run/start', post(body)),
+    stop: () => request<void>('/api/run/stop', { method: 'POST' }),
   },
 }

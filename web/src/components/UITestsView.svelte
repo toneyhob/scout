@@ -1,0 +1,261 @@
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import { shortDate } from '../lib/format'
+  import { t } from '../lib/i18n'
+  import { session as s } from '../lib/session.svelte'
+  import { recordingText } from '../lib/ui'
+  import { uitests as u } from '../lib/uitests.svelte'
+  import type { RunSummary, TestSummary } from '../lib/types'
+  import DataPanel from './DataPanel.svelte'
+  import Icon from './Icon.svelte'
+  import RunHistory from './RunHistory.svelte'
+  import TestCard from './TestCard.svelte'
+  import TestSettings from './TestSettings.svelte'
+  import Timeline from './Timeline.svelte'
+
+  const isIOS = $derived(s.platform === 'iOS')
+  const ready = $derived(!!s.udid && !!s.bundleId)
+
+  $effect(() => { const [b, d] = [s.bundleId, s.udid]; untrack(() => u.load(b, d)) })
+
+  /** The running recording belongs to the open test: its live steps follow the saved ones. */
+  const live = $derived(u.recording && u.current && u.recording.testId === u.current.id ? u.recording : null)
+
+  /** Recording and replay exclude each other. */
+  const locked = $derived(!!u.recording || !!u.run)
+  /** The open test is being played: its steps show their live status. */
+  const playing = $derived(u.run?.current && u.current && u.run.current.testId === u.current.id ? u.run.current : null)
+
+  const runText = $derived.by(() => {
+    const r = u.run
+    if (!r) return ''
+    const name = r.queue.length > 1 ? `${u.list.find((x) => x.id === r.queue[r.index])?.name ?? ''} (${r.index + 1}/${r.queue.length}) · ` : ''
+    if (r.phase === 'preparing') return t('uitests.runPreparing')
+    if (r.phase === 'launching' || !r.current) return name + t('common.openingApp')
+    const n = r.current.steps.length
+    const pending = r.current.steps.findIndex((x) => x.status === 'pending')
+    return name + t('uitests.runStepOf', { n: pending < 0 ? n : pending + 1, total: n })
+  })
+
+  /** The step number a test is on while it plays; undefined for the others. */
+  function playingStep(test: TestSummary): number | undefined {
+    const cur = u.run?.current
+    if (cur?.testId !== test.id) return undefined
+    const pending = cur.steps.findIndex((x) => x.status === 'pending')
+    return pending < 0 ? cur.steps.length : pending + 1
+  }
+
+  const liveRun = $derived.by((): RunSummary | undefined => {
+    const cur = playing && u.list.find((x) => x.id === u.current?.id)
+    const r = cur ? u.lastResult(cur) : undefined
+    return r?.status === 'running' ? r : undefined
+  })
+  /** The run the header summary and the history strip point at: the live one while this test plays. */
+  const shown = $derived(u.report && u.current && u.report.testId === u.current.id ? u.report : null)
+  const selectedRunId = $derived(liveRun?.id ?? shown?.id)
+
+  function span(sec: number): string {
+    const s = Math.max(1, Math.round(sec))
+    return s >= 60 ? t('uitests.spanMinSec', { m: Math.floor(s / 60), s: s % 60 }) : t('uitests.spanSec', { s })
+  }
+  const summary = $derived.by(() => {
+    if (u.run) return runText
+    if (!shown) return t('uitests.neverPlayed')
+    const dur = shown.finishedAt ? ` · ${span(shown.finishedAt - shown.startedAt)}` : ''
+    const passed = shown.steps.filter((x) => x.status === 'passed').length
+    return t('uitests.lastPlayed', { date: shortDate(shown.finishedAt ?? shown.startedAt), dur, passed, n: shown.steps.length })
+  })
+
+  /** The test whose recorded API data is open. */
+  let dataOf = $state<TestSummary | null>(null)
+  /** Its data cannot change while it records or plays. */
+  const dataLocked = $derived(!!dataOf && (u.recording?.testId === dataOf.id || !!u.run?.queue.includes(dataOf.id)))
+
+  function removeTest(test: { id: string; name: string }) {
+    if (window.confirm(t('uitests.confirmDelete', { name: test.name }))) u.remove(test.id)
+  }
+
+  /** The settings popover; closing it over unsaved edits asks first. */
+  let settingsOpen = $state(false)
+  let settingsDirty = $state(false)
+  let settingsBtn = $state<HTMLButtonElement>()
+  let settingsWrap = $state<HTMLElement>()
+
+  /** False when the user chose to keep editing. */
+  function closeSettings(refocus: boolean): boolean {
+    if (!settingsOpen) return true
+    if (settingsDirty && !window.confirm(t('uitests.confirmDiscardSettings'))) return false
+    settingsOpen = false
+    if (refocus) settingsBtn?.focus()
+    return true
+  }
+
+  $effect(() => { u.current?.id; untrack(() => { settingsOpen = false }) })
+  $effect(() => {
+    if (!settingsOpen) return
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') closeSettings(true) }
+    // Capture phase: a declined close also stops the click from reaching whatever lies outside.
+    const click = (e: MouseEvent) => {
+      if (settingsWrap?.contains(e.target as Node)) return
+      if (!closeSettings(false)) { e.stopPropagation(); e.preventDefault() }
+    }
+    window.addEventListener('keydown', key)
+    window.addEventListener('click', click, true)
+    return () => { window.removeEventListener('keydown', key); window.removeEventListener('click', click, true) }
+  })
+
+  function newTest() {
+    const name = window.prompt(t('uitests.promptName'))?.trim()
+    if (name) u.create(name)
+  }
+</script>
+
+{#snippet actions()}
+  <button class="btn" onclick={newTest} disabled={isIOS || locked}>{t('uitests.newTestPlus')}</button>
+  <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>{t('uitests.playAllBtn')}</button>
+{/snippet}
+
+<div class="ut">
+{#if u.run && !u.current}
+  <div class="note info rec">
+    <span>{runText}</span>
+    <button class="btn sm primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>{t('uitests.stopBtn')}</button>
+  </div>
+{/if}
+{#if u.recording && !live}
+  <div class="note info rec">
+    <span>{recordingText(u.recording.connected)}{u.leadNote ? ` — ${u.leadNote}` : ''}</span>
+    <button class="btn sm primary" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
+  </div>
+{/if}
+{#if !ready}
+  <p class="empty muted">{t('uitests.pickApp')}</p>
+{:else}
+  {#if isIOS}
+    <div class="note info">{t('uitests.tvosOnly')}</div>
+  {/if}
+  {#if u.error}
+    <div class="note err" role="alert">{u.error}</div>
+  {/if}
+
+  <div class="pick tbar">
+    <select class="field side-select" aria-label={t('uitests.pickTest')} value={u.current?.id ?? ''} onchange={(e) => { if (e.currentTarget.value) u.open(e.currentTarget.value) }}>
+      <option value="" disabled>{u.list.length ? t('uitests.pickTest') : t('uitests.noTests')}</option>
+      {#each u.list as x (x.id)}<option value={x.id}>{x.name}</option>{/each}
+    </select>
+    {@render actions()}
+  </div>
+
+  <div class="layout">
+    <div class="side">
+      <div class="actions">{@render actions()}</div>
+      <ul class="tests" aria-label={t('uitests.testList')}>
+        {#each u.list as x (x.id)}
+          <li>
+            <TestCard test={x} result={u.lastResult(x)} selected={u.current?.id === x.id} {locked} playingStep={playingStep(x)}
+                      onopen={() => u.open(x.id)} ondelete={() => removeTest(x)} onduplicate={() => u.duplicate(x)}
+                      ondata={() => (dataOf = x)} />
+          </li>
+        {:else}
+          <li class="empty muted">{t('uitests.emptyList')}</li>
+        {/each}
+      </ul>
+    </div>
+
+    <div class="main">
+      {#if u.current}
+        <div class="head">
+          <div class="top">
+            <strong class="title" title={u.current.name}>{u.current.name}</strong>
+            {#if u.run}
+              <button class="btn primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>{t('uitests.stopBtn')}</button>
+            {:else if live}
+              <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
+            {:else}
+              <button class="btn rec-btn" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>
+                <Icon name="record" size={16} />{t('uitests.record')}
+              </button>
+              <button class="btn primary" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>
+                <Icon name="play" size={16} />{t('uitests.play')}
+              </button>
+            {/if}
+            <!-- The card list (and its ⋯ menu) is hidden below 900 px, so the open test gets its own delete button there. -->
+            <button class="icon-btn bordered only-fold" aria-label={t('uitests.deleteTestLabel', { name: u.current.name })} title={t('uitests.deleteTest')}
+                    onclick={() => removeTest(u.current!)} disabled={locked}>
+              <Icon name="trash" size={20} />
+            </button>
+            <span class="settings" bind:this={settingsWrap}>
+              <button bind:this={settingsBtn} class="icon-btn bordered" aria-label={t('uitests.testSettings')} title={t('uitests.testSettings')} aria-haspopup="dialog"
+                      aria-expanded={settingsOpen} onclick={() => (settingsOpen ? closeSettings(false) : (settingsOpen = true))}>
+                <Icon name="settings" size={20} />
+              </button>
+              {#if settingsOpen}
+                <div class="popover pop" role="dialog" aria-label={t('uitests.testSettings')}>
+                  <TestSettings test={u.current} {locked} bind:dirty={settingsDirty} />
+                </div>
+              {/if}
+            </span>
+          </div>
+          <div class="small muted summary" aria-live="polite">{summary}</div>
+          {#if !live && (u.runs.length || liveRun)}
+            <RunHistory runs={u.runs} live={liveRun} selectedId={selectedRunId} onselect={(id) => u.openRun(id)} />
+          {/if}
+        </div>
+        <div class="scroll">
+          <Timeline test={u.current} run={playing ?? shown} live={live?.steps} />
+        </div>
+      {:else if !u.list.length}
+        <div class="empty muted nosteps">
+          <span>{t('uitests.emptyHint')}</span>
+          <button class="btn primary" onclick={newTest} disabled={isIOS || locked}><Icon name="plus" size={16} />{t('uitests.newTest')}</button>
+        </div>
+      {:else}
+        <p class="empty muted">{t('uitests.pickOrCreate')}</p>
+      {/if}
+    </div>
+  </div>
+{/if}
+</div>
+
+{#if dataOf}
+  <DataPanel bundleId={dataOf.bundleId} testId={dataOf.id} name={dataOf.name} locked={dataLocked}
+             onchange={() => u.loadDataCount()} onclose={() => (dataOf = null)} />
+{/if}
+
+<style>
+  .ut { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .layout { flex: 1 1 0; min-height: 0; display: flex; gap: 12px; align-items: stretch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .actions > .btn { flex: 1 1 auto; }
+  .side { flex: 0 0 240px; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+  .tests { flex: 1 1 0; min-height: 0; margin: 0; padding: 0 0 48px; list-style: none; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+  .pick { display: none; }
+
+  .main { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .rec { flex: none; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+  .head { flex: none; display: flex; flex-direction: column; gap: 6px; }
+  .top { display: flex; gap: 8px; align-items: center; }
+  .title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+  .summary { overflow-wrap: anywhere; }
+  .top > .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
+  .icon-btn.bordered { width: 40px; height: 40px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); }
+  .settings { position: relative; flex: none; }
+  .only-fold { display: none; color: var(--err-fg); }
+  .popover.pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; width: min(480px, 92vw); max-height: calc(100dvh - 200px); overflow-y: auto; font-size: 13px; }
+  .scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .nosteps { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+
+  .empty { padding: 24px 16px; margin: 0; font-size: 13px; }
+
+  /* Below 900 px the list folds into a select above the header; the page scrolls, as the shell does. */
+  @media (max-width: 899.98px) {
+    .ut { flex: none; }
+    .pick { display: flex; }
+    .icon-btn.only-fold { display: grid; }
+    .side { display: none; }
+    .layout { flex: none; }
+    /* .main sits in the row-direction .layout: it fills the width; its height follows the content. */
+    .main { flex: 1 1 0; }
+    .scroll { flex: none; overflow: visible; }
+  }
+</style>

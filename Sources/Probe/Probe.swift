@@ -1,5 +1,6 @@
 import Foundation
 import Shared
+import UITest
 
 @_cdecl("scout_probe_start")
 public func scoutProbeStart() {
@@ -21,12 +22,22 @@ final class Probe {
         started = true
         log("loaded into \(Bundle.main.bundleIdentifier ?? "?") pid \(getpid())")
 
+        // Read before the hooks so the app's first request already sees the data.
+        if let path = env["SCOUT_DATA"], !path.isEmpty {
+            NetworkHook.server = DataServer.load(contentsOf: URL(fileURLWithPath: path))
+            log(NetworkHook.server == nil ? "recorded data: could not read \(path)" : "recorded data: loaded")
+        }
+        ScoutURLProtocol.wholeBodies = env["SCOUT_RECORD_BODIES"] == "1"
+
         hookStatus.merge(NetworkHook.install()) { $1 }
         hookStatus.merge(FirebaseHook.install()) { $1 }
         hookStatus.merge(ScreenHook.install()) { $1 }
+        hookStatus.merge(InputHook.install()) { $1 }
+        _ = AXReader.available  // resolve the symbols now so hello can report capability
         log("hooks: \(hookStatus)")
 
         transport.onConnect = { [unowned self] in self.helloMessage() }
+        transport.onMessage = { Commands.handle($0) }
         transport.start()
     }
 
@@ -47,6 +58,8 @@ final class Probe {
             "pid": Int(getpid()),
             "probeVersion": Probe.version,
             "hooks": hookStatus,
+            "ax": AXReader.available ? "ok" : "unavailable",
+            "replay": 1,
         ]
         return ScoutMessage(udid: udid, type: "hello", data: JSONValue(any: data))
     }

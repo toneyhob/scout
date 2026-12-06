@@ -1,5 +1,6 @@
 import Foundation
 import Shared
+import UITest
 
 struct ProbeInfo: Codable, Sendable {
     var conn: Int
@@ -11,8 +12,12 @@ struct ProbeInfo: Codable, Sendable {
     var pid: Int
     var connectedAt: Double
     var hooks: [String: String]
+    /// SIMULATOR_MODEL_IDENTIFIER of the simulator the app runs on, e.g. "AppleTV14,1".
+    var device: String = ""
     /// Rows the probe threw away because it could not send fast enough (F-NET-08).
     var dropped: Int = 0
+    /// The probe reports in-flight requests and focus changes for replay (hello.replay).
+    var replay: Bool = false
 }
 
 /// Host → Web push message. Only row metadata is pushed; details are fetched on demand.
@@ -23,6 +28,24 @@ struct UIEvent: Encodable {
     var udid: String? = nil
     var events: [AnaEvent]? = nil
     var states: [AnaState]? = nil
+    var recording: RecordingState? = nil
+    var run: RunProgress? = nil
+
+    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording, run }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(t, forKey: .t)
+        try c.encodeIfPresent(rows, forKey: .rows)
+        try c.encodeIfPresent(probes, forKey: .probes)
+        try c.encodeIfPresent(udid, forKey: .udid)
+        try c.encodeIfPresent(events, forKey: .events)
+        try c.encodeIfPresent(states, forKey: .states)
+        // An ended recording is sent as an explicit null.
+        if t == "recording" || t == "snapshot" { try c.encode(recording, forKey: .recording) }
+        // So is an ended run queue.
+        if t == "run" || t == "snapshot" { try c.encode(run, forKey: .run) }
+    }
 }
 
 /// Central state: connected Probes, the network ring buffer, the Firebase timeline and Web clients.
@@ -34,6 +57,8 @@ actor Hub {
     private var store = NetStore()
     private var ana = AnaStore()
     private var clients: [Int: AsyncStream<String>.Continuation] = [:]
+    /// Outbound command streams of connected probes, by connection.
+    private var probeOut: [Int: AsyncStream<String>.Continuation] = [:]
     private var nextConn = 1
     private var pending: [Row] = []
     private var pendingEvents: [AnaEvent] = []
@@ -41,6 +66,13 @@ actor Hub {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
     private let log: FileHandle?
+    private var recorder: Recorder?
+    private var recording: RecordingState?
+    private var run: RunProgress?
+    /// Requests that started but have no response yet, by connection and reqId.
+    private var inFlightByConn: [Int: [String: (udid: String, url: String, host: String, path: String)]] = [:]
+    private var lastFocus: [String: Double] = [:]
+    private var axWaiters: [String: CheckedContinuation<AXSnapshot?, Never>] = [:]
 
     init(logPath: String?) {
         if let logPath {
@@ -53,18 +85,46 @@ actor Hub {
 
     // MARK: Probe side
 
-    func probeConnected() -> Int {
-        defer { nextConn += 1 }
-        return nextConn
+    func probeConnected() -> (Int, AsyncStream<String>) {
+        let (stream, cont) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let id = nextConn
+        nextConn += 1
+        probeOut[id] = cont
+        return (id, stream)
+    }
+
+    /// Sends a command to the newest connection of an app (a reconnecting app briefly has two).
+    /// False when the app has no connected probe, or the queue was full and its oldest command was dropped.
+    func send(udid: String, bundleId: String, type: String, data: JSONValue = .object([:])) -> Bool {
+        guard let conn = probes.filter({ $0.value.udid == udid && $0.value.bundleId == bundleId }).keys.max(),
+              let cont = probeOut[conn],
+              let json = try? encoder.encode(ScoutMessage(udid: udid, type: type, data: data))
+        else { return false }
+        if case .enqueued = cont.yield(String(decoding: json, as: UTF8.self)) { return true }
+        return false
+    }
+
+    func attach(_ r: Recorder) { recorder = r }
+
+    func recordingChanged(_ s: RecordingState?) {
+        recording = s
+        broadcast(UIEvent(t: "recording", recording: s))
+    }
+
+    func runChanged(_ p: RunProgress?) {
+        run = p
+        broadcast(UIEvent(t: "run", run: p))
     }
 
     func probeDisconnected(_ conn: Int) {
+        probeOut.removeValue(forKey: conn)?.finish()
+        inFlightByConn.removeValue(forKey: conn)
         guard let info = probes.removeValue(forKey: conn) else { return }
         print("[host] probe disconnected \(info.bundleId) \(info.udid)")
         broadcastProbes()
     }
 
-    func probeMessage(_ conn: Int, text: String) {
+    func probeMessage(_ conn: Int, text: String) async {
         log?.write(Data(text.utf8) + Data("\n".utf8))
         guard let m = try? decoder.decode(ScoutMessage.self, from: Data(text.utf8)) else { return }
         let d = m.data
@@ -75,13 +135,43 @@ actor Hub {
                 conn: conn, udid: m.udid, bundleId: d["bundleId"]?.string ?? "?",
                 appVersion: d["appVersion"]?.string ?? "", appBuild: d["appBuild"]?.string ?? "",
                 osVersion: d["osVersion"]?.string ?? "", pid: Int(d["pid"]?.number ?? 0),
-                connectedAt: m.ts, hooks: hooks)
+                connectedAt: m.ts, hooks: hooks, device: d["device"]?.string ?? "")
+            info.replay = d["replay"] != nil
             // A reconnect of the same app run keeps its count.
             info.dropped = droppedByRun[Self.runKey(info)] ?? 0
             probes[conn] = info
             print("[host] probe hello \(probes[conn]!.bundleId) \(m.udid) pid \(probes[conn]!.pid)")
             broadcastProbes()
+            if let recorder { await recorder.probeHello(udid: m.udid, bundleId: info.bundleId, supportsCommands: d["ax"] != nil) }
+        case "input.press":
+            // Unknown keys or malformed data are ignored; the target is optional.
+            guard let recorder, let key = d["key"]?.string.flatMap(RemoteKey.init(rawValue:)) else { break }
+            let target = d["target"].flatMap { try? decoder.decode(StepTarget.self, from: encoder.encode($0)) }
+            await recorder.press(udid: m.udid, key: key, target: target, ts: m.ts)
+        case "net.start":
+            guard let reqId = d["reqId"]?.string else { break }
+            inFlightByConn[conn, default: [:]][reqId] = (
+                m.udid, d["url"]?.string ?? "", d["host"]?.string ?? "", d["path"]?.string ?? "")
+        case "ax.snapshot":
+            guard let reqId = d["reqId"]?.string, let waiter = axWaiters.removeValue(forKey: reqId) else { break }
+            let nodes = d["nodes"].flatMap { try? decoder.decode([AXNode].self, from: encoder.encode($0)) } ?? []
+            let focus = d["focus"].flatMap { try? decoder.decode(Rect.self, from: encoder.encode($0)) }
+            waiter.resume(returning: AXSnapshot(nodes: nodes, focus: focus))
+        case "focus.changed":
+            lastFocus[m.udid] = m.ts
+            if let recorder { await recorder.focusChanged(udid: m.udid) }
+        case "probe.pong":
+            print("[host] probe pong \(probes[conn]?.bundleId ?? "?")")
         case "net.response":
+            if let reqId = d["reqId"]?.string { inFlightByConn[conn]?.removeValue(forKey: reqId) }
+            // The recorder gets the whole message, before NetStore's caps can drop anything.
+            if let recorder {
+                await recorder.response(udid: m.udid, CapturedResponse(
+                    ts: d["startTs"]?.number ?? m.ts, method: d["method"]?.string ?? "GET", url: d["url"]?.string ?? "",
+                    host: d["host"]?.string ?? "", path: d["path"]?.string ?? "", mime: d["mime"]?.string,
+                    status: d["status"]?.number.map { Int($0) }, reqBody: d["reqBody"]?.string,
+                    respHeaders: d["respHeaders"]?.stringMap ?? [:], respBody: d["respBody"]?.string))
+            }
             addNet(m, bundleId: probes[conn]?.bundleId)
         case "probe.dropped":
             guard var info = probes[conn] else { break }
@@ -147,7 +237,8 @@ actor Hub {
             bytesIn: d["bytesIn"]?.number.map { Int($0) }, bytesOut: d["bytesOut"]?.number.map { Int($0) },
             error: d["error"]?.string, op: Classifier.graphQLOperation(reqBody),
             cat: Classifier.category(host: host, path: path, mime: mime),
-            truncated: d["respTruncated"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } })
+            truncated: d["respTruncated"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } },
+            served: d["served"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } })
         let detail = Detail(row: row, reqHeaders: d["reqHeaders"]?.stringMap ?? [:],
                             respHeaders: d["respHeaders"]?.stringMap ?? [:],
                             reqBody: reqBody, respBody: d["respBody"]?.string)
@@ -172,6 +263,81 @@ actor Hub {
         broadcast(UIEvent(t: "anaState", states: [s]))
     }
 
+    // MARK: Replay signals
+
+    private static let quietCategories: Set<String> = ["image", "media", "analytics", "ads"]
+
+    /// Requests of the udid's probes that started and have no response yet. Images, media,
+    /// analytics, ads and URLs containing an `ignoring` substring do not count.
+    func inFlight(udid: String, ignoring: [String]) -> Int {
+        inFlightByConn.values.reduce(0) { total, reqs in
+            total + reqs.values.filter { r in
+                guard r.udid == udid else { return false }
+                if Self.quietCategories.contains(Classifier.category(host: r.host, path: r.path, mime: nil)) { return false }
+                return !ignoring.contains { r.url.contains($0) }
+            }.count
+        }
+    }
+
+    func lastFocusChange(udid: String) -> Double? { lastFocus[udid] }
+
+    /// Asks the app for its accessibility tree and focus; nil on timeout or without a probe.
+    func axSnapshot(udid: String, bundleId: String, timeout: Duration) async -> AXSnapshot? {
+        let reqId = UUID().uuidString
+        return await withCheckedContinuation { cont in
+            axWaiters[reqId] = cont
+            guard send(udid: udid, bundleId: bundleId, type: "cmd.ax.snapshot", data: .object(["reqId": .string(reqId)])) else {
+                axWaiters.removeValue(forKey: reqId)?.resume(returning: nil)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                self.axTimedOut(reqId)
+            }
+        }
+    }
+
+    private func axTimedOut(_ reqId: String) {
+        axWaiters.removeValue(forKey: reqId)?.resume(returning: nil)
+    }
+
+    /// API and other requests, and Firebase events, with `from <= ts < to`.
+    func stepActivity(udid: String, from: Double, to: Double) -> (requests: [RunRequest], events: [RunEvent]) {
+        let requests = store.rows.compactMap { r -> RunRequest? in
+            guard r.kind == "net", r.udid == udid, r.ts >= from, r.ts < to, r.cat == "api" || r.cat == "other"
+            else { return nil }
+            return RunRequest(method: r.method, host: r.host, path: r.path, status: r.status,
+                              op: r.op, error: r.error, durationMs: r.durationMs, served: r.served)
+        }
+        let events = ana.events.compactMap { e -> RunEvent? in
+            guard e.udid == udid, e.kind == "event", e.ts >= from, e.ts < to, let name = e.name else { return nil }
+            var params: [String: String] = [:]
+            if case .object(let o)? = e.params { params = o.mapValues(Self.paramText) }
+            return RunEvent(name: name, params: params)
+        }
+        return (requests, events)
+    }
+
+    /// A Firebase param as text, the way checks compare it: whole numbers without `.0`, arrays and objects as JSON.
+    static func paramText(_ v: JSONValue) -> String {
+        switch v {
+        case .string(let s): return s
+        case .number(let n):
+            // %g would cut ids and prices to 6 significant digits.
+            return n == n.rounded() && abs(n) < 9_007_199_254_740_992 ? String(Int64(n)) : "\(n)"
+        case .bool(let b): return b ? "true" : "false"
+        case .null: return "null"
+        case .array, .object:
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return (try? enc.encode(v)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        }
+    }
+
+    func replayProbe(udid: String, bundleId: String) -> ProbeInfo? {
+        probes.filter { $0.value.udid == udid && $0.value.bundleId == bundleId }.max { $0.key < $1.key }?.value
+    }
+
     // MARK: Web side
 
     func addClient() -> (Int, AsyncStream<String>) {
@@ -180,7 +346,8 @@ actor Hub {
         nextConn += 1
         clients[id] = cont
         cont.yield(encode(UIEvent(t: "snapshot", rows: store.rows, probes: Array(probes.values),
-                                  events: ana.events, states: Array(ana.states.values))))
+                                  events: ana.events, states: Array(ana.states.values),
+                                  recording: recording, run: run)))
         return (id, stream)
     }
 
@@ -255,6 +422,12 @@ actor Hub {
 
     private func encode(_ e: UIEvent) -> String {
         (try? String(decoding: encoder.encode(e), as: UTF8.self)) ?? "{}"
+    }
+}
+
+extension Hub: ProbeLink {
+    func send(udid: String, bundleId: String, type: String) async -> Bool {
+        send(udid: udid, bundleId: bundleId, type: type, data: .object([:]))
     }
 }
 
