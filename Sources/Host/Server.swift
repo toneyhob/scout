@@ -30,6 +30,10 @@ struct LaunchRequest: Decodable {
     var appPath: String?
     var clear: Bool?
     var firebaseDebug: Bool?
+    /// Recording: the probe sends API bodies whole.
+    var recordBodies: Bool?
+    /// Recorded mode: the served file the probe answers from.
+    var dataFile: String?
 }
 
 struct LaunchResult: ResponseEncodable {
@@ -455,7 +459,8 @@ enum Server {
                     try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
                         do {
                             _ = try await Launcher.launch(
-                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: r.firebaseDebug ?? false),
+                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false,
+                                              firebaseDebug: r.firebaseDebug ?? false, recordBodies: true),
                                 hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
                         } catch { throw LaunchFailed(underlying: error) }
                     }

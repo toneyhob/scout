@@ -268,11 +268,13 @@ public struct RunRequest: Codable, Sendable, Equatable {
     public var op: String?
     public var error: String?
     public var durationMs: Int?
+    /// True when the probe answered it from recorded data.
+    public var served: Bool?
 
     public init(method: String? = nil, host: String? = nil, path: String? = nil, status: Int? = nil,
-                op: String? = nil, error: String? = nil, durationMs: Int? = nil) {
+                op: String? = nil, error: String? = nil, durationMs: Int? = nil, served: Bool? = nil) {
         self.method = method; self.host = host; self.path = path; self.status = status
-        self.op = op; self.error = error; self.durationMs = durationMs
+        self.op = op; self.error = error; self.durationMs = durationMs; self.served = served
     }
 }
 

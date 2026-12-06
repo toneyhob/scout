@@ -164,6 +164,14 @@ actor Hub {
             print("[host] probe pong \(probes[conn]?.bundleId ?? "?")")
         case "net.response":
             if let reqId = d["reqId"]?.string { inFlightByConn[conn]?.removeValue(forKey: reqId) }
+            // The recorder gets the whole message, before NetStore's caps can drop anything.
+            if let recorder {
+                await recorder.response(udid: m.udid, CapturedResponse(
+                    ts: d["startTs"]?.number ?? m.ts, method: d["method"]?.string ?? "GET", url: d["url"]?.string ?? "",
+                    host: d["host"]?.string ?? "", path: d["path"]?.string ?? "", mime: d["mime"]?.string,
+                    status: d["status"]?.number.map { Int($0) }, reqBody: d["reqBody"]?.string,
+                    respHeaders: d["respHeaders"]?.stringMap ?? [:], respBody: d["respBody"]?.string))
+            }
             addNet(m, bundleId: probes[conn]?.bundleId)
         case "probe.dropped":
             guard var info = probes[conn] else { break }
@@ -229,7 +237,8 @@ actor Hub {
             bytesIn: d["bytesIn"]?.number.map { Int($0) }, bytesOut: d["bytesOut"]?.number.map { Int($0) },
             error: d["error"]?.string, op: Classifier.graphQLOperation(reqBody),
             cat: Classifier.category(host: host, path: path, mime: mime),
-            truncated: d["respTruncated"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } })
+            truncated: d["respTruncated"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } },
+            served: d["served"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } })
         let detail = Detail(row: row, reqHeaders: d["reqHeaders"]?.stringMap ?? [:],
                             respHeaders: d["respHeaders"]?.stringMap ?? [:],
                             reqBody: reqBody, respBody: d["respBody"]?.string)
@@ -298,7 +307,7 @@ actor Hub {
             guard r.kind == "net", r.udid == udid, r.ts >= from, r.ts < to, r.cat == "api" || r.cat == "other"
             else { return nil }
             return RunRequest(method: r.method, host: r.host, path: r.path, status: r.status,
-                              op: r.op, error: r.error, durationMs: r.durationMs)
+                              op: r.op, error: r.error, durationMs: r.durationMs, served: r.served)
         }
         let events = ana.events.compactMap { e -> RunEvent? in
             guard e.udid == udid, e.kind == "event", e.ts >= from, e.ts < to, let name = e.name else { return nil }

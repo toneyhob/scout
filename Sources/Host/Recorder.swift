@@ -35,6 +35,20 @@ struct RecordingState: Codable, Sendable {
 
 enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld }
 
+/// A response the probe reported while recording, as received (secrets still in it).
+struct CapturedResponse: Sendable {
+    var ts: Double
+    var method: String
+    var url: String
+    var host: String
+    var path: String
+    var mime: String?
+    var status: Int?
+    var reqBody: String?
+    var respHeaders: [String: String]
+    var respBody: String?
+}
+
 /// Turns probe events into test steps. Every step gets a screenshot: the latest one once the
 /// screen has been quiet for `settle`, the previous one at once if a new press comes before
 /// that, and the last one at stop if it still has none. A capture that finishes after a newer
@@ -49,6 +63,9 @@ enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecordin
 /// its screenshot (only while the step is still the last one, else none), and the activity
 /// between its press and the next press (or stop). When a next step exists, the focused element
 /// is that step's target: what replay sees before pressing it.
+///
+/// API responses of the session become the test's recorded data at stop (`data.json`), per step, with
+/// secrets removed; see `recordedData`.
 actor Recorder {
     private let store: TestStore
     private let link: ProbeLink
@@ -71,6 +88,10 @@ actor Recorder {
     private var screenTasks: [Task<Void, Never>] = []
     private var stopping = false
     private var probeOld = false
+    /// API responses of this session, in arrival order.
+    private var captured: [CapturedResponse] = []
+    /// The session began with `takeOver` (re-record), not `start`.
+    private var tookOver = false
 
     init(store: TestStore, link: ProbeLink, shots: Screenshotter, screens: ScreenSource,
          settle: Duration = .milliseconds(300), helloTimeout: Duration = .seconds(15),
@@ -85,6 +106,8 @@ actor Recorder {
         let mine = UUID()
         session = mine
         probeOld = false
+        captured = []
+        tookOver = false
         let saved = try? store.load(bundleId: bundleId, id: testId)
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: false, steps: [],
                                keep: saved?.steps.count ?? 0)
@@ -141,6 +164,8 @@ actor Recorder {
         guard state == nil else { throw RecorderError.alreadyRecording }
         session = UUID()
         probeOld = false
+        captured = []
+        tookOver = true
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
         onChange(state)
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
@@ -157,6 +182,11 @@ actor Recorder {
         state?.steps.append(Step(id: id, action: .press(key), target: target, screenshot: false, ts: ts))
         onChange(state)
         restartSettle()
+    }
+
+    func response(udid: String, _ r: CapturedResponse) {
+        guard state?.udid == udid else { return }
+        captured.append(r)
     }
 
     func focusChanged(udid: String) async {
@@ -192,15 +222,48 @@ actor Recorder {
             // A re-record that recorded nothing replaces nothing.
             if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
             try store.save(test)
+            // The data follows the steps: saved only once the test is, and untouched when nothing was recorded.
+            if !final.steps.isEmpty {
+                let old = try store.loadData(bundleId: final.bundleId, testId: final.testId)
+                try store.saveData(recordedData(old: old, test: test, session: final),
+                                   bundleId: final.bundleId, testId: final.testId)
+            }
             // Return what is on disk, including the updatedAt that save stamped.
             return try store.load(bundleId: final.bundleId, id: final.testId)
         }
         snapshots = [:]
         windowed = []
+        captured = []
         state = nil
         onChange(nil)
         _ = await link.send(udid: final.udid, bundleId: final.bundleId, type: "cmd.record.stop")
         return try saved.get()
+    }
+
+    /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
+    /// Each belongs to the last session step pressed before its request started; earlier ones are the launch,
+    /// taken only by a plain recording of a test without steps (else the test's first launch data stays).
+    private func recordedData(old: RecordedData, test: UITestCase, session: RecordingState) -> RecordedData {
+        let exclude = test.settings?.dataExcludeHosts ?? []
+        var ids = Set(old.entries.map(\.id))
+        var launch: [RecordedEntry] = [], new: [RecordedEntry] = []
+        let ordered = captured.enumerated().sorted { ($0.element.ts, $0.offset) < ($1.element.ts, $1.offset) }.map(\.element)
+        for c in ordered {
+            guard let status = c.status, Classifier.category(host: c.host, path: c.path, mime: c.mime) == "api",
+                  !DataRules.isExcluded(host: c.host, list: exclude) else { continue }
+            var id: String
+            repeat { id = "d-" + String(format: "%08x", UInt32.random(in: .min ... .max)) } while ids.contains(id)
+            ids.insert(id)
+            let step = session.steps.last(where: { $0.ts <= c.ts })?.id
+            let gql = DataMatch.graphQL(body: c.reqBody.map { Data($0.utf8) })
+            let e = RecordedEntry(id: id, step: step, method: c.method, url: Scrub.url(c.url), op: gql?.op, vars: gql?.vars,
+                                  status: status, headers: Scrub.headers(c.respHeaders), body: Scrub.json(c.respBody ?? ""),
+                                  edited: false)
+            if step == nil { launch.append(e) } else { new.append(e) }
+        }
+        let kept = test.steps.prefix(session.keep).map(\.id)
+        let takeLaunch = !tookOver && session.keep == 0
+        return RecordedData.merged(old: old, keptSteps: kept, launch: takeLaunch ? launch : nil, new: new)
     }
 
     private func abort(_ mine: UUID) {
@@ -213,6 +276,7 @@ actor Recorder {
         screenTasks = []
         snapshots = [:]
         windowed = []
+        captured = []
         helloWaiter = nil
         state = nil
         onChange(nil)

@@ -34,10 +34,13 @@ enum Launcher {
         // Debug mode sticks across launches until the app is started with -FIRDebugDisabled,
         // so an unticked launch turns it off explicitly.
         args.append(r.firebaseDebug ?? false ? "-FIRAnalyticsDebugEnabled" : "-FIRDebugDisabled")
-        let out = try await Simctl.simctl(args, env: [
+        var env = [
             "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probe,
             "SIMCTL_CHILD_SCOUT_HOST_PORT": String(port),
-        ])
+        ]
+        if r.recordBodies == true { env["SIMCTL_CHILD_SCOUT_RECORD_BODIES"] = "1" }
+        if let file = r.dataFile { env["SIMCTL_CHILD_SCOUT_DATA"] = file }
+        let out = try await Simctl.simctl(args, env: env)
         // "com.example.app: 1234"
         let pid = out.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
         // Automatic Firebase events (session_start, user_engagement) never pass the hook;

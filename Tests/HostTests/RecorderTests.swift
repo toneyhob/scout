@@ -607,3 +607,103 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(saved.steps.prefix(2).map(\.id), ["old0", "old1"])
     }
 }
+
+// MARK: Recorded data
+
+extension RecorderTests {
+    private func capture(_ path: String, ts: Double, body: String = "{}", status: Int? = 200, host: String = "a.com",
+                         mime: String? = "application/json", query: String = "", headers: [String: String] = [:]) async {
+        await recorder.response(udid: udid, CapturedResponse(
+            ts: ts, method: "GET", url: "https://\(host)\(path)\(query)", host: host, path: path, mime: mime, status: status,
+            reqBody: nil, respHeaders: headers, respBody: body))
+    }
+
+    private func dataPaths() throws -> [String] {
+        try store.loadData(bundleId: bundle, testId: test.id).entries.map { URLComponents(string: $0.url)!.path }
+    }
+
+    func testStopSavesDataPerStepAndLaunch() async throws {
+        try await startRecording()
+        await capture("/boot", ts: 0.5)
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/home", ts: 1.5)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 2)
+        await capture("/detail", ts: 2.5)
+        let saved = try await recorder.stop()
+        let entries = try store.loadData(bundleId: bundle, testId: test.id).entries
+        XCTAssertEqual(try dataPaths(), ["/boot", "/home", "/detail"])
+        XCTAssertEqual(entries.map(\.step), [nil, saved.steps[0].id, saved.steps[1].id])
+    }
+
+    func testStopSkipsNonApiFailedAndExcluded() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/a.png", ts: 1.1, mime: "image/png")
+        await capture("/failed", ts: 1.2, status: nil)
+        await capture("/token", ts: 1.3, host: "iam.example.com")
+        await capture("/api", ts: 1.4)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), ["/api"])
+    }
+
+    func testStopScrubsSecrets() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/me", ts: 1.1, body: #"{"access_token":"x","title":"t"}"#, query: "?otp=1",
+                      headers: ["Authorization": "a", "Content-Type": "application/json"])
+        _ = try await recorder.stop()
+        let e = try XCTUnwrap(try store.loadData(bundleId: bundle, testId: test.id).entries.first)
+        XCTAssertTrue(e.body.contains("<removed>"))
+        XCTAssertFalse(e.body.contains(#""x""#))
+        XCTAssertFalse(e.url.contains("otp=1"))
+        XCTAssertEqual(e.headers, ["Content-Type": "application/json"])
+    }
+
+    func testCapturesLargeBodyWhole() async throws {
+        let big = "{\"a\":\"" + String(repeating: "x", count: 3_000_000) + "\"}"
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/big", ts: 1.1, body: big)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries.first?.body.count, big.count)
+    }
+
+    private func oldEntry(_ id: String, step: String?, path: String) -> RecordedEntry {
+        RecordedEntry(id: id, step: step, method: "GET", url: "https://a.com\(path)", op: nil, vars: nil, status: 200,
+                      headers: [:], body: "{}", edited: false)
+    }
+
+    func testTakeOverKeepsOldLaunchAndKeptSteps() async throws {
+        try saveSteps(2)
+        try store.saveData(RecordedData(entries: [oldEntry("d-00000001", step: nil, path: "/launch"),
+                                                   oldEntry("d-00000002", step: "old0", path: "/old0"),
+                                                   oldEntry("d-00000003", step: "old1", path: "/old1")]), bundleId: bundle, testId: test.id)
+        try await takeOver(keep: 1)
+        await capture("/before-press", ts: 9)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        await capture("/new", ts: 10.5)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), ["/launch", "/old0", "/new"])
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries.last?.step, saved.steps[1].id)
+    }
+
+    func testPlainRecordOnTestWithStepsKeepsFirstLaunch() async throws {
+        try saveSteps(1)
+        try store.saveData(RecordedData(entries: [oldEntry("d-00000001", step: nil, path: "/first")]), bundleId: bundle, testId: test.id)
+        try await startRecording()
+        await capture("/second-launch", ts: 0.5)
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/s", ts: 1.5)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), ["/first", "/s"])
+    }
+
+    func testNoStepsLeavesDataUntouched() async throws {
+        let old = RecordedData(entries: [oldEntry("d-00000001", step: nil, path: "/first")])
+        try store.saveData(old, bundleId: bundle, testId: test.id)
+        try await startRecording()
+        await capture("/x", ts: 0.5)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+}

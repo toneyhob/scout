@@ -22,6 +22,7 @@ struct Row: Codable, Sendable {
     var op: String?             // GraphQL operationName (F-NET-17)
     var cat: String?            // api | image | analytics | ads | media | other (F-NET-11)
     var truncated: Bool?
+    var served: Bool?           // answered by the probe from a test's recorded data
     var screen: String?
     var vc: String?             // view controller instance of a "nav" row
 }
