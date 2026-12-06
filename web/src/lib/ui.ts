@@ -69,6 +69,25 @@ export function joinRun(
   return { rows, stale }
 }
 
+export type StepNode = 'number' | 'pending' | 'playing' | 'passed' | 'unsettled' | 'failed' | 'skipped'
+
+/** A step's timeline node: its number with no run, else its result in the run. `current` marks the step being played. */
+export function stepNode(result: RunStep | undefined, hasRun: boolean, current = false): StepNode {
+  if (!hasRun) return 'number'
+  if (!result) return 'pending'
+  switch (result.status) {
+    case 'pending': return current ? 'playing' : 'pending'
+    case 'passed': return result.settled ? 'passed' : 'unsettled'
+    case 'failed': return 'failed'
+    case 'skipped': return 'skipped'
+  }
+}
+
+/** The recording banner: the app relaunches first, then QA uses it in Simulator. */
+export function recordingText(connected: boolean): string {
+  return connected ? 'กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย' : 'กำลังเปิดแอป…'
+}
+
 /** Takes the newest `limit` runs from a newest-first list and returns them oldest first. */
 export function historyOrder(runs: RunSummary[], limit = 20): RunSummary[] {
   return runs.slice(0, limit).reverse()

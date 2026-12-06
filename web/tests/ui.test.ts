@@ -7,6 +7,8 @@ import {
   testBadge,
   tabBadge,
   joinRun,
+  stepNode,
+  recordingText,
   historyOrder,
   initialTheme,
 } from '../src/lib/ui.ts'
@@ -117,6 +119,24 @@ test('joinRun', () => {
   const extra = joinRun(steps, run(['a', 'b', 'c', 'x']))
   assert.equal(extra.stale, true)
   assert.deepEqual(extra.rows.map((r) => r.step.id), ['a', 'b', 'c'])
+})
+
+test('stepNode', () => {
+  const rs = (status: RunStep['status'], settled = true): RunStep => ({ ...runStep('a'), status, settled })
+  assert.equal(stepNode(undefined, false), 'number')
+  assert.equal(stepNode(rs('passed'), false), 'number')
+  assert.equal(stepNode(undefined, true), 'pending')
+  assert.equal(stepNode(rs('pending'), true), 'pending')
+  assert.equal(stepNode(rs('pending'), true, true), 'playing')
+  assert.equal(stepNode(rs('passed'), true), 'passed')
+  assert.equal(stepNode(rs('passed', false), true), 'unsettled')
+  assert.equal(stepNode(rs('failed'), true, true), 'failed')
+  assert.equal(stepNode(rs('skipped'), true), 'skipped')
+})
+
+test('recordingText', () => {
+  assert.equal(recordingText(true), 'กำลังบันทึก — ใช้แอปในหน้าต่าง Simulator ได้เลย')
+  assert.equal(recordingText(false), 'กำลังเปิดแอป…')
 })
 
 test('historyOrder', () => {

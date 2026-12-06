@@ -56,6 +56,8 @@
   --seg-hover: rgba(255, 255, 255, 0.6);
   --seg-on-shadow: 0 1px 2px rgba(0, 16, 60, 0.08);
   --shadow-pop: 0 8px 24px rgba(0, 16, 60, 0.18);
+  /* Behind a modal (the image viewer). */
+  --scrim: rgba(0, 16, 60, 0.55);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%234a5680' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   /* Names the components already use, resolving to the semantic tokens. */
@@ -130,6 +132,7 @@
   --seg-hover: rgba(255, 255, 255, 0.06);
   --seg-on-shadow: none;
   --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --scrim: rgba(0, 0, 0, 0.65);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23a3abc8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   --ink-050: var(--surface-raised);
@@ -190,6 +193,9 @@ h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-3); }
 .btn.sm { height: 36px; padding: 0 12px; font-size: 12px; border-radius: var(--radius-md); }
 .btn.primary { border: 0; background: var(--accent); color: var(--on-accent); font-weight: 500; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
+/* Record: a red dot and an error-coloured outline (UI Tests header and empty timeline). */
+.btn.rec-btn { display: inline-flex; align-items: center; gap: 6px; border-color: var(--err-fg); color: var(--err-fg); }
+.btn.rec-btn:hover:not(:disabled) { border-color: var(--err-fg); background: var(--err-bg); }
 
 .field {
   height: 40px;
