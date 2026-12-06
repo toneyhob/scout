@@ -20,7 +20,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Copy as cURL, and Export HAR to open in Proxyman or Charles
 - Screen separators: each request sits under the screen that made it (the boundary comes from `viewWillAppear`, the name from Firebase `screen_view`)
 - Pause, and show errors only
-- One toolbar, then three columns: hosts, the request list, and the details of the selected request
+- One toolbar, then up to three columns: hosts, the request list, and the details of the selected request (shown once a request is selected)
 
 **Firebase Events**
 - A timeline of the events the app logs with `logEvent`, with their parameters
@@ -28,7 +28,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - The latest User ID, user properties and default parameters the app set
 - A separator wherever the app calls `resetAnalyticsData` (for example on logout)
 - Filter by event name, search, and Export JSON
-- The same three columns: event names, the timeline, and the parameters of the selected event
+- The same layout of up to three columns: event names, the timeline, and the parameters of the selected event (shown once an event is selected)
 
 **UI Tests (recording and replay, tvOS)**
 - A "UI Tests" tab (UI Tests) where you create a test with "+ Test ใหม่" (New test), press "● บันทึก" (Record), use the app, and press "■ หยุดบันทึก" (Stop recording)
