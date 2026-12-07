@@ -163,6 +163,8 @@ cd web && npm install && npm run build && cd ..   # web UI → web/dist
 scripts/package.sh                                # release build of the npm package → dist/*.tgz
 ```
 
+Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches `let version` in `Sources/Host/main.swift` runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds the package, stages it on npm with provenance and creates the GitHub Release from the Changelog below. The new version goes live on npm once it is approved under Staged Packages on npmjs.com.
+
 ## Using it with your app
 
 - The app must be built for the Simulator (arm64). Real devices are not supported: they don't allow a dylib to be injected this way.
@@ -191,6 +193,7 @@ Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS
 ### 0.2.2
 
 - The npm page links to this GitHub repository (source, docs and issues)
+- Published from GitHub Actions with npm provenance
 
 ### 0.2.1
 

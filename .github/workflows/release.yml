@@ -1,0 +1,52 @@
+name: Release
+
+# Pushing a tag vX.Y.Z builds the npm package on macOS, stages it on npm with
+# provenance (npm trusted publishing: no token) and creates the GitHub Release
+# from that version's Changelog entry in README.md. The staged version goes live
+# once a maintainer approves it on npmjs.com (Staged Packages) with 2FA.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write # create the GitHub Release
+  id-token: write # npm trusted publishing (stage publish only) and provenance
+
+jobs:
+  release:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag matches the version
+        run: |
+          version=$(sed -n 's/^let version = "\([^"]*\)".*/\1/p' Sources/Host/main.swift)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Sources/Host/main.swift"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build the package
+        run: scripts/package.sh
+
+      - name: Stage on npm
+        # npm stage needs npm 11.15 or later; it packs the current directory.
+        working-directory: dist/npm
+        run: npm stage publish --access public --provenance
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## What's new"
+            echo
+            awk -v h="### $VERSION" '$0 == h { f = 1; next } f && /^##/ { exit } f' README.md | sed '/./,$!d'
+            echo "## Install"
+            echo
+            echo '```bash'
+            echo "npx @toneyhob/scout@$VERSION run"
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "SCOUT $VERSION" --notes-file notes.md --latest
