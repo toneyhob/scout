@@ -188,6 +188,10 @@ Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS
 
 ## Changelog
 
+### 0.2.2
+
+- The npm page links to this GitHub repository (source, docs and issues)
+
 ### 0.2.1
 
 - The package now includes the SIL Open Font License for the bundled fonts (IBM Plex Sans Thai and JetBrains Mono), in `licenses/`

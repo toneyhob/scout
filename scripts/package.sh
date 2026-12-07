@@ -50,7 +50,10 @@ cat > "$OUT/package.json" <<JSON
   "files": ["bin", "share", "licenses"],
   "os": ["darwin"],
   "cpu": ["arm64"],
-  "license": "MIT"
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/toneyhob/scout.git" },
+  "homepage": "https://github.com/toneyhob/scout#readme",
+  "bugs": { "url": "https://github.com/toneyhob/scout/issues" }
 }
 JSON
 
@@ -66,6 +69,8 @@ npx $NAME run          # or: npm i -g $NAME && scout run
 SCOUT opens http://127.0.0.1:7420 in your browser (add --no-open to skip). Pick a simulator and an app, and launch it through SCOUT.
 
 Requires a Mac with Apple silicon and Xcode with the tvOS or iOS Simulator. Run \`scout help\` for all commands.
+
+Documentation, source and issues: https://github.com/toneyhob/scout
 
 SCOUT is MIT licensed. The bundled fonts, IBM Plex Sans Thai and JetBrains Mono, are under the SIL Open Font License 1.1: see \`licenses/\`.
 MD
