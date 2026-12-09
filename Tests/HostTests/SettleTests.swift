@@ -34,7 +34,11 @@ final class FakeSettleSignals: SettleSignals, @unchecked Sendable {
     private var asked = 0
     private var _inFlight = 0
     private var _focusTime: Double?
-    var idleFn: (@Sendable () -> IdleReport?)?
+    private var _idleFn: (@Sendable () -> IdleReport?)?
+    var idleFn: (@Sendable () -> IdleReport?)? {
+        get { lock.withLock { _idleFn } }
+        set { lock.withLock { _idleFn = newValue } }
+    }
 
     init(idle: [IdleReport?] = [IdleReport(timers: 0, animations: 0, loads: 0)]) { script = idle }
 
@@ -133,6 +137,17 @@ final class SettleTests: XCTestCase {
         XCTAssertEqual(r.reason, .appBusy)
     }
 
+    func testRequestStartingDuringTheStableForWaitPreventsTheCapture() async {
+        let signals = self.signals!
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            signals.set(inFlight: 1)
+        }
+        let r = await settle(frames: [1, 1], deadline: 0.4)
+        XCTAssertFalse(r.settled)
+        XCTAssertEqual(shots.calls, 1)
+    }
+
     func testFailedCaptureIsNotAMatch() async {
         let r = await settle(frames: [1, 1, 1], failOn: [2])
         XCTAssertTrue(r.settled); XCTAssertEqual(shots.calls, 3)
@@ -162,8 +177,10 @@ final class SettleTests: XCTestCase {
         signals.set(inFlight: 1)
         let task = Task { await settle(frames: [1], deadline: 30) }
         try? await Task.sleep(for: .milliseconds(100))
+        let cancelledAt = Date()
         task.cancel()
         let r = await task.value
+        XCTAssertLessThan(Date().timeIntervalSince(cancelledAt), 1)
         XCTAssertEqual(r.reason, .appBusy); XCTAssertTrue(r.image)
     }
 

@@ -163,7 +163,10 @@ actor Hub {
             waiter.resume(returning: AXSnapshot(nodes: nodes, focus: focus))
         case "idle.report":
             guard let reqId = d["reqId"]?.string, let waiter = idleWaiters.removeValue(forKey: reqId) else { break }
-            func count(_ key: String) -> Int { Int(d[key]?.number ?? 0) }
+            func count(_ key: String) -> Int {
+                let n = d[key]?.number ?? 0
+                return n.isFinite ? Int(min(max(n, 0), Double(Int32.max))) : 0
+            }
             waiter.resume(returning: IdleReport(timers: count("timers"), animations: count("animations"), loads: count("loads")))
         case "focus.changed":
             lastFocus[m.udid] = m.ts
@@ -318,7 +321,7 @@ actor Hub {
             idleWaiters[reqId] = cont
             guard send(udid: udid, bundleId: bundleId, type: "cmd.idle",
                        data: .object(["reqId": .string(reqId), "horizon": .number(horizon)])) else {
-                idleWaiters.removeValue(forKey: reqId)?.resume(returning: nil)
+                idleWaiters.removeValue(forKey: reqId)?.resume(returning: .noAnswer)
                 return
             }
             Task {

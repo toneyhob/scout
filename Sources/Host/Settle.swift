@@ -78,6 +78,10 @@ struct Settler: Sendable {
                 let wait = last.at + settings.stableFor - now()
                 if wait > 0 { try? await Task.sleep(for: .seconds(min(wait, max(deadline - now(), 0)))) }
                 if Task.isCancelled || now() >= deadline { break }
+                guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
+                    try? await Task.sleep(for: Self.poll)
+                    continue
+                }
             }
             let slot = last.map { 1 - $0.slot } ?? 0
             let at = now()
