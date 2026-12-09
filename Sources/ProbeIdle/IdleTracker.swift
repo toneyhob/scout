@@ -20,19 +20,24 @@ public final class IdleTracker: @unchecked Sendable {
 
     public func track(_ timer: Timer) {
         lock.lock(); defer { lock.unlock() }
-        timers[ObjectIdentifier(timer)] = WeakTimer(timer: timer, firstFire: timer.fireDate)
+        let key = ObjectIdentifier(timer)
+        // Added again (e.g. in another mode): keep the first fire date already recorded.
+        if timers[key]?.timer === timer { return }
+        timers[key] = WeakTimer(timer: timer, firstFire: timer.fireDate)
     }
 
     /// Live, valid timers that have not fired yet and are due by `now + horizon`; overdue ones count too.
     /// Repeating timers count only until their first fire: Combine's `debounce` on a run loop uses
     /// repeating timers it invalidates on restart or after they fire, while a clock stops counting after one tick.
+    /// A one-shot timer whose fire date was moved later (a hand-rolled debounce) still counts.
+    /// Known gap: a repeating timer re-armed with `setFireDate:` looks fired and stops counting.
     /// Drops dead, invalid and already-fired entries.
     public func pendingTimers(now: Date, horizon: TimeInterval) -> Int {
         lock.lock(); defer { lock.unlock() }
         let limit = now.addingTimeInterval(horizon)
         var count = 0
         for (key, entry) in timers {
-            guard let t = entry.timer, t.isValid, t.fireDate <= entry.firstFire else { timers[key] = nil; continue }
+            guard let t = entry.timer, t.isValid, t.timeInterval == 0 || t.fireDate <= entry.firstFire else { timers[key] = nil; continue }
             if t.fireDate <= limit { count += 1 }
         }
         return count

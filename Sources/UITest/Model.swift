@@ -170,7 +170,7 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var focusRecheck: Double = 15
     /// How long consecutive frames must match before the screen counts as settled.
     public var stableFor: Double = 0.4
-    /// One-shot app timers due within this many seconds keep the step from settling.
+    /// App timers due within this many seconds keep the step from settling.
     public var idleHorizon: Double = 1.5
     /// URL substrings that are not counted as in flight.
     public var waitIgnore: [String] = []

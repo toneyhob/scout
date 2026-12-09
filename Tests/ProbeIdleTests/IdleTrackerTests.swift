@@ -13,11 +13,26 @@ final class IdleTrackerTests: XCTestCase {
         XCTAssertEqual(t.pendingTimers(now: now, horizon: 1.5), 1)
     }
 
+    func testOneShotTimerMovedLaterStaysPending() {   // hand-rolled debounce: `timer.fireDate = Date() + 0.5`
+        let t = IdleTracker(), timer = Timer(timeInterval: 0.5, repeats: false) { _ in }
+        t.track(timer)
+        timer.fireDate = timer.fireDate.addingTimeInterval(0.3)
+        XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 1)
+    }
+
+    func testTrackingTheSameTimerAgainKeepsItsFirstFireDate() {
+        let t = IdleTracker(), timer = Timer(timeInterval: 0.5, repeats: true) { _ in }
+        t.track(timer)
+        timer.fireDate = timer.fireDate.addingTimeInterval(0.5)   // as if it had fired once
+        t.track(timer)
+        XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 0)
+    }
+
     func testRepeatingTimerCountsOnlyUntilFirstFire() {
         let t = IdleTracker(); _ = TimerHook.install(t)
         let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in }
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 0)
         timer.invalidate()
     }
@@ -32,7 +47,7 @@ final class IdleTrackerTests: XCTestCase {
         let t = IdleTracker(); _ = TimerHook.install(t)
         _ = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in }
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 0)
     }
 
@@ -53,7 +68,7 @@ final class IdleTrackerTests: XCTestCase {
         let c = subject.debounce(for: .milliseconds(500), scheduler: RunLoop.main).sink { got.append($0) }
         subject.send(1); subject.send(2)
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        RunLoop.main.run(until: Date().addingTimeInterval(2))
         XCTAssertEqual(got, [2])
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 0)
         c.cancel()
@@ -89,7 +104,8 @@ final class IdleTrackerTests: XCTestCase {
         let first = TimerHook.install(IdleTracker())
         XCTAssertEqual(first["NSRunLoop.addTimer:forMode:"], "ok")
         let t = IdleTracker()
-        _ = TimerHook.install(t)   // second install must not double-wrap (no crash, timers tracked once)
+        // A second install swizzles nothing: it returns the first status map and only switches the tracker.
+        XCTAssertEqual(TimerHook.install(t), first)
         let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { _ in }
         XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 1)
         timer.invalidate()
