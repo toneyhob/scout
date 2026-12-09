@@ -54,6 +54,7 @@ export const common = {
   'common.checkFocusIs': { en: 'Focus is on {target}', th: 'โฟกัสอยู่ที่ {target}' },
   'common.checkApiCalled': { en: 'Calls API {api}', th: 'เรียก API {api}' },
   'common.checkNoApiErrors': { en: 'No API errors', th: 'ไม่มี API error' },
+  'common.checkApiMatches': { en: 'APIs match the recording', th: 'API ตรงกับตอนบันทึก' },
   'common.checkEventSent': { en: 'Sends event {event}', th: 'ส่ง event {event}' },
 
   'common.rerecordAll': { en: 'All steps will be replaced', th: 'step ทั้งหมดจะถูกแทนที่' },

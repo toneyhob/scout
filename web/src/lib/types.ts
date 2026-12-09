@@ -132,7 +132,7 @@ export interface Step {
   checks?: Check[]
 }
 
-export type CheckKind = 'textIs' | 'textContains' | 'visible' | 'focusIs' | 'apiCalled' | 'noApiErrors' | 'eventSent'
+export type CheckKind = 'textIs' | 'textContains' | 'visible' | 'focusIs' | 'apiCalled' | 'noApiErrors' | 'eventSent' | 'apiMatchesRecording'
 
 export interface Check {
   /** `c-` + 8 hex; empty when sent for the Host to assign. */
@@ -180,6 +180,8 @@ export interface StepScreen {
   focused: StepTarget | null
   requests: RunRequest[]
   events: RunEvent[]
+  /** When the screen settled, same clock as `RunRequest.ts`. */
+  settledAt?: number | null
 }
 
 /** Replay tuning, in seconds. Missing in tests written before replay existed. */
@@ -193,6 +195,8 @@ export interface TestSettings {
   waitIgnore: string[]
   /** Endpoint keys answered from the recorded data; the rest call the real API. */
   mockEndpoints: string[]
+  /** Endpoint key -> true is always background, false is never; the rest follow the Host's rule. */
+  backgroundOverrides?: Record<string, boolean>
   /** Host prefixes never recorded or answered; empty means the Host's defaults. */
   dataExcludeHosts?: string[]
   /** Query parameters left out when matching; empty means the Host's defaults. */
@@ -275,6 +279,26 @@ export interface RunRequest {
   durationMs?: number
   /** Answered from the test's recorded data. */
   served?: boolean
+  /** Start time, same clock as `StepScreen.settledAt`. */
+  ts?: number
+}
+
+/** A step's APIs against the recording; each entry is an endpoint key. */
+export interface ApiDiff {
+  extra: string[]
+  missing: string[]
+  background: string[]
+  /** False when the recording has no settle time, so the whole window was compared. */
+  cut: boolean
+}
+
+/** What happened while the app opened, before step 1. */
+export interface RunLaunch {
+  requests: RunRequest[]
+  events: string[]
+  dataMisses: RunRequest[]
+  settledAt?: number
+  api?: ApiDiff
 }
 
 export interface RunStep {
@@ -293,6 +317,8 @@ export interface RunStep {
   checks?: CheckResult[]
   /** Recorded mode: calls the recorded data did not answer that then failed on the real API. */
   dataMisses?: RunRequest[]
+  settledAt?: number
+  api?: ApiDiff
 }
 
 export interface RunSummary {
@@ -318,6 +344,7 @@ export interface TestRun {
   finishedAt?: number
   status: RunStatus
   error?: string
+  launch?: RunLaunch
   steps: RunStep[]
 }
 

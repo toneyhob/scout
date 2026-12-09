@@ -1,13 +1,14 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { api } from '../lib/api'
+  import { apiRows, type ApiBucket } from '../lib/apidiff'
   import { t } from '../lib/i18n'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { joinRun, recordingText, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
-  import type { Check, CheckResult, RunStep, Step, TestRun, UITestCase } from '../lib/types'
+  import type { Check, CheckResult, RunRequest, RunStep, Step, TestRun, UITestCase } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
   import Icon from './Icon.svelte'
   import ShotViewer from './ShotViewer.svelte'
@@ -140,24 +141,48 @@
 <svelte:window onkeydown={onwindowkey} onpointerdown={onwindowpointer} />
 
 <!-- API calls only: the step's Firebase events are analytics noise here (eventSent checks still show theirs). -->
-{#snippet traffic(result: RunStep)}
-  {#if result.requests.length}
+{#snippet apiLine(r: RunRequest, extra = false)}
+  <li>{#if extra}<span class="chip err api-tag">{t('uitests.apiExtra')}</span>{/if}{r.method ?? ''} {r.path ?? r.op ?? ''} {r.status ?? r.error ?? ''}</li>
+{/snippet}
+
+{#snippet traffic(b: ApiBucket & { dataMisses?: RunRequest[]; played: boolean })}
+  {@const rows = apiRows(b)}
+  {@const compared = rows.filter((x) => x.mark === null || x.mark === 'extra')}
+  {@const background = rows.filter((x) => x.mark === 'background')}
+  {@const after = rows.filter((x) => x.mark === 'after')}
+  {@const missing = b.api?.missing ?? []}
+  {#if b.requests.length || missing.length}
     <details class="traffic">
-      <summary class="small muted">API {result.requests.length}</summary>
+      <summary class="small muted">API {b.requests.length}</summary>
       <ul class="mono">
-        {#each result.requests as r}
-          <li>{r.method ?? ''} {r.path ?? r.op ?? ''} {r.status ?? r.error ?? ''}</li>
-        {/each}
+        {#each compared as x}{@render apiLine(x.r, x.mark === 'extra')}{/each}
+        {#each missing as key}<li><span class="chip err api-tag">{t('uitests.apiMissing')}</span>{key}</li>{/each}
       </ul>
+      {#if background.length}
+        <p class="small muted api-head">{t('uitests.apiBackground')}</p>
+        <ul class="mono">{#each background as x}{@render apiLine(x.r)}{/each}</ul>
+      {/if}
+      {#if after.length}
+        <p class="small muted api-head">{t('uitests.apiAfterSettle')}</p>
+        <ul class="mono">{#each after as x}{@render apiLine(x.r)}{/each}</ul>
+      {/if}
     </details>
-  {:else if result.status === 'passed' || result.status === 'failed'}
+  {:else if b.played}
     <p class="small muted no-api">{t('uitests.noApiCalls')}</p>
   {/if}
-  {#if result.dataMisses?.length}
+  {#if b.played}
+    {#if !b.api}
+      <p class="small muted no-api">{t('uitests.apiNoBaseline')}</p>
+    {:else}
+      {#if !b.api.extra.length && !b.api.missing.length}<p class="small muted no-api">{t('uitests.apiSame')}</p>{/if}
+      {#if b.api.cut === false}<p class="small muted no-api">{t('uitests.apiNoCut')}</p>{/if}
+    {/if}
+  {/if}
+  {#if b.dataMisses?.length}
     <div class="note warn misses">
       <strong>{t('uitests.dataMiss')}</strong>
       <ul class="mono">
-        {#each result.dataMisses as r}
+        {#each b.dataMisses as r}
           <li>{r.method ?? ''} {r.host ?? ''}{r.path ?? ''} {r.status ?? r.error ?? ''}</li>
         {/each}
       </ul>
@@ -191,6 +216,13 @@
   {/if}
   {#if joined.stale}
     <p class="small muted stale">{t('uitests.stale')}</p>
+  {/if}
+
+  {#if shown?.launch}
+    <div class="launch">
+      <strong class="small">{t('uitests.launchBucket')}</strong>
+      {@render traffic({ ...shown.launch, played: true })}
+    </div>
   {/if}
 
   {#if rows.length}
@@ -266,7 +298,7 @@
               </div>
             {/if}
 
-            {#if result && !failed}{@render traffic(result)}{/if}
+            {#if result && !failed}{@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}{/if}
 
             {#if saved}
               <div class="acts">
@@ -290,7 +322,7 @@
                   <div>{t('uitests.actual')} <span class="mono">{cr.actual}</span></div>
                 </div>
               {/each}
-              {@render traffic(result)}
+              {@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}
               {#if result.status === 'failed'}
                 <div class="fail-btns">
                   {#if shown && result.screenshot}
@@ -417,6 +449,9 @@
 
   .traffic summary { cursor: pointer; width: fit-content; }
   .no-api { margin: 0; }
+  .api-head { margin: 6px 0 0; }
+  .api-tag { margin-right: 6px; }
+  .launch { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
   .misses { margin-top: 6px; font-size: 12px; }
   .misses ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; }
   .traffic ul { margin: 4px 0 0; padding-left: 16px; word-break: break-all; color: var(--text-1b); }

@@ -138,6 +138,7 @@ export function describeCheck(c: Check): string {
     case 'apiCalled': return t('common.checkApiCalled', { api: c.api ?? '' })
     case 'noApiErrors': return t('common.checkNoApiErrors')
     case 'eventSent': return t('common.checkEventSent', { event: eventText(c.event ?? '', c.params) })
+    case 'apiMatchesRecording': return t('common.checkApiMatches')
   }
 }
 
