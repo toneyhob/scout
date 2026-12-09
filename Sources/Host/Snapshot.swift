@@ -82,4 +82,11 @@ enum Snapshot {
         }
         return Result(width: w, height: h, diffPixels: diff, maxDeltaE: maxE, compareMs: Date().timeIntervalSince(t0) * 1000)
     }
+
+    /// Whether two frames show the same screen: fewer than 0.01 % of pixels differ. Anything
+    /// unreadable or of a different size is not a match.
+    static func framesMatch(_ a: URL, _ b: URL) -> Bool {
+        guard let r = try? compare(a, b) else { return false }
+        return r.diffPercent < 0.01
+    }
 }

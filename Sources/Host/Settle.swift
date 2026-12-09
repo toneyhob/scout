@@ -1,4 +1,5 @@
 import Foundation
+import UITest
 
 /// What the app still has pending, as the probe counts it (`idle.report`).
 struct IdleReport: Sendable, Equatable {
@@ -11,4 +12,111 @@ struct IdleReport: Sendable, Equatable {
     var isIdle: Bool { answered && timers == 0 && animations == 0 && loads == 0 }
 
     static let noAnswer = IdleReport(timers: 0, animations: 0, loads: 0, answered: false)
+}
+
+/// What the Settler reads from the Hub.
+protocol SettleSignals: Sendable {
+    func inFlight(udid: String, ignoring: [String]) async -> Int
+    func lastFocusChange(udid: String) async -> Double?
+    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport?
+}
+
+extension Hub: SettleSignals {
+    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? {
+        await idleReport(udid: udid, bundleId: bundleId, horizon: horizon, timeout: .milliseconds(500))
+    }
+}
+
+struct SettleResult: Sendable, Equatable {
+    var settled: Bool
+    var reason: SettleReason?
+    /// Unix seconds when two frames matched; nil when the step did not settle.
+    var settledAt: Double?
+    /// `url` holds the last captured frame.
+    var image: Bool
+}
+
+/// Waits until the app is idle, then until two frames taken at least `stableFor` apart match.
+struct Settler: Sendable {
+    let signals: SettleSignals
+    let shots: Screenshotter
+    let now: @Sendable () -> Double
+    let match: @Sendable (URL, URL) -> Bool
+
+    init(signals: SettleSignals, shots: Screenshotter,
+         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
+         match: @escaping @Sendable (URL, URL) -> Bool = Snapshot.framesMatch) {
+        self.signals = signals
+        self.shots = shots
+        self.now = now
+        self.match = match
+    }
+
+    private static let poll = Duration.milliseconds(50)
+
+    /// Settles the screen of `bundleId` on `udid`. The last frame is left at `url` (when given), also
+    /// when the step did not settle by `deadline` or the task was cancelled.
+    func settledFrame(udid: String, bundleId: String, to url: URL?, after: Double, deadline: Double,
+                      settings: TestSettings) async -> SettleResult {
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent("scout-settle-\(UUID().uuidString)")
+        try? fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: scratch) }
+        let slots = [scratch.appendingPathComponent("a.png"), scratch.appendingPathComponent("b.png")]
+
+        var last: (slot: Int, at: Double)?
+        var cleared = false
+        var settledAt: Double?
+
+        while !Task.isCancelled, now() < deadline {
+            guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
+                try? await Task.sleep(for: Self.poll)
+                continue
+            }
+            cleared = true
+            if let last {
+                let wait = last.at + settings.stableFor - now()
+                if wait > 0 { try? await Task.sleep(for: .seconds(min(wait, max(deadline - now(), 0)))) }
+                if Task.isCancelled || now() >= deadline { break }
+            }
+            let slot = last.map { 1 - $0.slot } ?? 0
+            let at = now()
+            guard await capture(udid: udid, to: slots[slot]) else {
+                try? await Task.sleep(for: Self.poll)
+                continue
+            }
+            if let prev = last, match(slots[prev.slot], slots[slot]) {
+                last = (slot, at)
+                settledAt = now()
+                break
+            }
+            last = (slot, at)
+        }
+
+        if last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
+        var image = false
+        if let url, let last {
+            try? fm.removeItem(at: url)
+            image = (try? fm.moveItem(at: slots[last.slot], to: url)) != nil
+        }
+        if let settledAt { return SettleResult(settled: true, reason: nil, settledAt: settledAt, image: image) }
+        return SettleResult(settled: false, reason: cleared ? .screenMoving : .appBusy, settledAt: nil, image: image)
+    }
+
+    private func gateClear(udid: String, bundleId: String, after: Double, settings: TestSettings) async -> Bool {
+        guard await signals.inFlight(udid: udid, ignoring: settings.waitIgnore) == 0 else { return false }
+        let focus = await signals.lastFocusChange(udid: udid) ?? 0
+        guard now() - max(focus, after) >= settings.quiet else { return false }
+        guard let report = await signals.idleReport(udid: udid, bundleId: bundleId, horizon: settings.idleHorizon) else {
+            return true
+        }
+        return report.isIdle
+    }
+
+    private func capture(udid: String, to url: URL) async -> Bool {
+        try? FileManager.default.removeItem(at: url)
+        do { try await shots.capture(udid: udid, to: url) } catch { return false }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        return size > 0
+    }
 }

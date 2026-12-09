@@ -1,0 +1,193 @@
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+import UITest
+@testable import Host
+
+/// Writes `frames[i]` as a one-byte file on the i-th call (the last one repeats); throws on the 1-based calls in `failOn`.
+final class FrameShots: Screenshotter, @unchecked Sendable {
+    private let lock = NSLock()
+    private let frames: [UInt8]
+    private let failOn: Set<Int>
+    private var _times: [Double] = []
+    init(frames: [UInt8], failOn: Set<Int> = []) {
+        self.frames = frames
+        self.failOn = failOn
+    }
+    var calls: Int { lock.withLock { _times.count } }
+    var times: [Double] { lock.withLock { _times } }
+    func capture(udid: String, to url: URL) async throws {
+        let n = lock.withLock { () -> Int in
+            _times.append(Date().timeIntervalSince1970)
+            return _times.count
+        }
+        if failOn.contains(n) { throw NSError(domain: "test", code: 1) }
+        try Data([frames[min(n - 1, frames.count - 1)]]).write(to: url)
+    }
+}
+
+/// Scripted settle signals: `idle` answers in order (the last repeats) unless `idleFn` is set.
+final class FakeSettleSignals: SettleSignals, @unchecked Sendable {
+    private let lock = NSLock()
+    private var script: [IdleReport?]
+    private var asked = 0
+    private var _inFlight = 0
+    private var _focusTime: Double?
+    var idleFn: (@Sendable () -> IdleReport?)?
+
+    init(idle: [IdleReport?] = [IdleReport(timers: 0, animations: 0, loads: 0)]) { script = idle }
+
+    func set(inFlight: Int) { lock.withLock { _inFlight = inFlight } }
+    func set(focusTime: Double?) { lock.withLock { _focusTime = focusTime } }
+
+    func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
+    func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
+    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? {
+        if let idleFn { return idleFn() }
+        return lock.withLock {
+            defer { asked += 1 }
+            return script[min(asked, script.count - 1)]
+        }
+    }
+}
+
+final class SettleTests: XCTestCase {
+    private var url: URL!
+    private var shots: FrameShots!
+    private var signals: FakeSettleSignals!
+    private let s = TestSettings(stepTimeout: 1, quiet: 0.02, stableFor: 0.1, idleHorizon: 1.5)
+
+    override func setUp() {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("settle-\(UUID().uuidString).png")
+        signals = FakeSettleSignals()
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: url) }
+
+    private func clock() -> Double { Date().timeIntervalSince1970 }
+
+    private func settle(frames: [UInt8], failOn: Set<Int> = [], idle: [IdleReport?]? = nil,
+                        deadline: Double = 1) async -> SettleResult {
+        shots = FrameShots(frames: frames, failOn: failOn)
+        if let idle { signals = FakeSettleSignals(idle: idle) }
+        let settler = Settler(signals: signals, shots: shots,
+                              match: { (try? Data(contentsOf: $0)) == (try? Data(contentsOf: $1)) })
+        return await settler.settledFrame(udid: "U", bundleId: "b", to: url, after: clock(),
+                                          deadline: clock() + deadline, settings: s)
+    }
+
+    func testSettlesWhenIdleAndTwoFramesMatch() async throws {
+        let r = await settle(frames: [1, 1], idle: [IdleReport(timers: 0, animations: 0, loads: 0)])
+        XCTAssertTrue(r.settled); XCTAssertNil(r.reason); XCTAssertNotNil(r.settledAt)
+        XCTAssertEqual(shots.calls, 2)
+        XCTAssertEqual(try Data(contentsOf: url), Data([1]))
+    }
+
+    func testPendingDebounceDelaysFirstFrame() async {
+        let busyUntil = clock() + 0.3
+        signals.idleFn = { Date().timeIntervalSince1970 < busyUntil
+            ? IdleReport(timers: 1, animations: 0, loads: 0) : IdleReport(timers: 0, animations: 0, loads: 0) }
+        let r = await settle(frames: [2, 2])
+        XCTAssertTrue(r.settled)
+        XCTAssertGreaterThanOrEqual(shots.times[0], busyUntil)
+    }
+
+    func testFramesAreAtLeastStableForApart() async {
+        _ = await settle(frames: [1, 2, 2])
+        XCTAssertGreaterThanOrEqual(shots.times[1] - shots.times[0], 0.1)
+        XCTAssertGreaterThanOrEqual(shots.times[2] - shots.times[1], 0.1)
+    }
+
+    func testChangedFrameBecomesTheReference() async throws {
+        let r = await settle(frames: [1, 2, 2])
+        XCTAssertTrue(r.settled); XCTAssertEqual(shots.calls, 3)
+        XCTAssertEqual(try Data(contentsOf: url), Data([2]))
+    }
+
+    func testScreenMovingAtDeadline() async {
+        let r = await settle(frames: [1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2], deadline: 0.5)
+        XCTAssertFalse(r.settled); XCTAssertEqual(r.reason, .screenMoving)
+        XCTAssertTrue(r.image); XCTAssertNil(r.settledAt)
+    }
+
+    func testAppBusyAtDeadlineStillKeepsAFrame() async {
+        signals.set(inFlight: 1)
+        let r = await settle(frames: [1], deadline: 0.3)
+        XCTAssertEqual(r.reason, .appBusy); XCTAssertEqual(shots.calls, 1); XCTAssertTrue(r.image)
+    }
+
+    func testOldProbeFallsBackToNetworkAndFocus() async {
+        let r = await settle(frames: [1, 1], idle: [nil])
+        XCTAssertTrue(r.settled)
+    }
+
+    func testUnansweredIdleCountsAsBusy() async {
+        let r = await settle(frames: [1, 1], idle: [.noAnswer], deadline: 0.3)
+        XCTAssertEqual(r.reason, .appBusy)
+    }
+
+    func testRecentFocusChangeHoldsTheGate() async {
+        signals.set(focusTime: clock() + 10)
+        let r = await settle(frames: [1, 1], deadline: 0.3)
+        XCTAssertEqual(r.reason, .appBusy)
+    }
+
+    func testFailedCaptureIsNotAMatch() async {
+        let r = await settle(frames: [1, 1, 1], failOn: [2])
+        XCTAssertTrue(r.settled); XCTAssertEqual(shots.calls, 3)
+    }
+
+    func testNilURLLeavesNoFiles() async {
+        let dir = FileManager.default.temporaryDirectory
+        func scratch() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("scout-settle-") }
+        }
+        let before = scratch()
+        shots = FrameShots(frames: [1, 1])
+        let settler = Settler(signals: signals, shots: shots,
+                              match: { (try? Data(contentsOf: $0)) == (try? Data(contentsOf: $1)) })
+        let r = await settler.settledFrame(udid: "U", bundleId: "b", to: nil, after: clock(),
+                                           deadline: clock() + 1, settings: s)
+        XCTAssertTrue(r.settled); XCTAssertFalse(r.image)
+        XCTAssertEqual(scratch(), before)
+    }
+
+    func testPastDeadlineCapturesOneFrame() async {
+        let r = await settle(frames: [1], deadline: -1)
+        XCTAssertFalse(r.settled); XCTAssertEqual(shots.calls, 1); XCTAssertTrue(r.image)
+    }
+
+    func testCancelledTaskStopsAtOnceWithAFrame() async {
+        signals.set(inFlight: 1)
+        let task = Task { await settle(frames: [1], deadline: 30) }
+        try? await Task.sleep(for: .milliseconds(100))
+        task.cancel()
+        let r = await task.value
+        XCTAssertEqual(r.reason, .appBusy); XCTAssertTrue(r.image)
+    }
+
+    private func png(_ size: Int, box: CGRect?) -> URL {
+        let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        if let box {
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            ctx.fill(box)
+        }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("frame-\(UUID().uuidString).png")
+        let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+        CGImageDestinationFinalize(dest)
+        addTeardownBlock { try? FileManager.default.removeItem(at: out) }
+        return out
+    }
+
+    func testFramesMatchToleratesOnePixelButNotABox() {
+        XCTAssertTrue(Snapshot.framesMatch(png(400, box: nil), png(400, box: CGRect(x: 0, y: 0, width: 1, height: 1))))
+        XCTAssertFalse(Snapshot.framesMatch(png(400, box: nil), png(400, box: CGRect(x: 10, y: 10, width: 40, height: 40))))
+        XCTAssertFalse(Snapshot.framesMatch(png(400, box: nil), png(300, box: nil)))
+    }
+}
