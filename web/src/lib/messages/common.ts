@@ -66,11 +66,5 @@ export const common = {
     th: 'เล่นนำไม่ผ่านที่ {step} — บันทึกต่อจากหน้าจอตอนนี้ได้เลย step {from} เป็นต้นไปจะถูกแทนที่',
   },
 
-  'common.dataRecorded': { en: 'Recorded', th: 'ที่บันทึกไว้' },
-  'common.dataReal': { en: 'Real', th: 'จริง' },
   'common.dataLaunch': { en: 'App launch', th: 'การเปิดแอป' },
-  'common.dataRealNote': {
-    en: 'This test plays on the real API — edits here take effect only when the test\'s "API data" setting is "Recorded"',
-    th: 'test นี้ใช้ข้อมูล API จริงอยู่ — ที่แก้ตรงนี้จะใช้ก็ต่อเมื่อตั้ง "ข้อมูล API" ในตั้งค่าของ test เป็น "ที่บันทึกไว้"',
-  },
 } satisfies Record<`common.${string}`, Entry>

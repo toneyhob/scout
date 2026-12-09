@@ -191,15 +191,13 @@ export interface TestSettings {
   focusRecheck: number
   /** URL substrings that are not counted as in flight. */
   waitIgnore: string[]
-  /** Missing means real. */
-  dataMode?: DataMode
+  /** Endpoint keys answered from the recorded data; the rest call the real API. */
+  mockEndpoints: string[]
   /** Host prefixes never recorded or answered; empty means the Host's defaults. */
   dataExcludeHosts?: string[]
   /** Query parameters left out when matching; empty means the Host's defaults. */
   volatileParams?: string[]
 }
-
-export type DataMode = 'real' | 'recorded'
 
 /** One recorded response as the data list shows it; `step` null is the app's launch. */
 export interface DataEntrySummary {
@@ -249,7 +247,8 @@ export interface TestSummary {
   stepCount: number
   updatedAt: number
   lastRun?: RunSummary
-  dataMode?: DataMode
+  /** Endpoints the test mocks. */
+  mockCount?: number
 }
 
 /** The recording in progress; `steps` are the live session steps, not yet saved into the test's list. */

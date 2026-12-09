@@ -1,6 +1,6 @@
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index.ts'
-import type { DataEntrySummary, DataMode, RunStep, RunSummary, Step, TestRun } from './types'
+import type { DataEntrySummary, RunStep, RunSummary, Step, TestRun, TestSettings } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
 export type MethodTone = 'get' | 'write' | 'neutral'
@@ -147,10 +147,6 @@ export function nodeGroup(traits: number): NodeGroup {
   return 'other'
 }
 
-export function dataModeText(mode?: DataMode): string {
-  return t(mode === 'recorded' ? 'common.dataRecorded' : 'common.dataReal')
-}
-
 /** Recorded entries grouped as the panel lists them: the launch first, then each step in order. Entries of steps
  *  the test no longer has are dropped; empty groups are left out. */
 export function groupEntries(entries: DataEntrySummary[], steps: { id: string }[]): { title: string; items: DataEntrySummary[] }[] {
@@ -211,7 +207,7 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
   return { text: out, ok: true }
 }
 
-/** Shown over the recorded data while the test plays on the real API, where edits here have no effect. */
-export function dataPanelNote(mode?: DataMode): string | null {
-  return mode === 'recorded' ? null : t('common.dataRealNote')
+/** What the Host applies to a test without settings. */
+export const DEFAULT_SETTINGS: TestSettings = {
+  stepTimeout: 10, quiet: 0.3, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [], mockEndpoints: [],
 }

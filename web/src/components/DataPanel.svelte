@@ -1,12 +1,14 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
-  import { dataPanelNote, entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
-  import type { DataEntrySummary, DataMode, RecordedEntry, Step } from '../lib/types'
+  import { entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
+  import { endpointKey, endpointsOf, isExcludedHost, setMocked } from '../lib/endpoint'
+  import { uitests as u } from '../lib/uitests.svelte'
+  import type { DataEntrySummary, RecordedEntry, UITestCase } from '../lib/types'
   import { HIGHLIGHT_LIMIT, highlightJson } from '../lib/format'
   import Icon from './Icon.svelte'
 
-  /** The recorded API data of one test: the list grouped by step, and an editor for the chosen response. */
+  /** The recorded API data of one test: which endpoints it mocks, the list grouped by step, and an editor for the chosen response. */
   let { bundleId, testId, name, locked, onchange, onclose }: {
     bundleId: string
     testId: string
@@ -19,8 +21,7 @@
   } = $props()
 
   let dlg = $state<HTMLDialogElement>()
-  let steps = $state<Step[]>([])
-  let mode = $state<DataMode | undefined>()
+  let test = $state<UITestCase | null>(null)
   let entries = $state<DataEntrySummary[]>([])
   let loaded = $state(false)
   let error = $state('')
@@ -30,7 +31,17 @@
   let saving = $state(false)
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
-  const groups = $derived(groupEntries(entries, steps))
+  const groups = $derived(groupEntries(entries, test?.steps ?? []))
+  const mocked = $derived(test?.settings?.mockEndpoints ?? [])
+  const excludeList = $derived(test?.settings?.dataExcludeHosts ?? [])
+  const endpoints = $derived(endpointsOf(entries))
+  const uses = $derived(new Map(endpoints.map((e) => [e.key, e.uses])))
+  /** Endpoints a switch can change; login and token hosts always use the real API. */
+  const switchable = $derived(
+    endpointsOf(entries.filter((e) => !isExcludedHost(e.host, excludeList))).map((e) => e.key),
+  )
+  const mockedCount = $derived(switchable.filter((k) => mocked.includes(k)).length)
+  const keyOf = (e: DataEntrySummary) => endpointKey(e.method, e.host, e.path, e.op)
   let area = $state<HTMLTextAreaElement>()
   let shade = $state<HTMLPreElement>()
   const colored = $derived(body.length <= HIGHLIGHT_LIMIT)
@@ -48,15 +59,25 @@
   async function load(b: string, id: string) {
     error = ''
     try {
-      const [t, items] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id)])
-      steps = t.steps
-      mode = t.settings?.dataMode
+      const [tc, items] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id)])
+      test = tc
       entries = items
     } catch (e) {
       error = message(e)
     } finally {
       loaded = true
     }
+  }
+
+  /** Mocks or un-mocks `keys`, then saves the test. */
+  async function mock(keys: string[], on: boolean) {
+    if (!test) return
+    saving = true
+    const next = await u.saveMockEndpoints(test, setMocked(mocked, keys, on))
+    saving = false
+    if (!next) return
+    test = next
+    onchange()
   }
 
   async function choose(e: DataEntrySummary) {
@@ -116,7 +137,13 @@
       <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
     </div>
     {#if error}<div class="note err" role="alert">{error}</div>{/if}
-    {#if loaded && entries.length && dataPanelNote(mode)}<div class="note warn">{dataPanelNote(mode)}</div>{/if}
+    {#if loaded && entries.length}
+      <div class="mockbar">
+        <span class="small">{t('uitests.mockCount', { n: mockedCount, m: switchable.length })}</span>
+        <button class="btn sm" onclick={() => mock(switchable, true)} disabled={locked || saving || mockedCount === switchable.length}>{t('uitests.mockAll')}</button>
+        <button class="btn sm" onclick={() => mock(switchable, false)} disabled={locked || saving || mockedCount === 0}>{t('uitests.realAll')}</button>
+      </div>
+    {/if}
     {#if loaded && !entries.length}
       <p class="empty muted">{t('uitests.dataEmpty')}</p>
     {:else if loaded}
@@ -127,7 +154,7 @@
               <h3 class="small muted">{g.title}</h3>
               <ul>
                 {#each g.items as e (e.id)}
-                  <li>
+                  <li class="item">
                     <button class="row" class:selected={chosen?.id === e.id} aria-current={chosen?.id === e.id ? 'true' : undefined}
                             onclick={() => choose(e)}>
                       <span class="pill mono {methodTone(e.method)}">{e.method}</span>
@@ -135,6 +162,15 @@
                       <span class="pill mono {statusTone(e.status)}">{e.status}</span>
                       {#if e.edited}<span class="pill neutral">{t('uitests.dataEdited')}</span>{/if}
                     </button>
+                    {#if isExcludedHost(e.host, excludeList)}
+                      <span class="lock" title={t('uitests.mockLocked')} aria-label={t('uitests.mockLocked')} role="img"><Icon name="lock" size={16} /></span>
+                    {:else}
+                      {@const key = keyOf(e)}
+                      {@const n = uses.get(key) ?? 0}
+                      {#if n > 1}<span class="small muted calls">{t('uitests.mockUses', { n })}</span>{/if}
+                      <button class="switch" role="switch" aria-checked={mocked.includes(key)} aria-label={t('uitests.mockSwitch')} title={key}
+                              disabled={locked || saving} onclick={() => mock([key], !mocked.includes(key))}><span class="knob"></span></button>
+                    {/if}
                   </li>
                 {/each}
               </ul>
@@ -160,7 +196,7 @@
             </label>
             <div class="btns">
               <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>{t('uitests.dataSave')}</button>
-              <button class="btn sm" onclick={remove} disabled={locked || saving}>{t('uitests.dataUseReal')}</button>
+              <button class="btn sm" onclick={remove} disabled={locked || saving}>{t('uitests.dataDelete')}</button>
             </div>
           {:else}
             <p class="pick muted small">{t('uitests.dataPick')}</p>
@@ -192,8 +228,22 @@
   .list { min-height: 0; overflow: auto; border-right: 1px solid var(--border); padding-right: 8px; }
   h3 { margin: 8px 0 4px; font-weight: 600; }
   ul { margin: 0; padding: 0; list-style: none; }
+  .mockbar { display: flex; align-items: center; gap: 8px; }
+  .mockbar span { flex: 1; }
+  .item { display: flex; align-items: center; gap: 6px; }
+  .calls, .lock { flex: none; }
+  .lock { display: inline-flex; color: var(--text-2); }
+  .switch {
+    flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: 0; border-radius: 9px;
+    background: var(--ink-300); cursor: pointer; transition: background 120ms;
+  }
+  .switch[aria-checked='true'] { background: var(--accent); }
+  .switch:disabled { opacity: 0.5; cursor: default; }
+  .switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .knob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 120ms; }
+  .switch[aria-checked='true'] .knob { transform: translateX(14px); }
   .row {
-    display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 4px 8px;
+    display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 36px; padding: 4px 8px;
     border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-1); text-align: left; cursor: pointer;
   }
   .row:hover:not(.selected) { background: var(--surface-raised); }

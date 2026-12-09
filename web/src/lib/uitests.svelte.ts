@@ -1,6 +1,7 @@
 import { api } from './api'
 import { t } from './i18n'
 import { session } from './session.svelte'
+import { DEFAULT_SETTINGS } from './ui'
 import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -172,10 +173,25 @@ class UITests {
       const next = { ...t, settings }
       await api.tests.save(next)
       this.current = next
-      // The list marks tests that play on recorded data.
+      // The list shows how many endpoints a test mocks.
       await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
+    }
+  }
+
+  /** Saves which endpoints the test mocks, keeping its other settings. */
+  async saveMockEndpoints(test: UITestCase, keys: string[]): Promise<UITestCase | null> {
+    this.error = ''
+    try {
+      const next = { ...test, settings: { ...(test.settings ?? DEFAULT_SETTINGS), mockEndpoints: keys } }
+      await api.tests.save(next)
+      if (this.current?.id === next.id) this.current = next
+      await this.load(this.bundleId, this.udid)
+      return next
+    } catch (e) {
+      this.error = message(e)
+      return null
     }
   }
 

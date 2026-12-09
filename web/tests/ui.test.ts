@@ -15,11 +15,9 @@ import {
   looksLikeImage,
   nodeGroup,
   NODE_GROUPS,
-  dataModeText,
   groupEntries,
   entryTitle,
   prettyJson,
-  dataPanelNote,
 } from '../src/lib/ui.ts'
 import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -197,12 +195,6 @@ test('nodeGroup', () => {
   assert.deepEqual(NODE_GROUPS, ['button', 'link', 'heading', 'text', 'other'])
 })
 
-test('dataModeText', () => {
-  assert.equal(dataModeText(undefined), 'Real')
-  assert.equal(dataModeText('real'), 'Real')
-  assert.equal(dataModeText('recorded'), 'Recorded')
-})
-
 const entry = (id: string, step: string | null, op: string | null = null): DataEntrySummary => ({
   id, step, method: 'GET', host: 'a.com', path: '/x', op, status: 200, edited: false, size: 0,
 })
@@ -230,11 +222,4 @@ test('prettyJson only changes whitespace outside strings', () => {
   assert.deepEqual(prettyJson('{ "a" : [ ] , "b":{}, "s":"x, {y}: \\"z\\" \\u0e2a\\/"}'),
     { text: '{\n  "a": [],\n  "b": {},\n  "s": "x, {y}: \\"z\\" \\u0e2a\\/"\n}', ok: true })
   assert.deepEqual(prettyJson('[1,[2]]'), { text: '[\n  1,\n  [\n    2\n  ]\n]', ok: true })
-})
-
-test('dataPanelNote', () => {
-  const note = 'This test plays on the real API — edits here take effect only when the test\'s "API data" setting is "Recorded"'
-  assert.equal(dataPanelNote(undefined), note)
-  assert.equal(dataPanelNote('real'), note)
-  assert.equal(dataPanelNote('recorded'), null)
 })

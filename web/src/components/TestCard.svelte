@@ -59,7 +59,7 @@
       <span class="pill {badge.tone}">{badge.label}{playingStep ? t('uitests.cardPlayingStep', { n: playingStep }) : ''}</span>
       {#if result?.status === 'failed'}<span class="small muted">{t('uitests.cardPassedOf', { passed: result.passed, n: test.stepCount })}</span>{/if}
       {#if ts}<span class="small muted">{shortDate(ts)}</span>{/if}
-      {#if test.dataMode === 'recorded'}<span class="pill neutral">{t('uitests.cardDataRecorded')}</span>{/if}
+      {#if test.mockCount}<span class="pill neutral">{t('uitests.cardMock', { n: test.mockCount })}</span>{/if}
     </span>
   </button>
   <span class="menu-wrap" bind:this={wrap}>

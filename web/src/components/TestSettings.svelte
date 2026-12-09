@@ -2,17 +2,14 @@
   import { t } from '../lib/i18n'
   import type { MessageKey } from '../lib/messages/index'
   import { uitests as u } from '../lib/uitests.svelte'
-  import { dataModeText } from '../lib/ui'
-  import type { DataMode, TestSettings, UITestCase } from '../lib/types'
+  import { DEFAULT_SETTINGS } from '../lib/ui'
+  import { EXCLUDE_DEFAULTS } from '../lib/endpoint'
+  import type { TestSettings, UITestCase } from '../lib/types'
 
   let { test, locked, dirty = $bindable(false) }: { test: UITestCase; locked: boolean; dirty?: boolean } = $props()
 
-  /** What the Host applies to a test without settings. */
-  const DEFAULTS: TestSettings = { stepTimeout: 10, quiet: 0.3, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [] }
-  /** The Host's lists when a test leaves them empty. */
-  const EXCLUDE_DEFAULTS = ['iam.', 'identity-internal-api.']
+  /** The Host's list when a test leaves it empty. */
   const VOLATILE_DEFAULTS = ['_', 't', 'ts', 'timestamp', 'nonce', 'cb', 'cachebuster', 'rand', 'random']
-  const MODES: DataMode[] = ['real', 'recorded']
   const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey }[] = [
     { key: 'stepTimeout', text: 'uitests.setStepTimeout' },
     { key: 'quiet', text: 'uitests.setQuiet' },
@@ -23,29 +20,25 @@
 
   let draft = $state<Record<string, number | null>>({})
   let ignore = $state('')
-  let mode = $state<DataMode>('real')
   let exclude = $state('')
   let volatile = $state('')
 
   const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
-  /** Recorded needs data: a test without any plays on the real API. */
-  const noData = $derived(u.dataCount === 0)
 
   /** Refill the form from the open test whenever it, or its stored settings, change. */
   $effect(() => {
-    const st = test.settings ?? DEFAULTS
+    const st = test.settings ?? DEFAULT_SETTINGS
     draft = Object.fromEntries(NUMBERS.map((n) => [n.key, st[n.key]]))
     ignore = st.waitIgnore.join('\n')
-    mode = st.dataMode ?? 'real'
     exclude = (st.dataExcludeHosts ?? []).join('\n')
     volatile = (st.volatileParams ?? []).join('\n')
   })
 
   /** Unsaved edits: the popover asks before closing over them. */
   $effect(() => {
-    const st = test.settings ?? DEFAULTS
+    const st = test.settings ?? DEFAULT_SETTINGS
     dirty = NUMBERS.some((n) => draft[n.key] !== st[n.key]) || ignore !== st.waitIgnore.join('\n')
-      || mode !== (st.dataMode ?? 'real') || exclude !== (st.dataExcludeHosts ?? []).join('\n')
+      || exclude !== (st.dataExcludeHosts ?? []).join('\n')
       || volatile !== (st.volatileParams ?? []).join('\n')
   })
 
@@ -53,7 +46,7 @@
 
   function save() {
     const st = Object.fromEntries(NUMBERS.map((n) => [n.key, draft[n.key]])) as Pick<TestSettings, (typeof NUMBERS)[number]['key']>
-    u.saveSettings({ ...st, waitIgnore: lines(ignore), dataMode: mode, dataExcludeHosts: lines(exclude), volatileParams: lines(volatile) })
+    u.saveSettings({ ...st, waitIgnore: lines(ignore), mockEndpoints: test.settings?.mockEndpoints ?? [], dataExcludeHosts: lines(exclude), volatileParams: lines(volatile) })
   }
 </script>
 
@@ -73,17 +66,7 @@
   </div>
   <fieldset class="data">
     <legend class="head">{t('uitests.setApiData')}</legend>
-    <div class="modes">
-      {#each MODES as m (m)}
-        <label class="mode">
-          <input type="radio" name="data-mode" value={m} bind:group={mode} disabled={locked || (m === 'recorded' && noData)} />
-          {dataModeText(m)}
-        </label>
-      {/each}
-    </div>
-    <p class="small muted hint">
-      {noData ? t('uitests.setNoData') : t('uitests.setRecordedHint')}
-    </p>
+    <p class="small muted hint">{t('uitests.setMockHint')}</p>
     <details class="advanced">
       <summary class="small muted">{t('uitests.setAdvanced')}</summary>
       <div class="grid">
@@ -111,8 +94,6 @@
   .wide { grid-column: 1 / -1; }
   .btns { display: flex; gap: 8px; margin-top: 8px; }
   .data { margin: 12px 0 0; padding: 0; border: 0; }
-  .modes { display: flex; gap: 16px; margin-top: 6px; font-size: 13px; }
-  .mode { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .hint { margin: 4px 0 0; }
   .advanced { margin-top: 6px; }
   .advanced summary { cursor: pointer; width: fit-content; }
