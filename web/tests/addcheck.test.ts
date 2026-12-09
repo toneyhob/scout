@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { CHECK_MENU, checkLine, checkSummary, elementWhat, failLine, highlightBox, kindsFor, textVerdict } from '../src/lib/addcheck.ts'
+import { CHECK_MENU, checkLine, checkSummary, elementWhat, failLine, hasApiError, highlightBox, kindsFor, textVerdict } from '../src/lib/addcheck.ts'
 import { TRAIT_BUTTON } from '../src/lib/ui.ts'
 import type { Check, CheckResult, StepScreen } from '../src/lib/types.ts'
 
@@ -43,4 +43,10 @@ test('checkLine and failLine', () => {
   const cr: CheckResult = { checkId: 'c-1', passed: false, expected: '"Watch now!"', actual: '"Watch now"' }
   assert.deepEqual(failLine(c, cr), { expected: '"Watch now!"', actual: '"Watch now"', screen: true })
   assert.equal(failLine({ id: 'c-2', kind: 'apiCalled', api: 'gql:Home' }, cr).screen, false)
+})
+
+test('hasApiError counts any error like the Host, cancelled included', () => {
+  assert.equal(hasApiError({ status: 500 }), true)
+  assert.equal(hasApiError({ error: 'cancelled' }), true)
+  assert.equal(hasApiError({ status: 200 }), false)
 })

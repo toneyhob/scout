@@ -2,10 +2,10 @@
   import { untrack } from 'svelte'
   import { api as host } from '../lib/api'
   import { requestKey } from '../lib/apidiff'
-  import { CHECK_MENU, checkSummary, elementWhat, highlightBox, isScreenKind, kindsFor, textVerdict } from '../lib/addcheck'
+  import { CHECK_MENU, checkSummary, elementWhat, hasApiError, highlightBox, isScreenKind, kindsFor, textVerdict } from '../lib/addcheck'
   import { eventText } from '../lib/format'
   import { t } from '../lib/i18n'
-  import { looksLikeImage, NODE_GROUPS, nodeGroup, nodeGroupText } from '../lib/ui'
+  import { isBackground, looksLikeImage, NODE_GROUPS, nodeGroup, nodeGroupText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { AXNode, Check, CheckKind, StepScreen } from '../lib/types'
 
@@ -17,7 +17,8 @@
   const screen = $derived(loaded ?? EMPTY)
 
   // Read once: the panel is created when it opens, and reassigning `u.current` (a save) must not re-fetch.
-  const { bundleId, testId, hasShot } = untrack(() => ({
+  const { bundleId, testId, hasShot, overrides } = untrack(() => ({
+    overrides: u.current?.settings?.backgroundOverrides,
     bundleId: u.current?.bundleId ?? '',
     testId: u.current?.id ?? '',
     hasShot: u.current?.steps.find((x) => x.id === stepId)?.screenshot === true,
@@ -74,6 +75,12 @@
     values = { ...params }
   }
 
+  /** The Host's automatic background list; without it only the test's overrides apply. */
+  let auto = $state<string[]>([])
+  $effect(() => {
+    host.tests.background(bundleId, testId).then((a) => (auto = a), () => {})
+  })
+
   $effect(() => {
     loadError = ''
     host.tests.stepScreen(bundleId, testId, stepId).then(
@@ -98,10 +105,12 @@
   const event = $derived(screen.events[eventIdx])
   const eventParams = $derived(Object.keys(event?.params ?? {}).sort())
 
-  const failing = $derived(screen.requests.filter((r) => (r.status ?? 0) >= 400 || (r.error && r.error !== 'cancelled')).length)
+  const failing = $derived(screen.requests.filter(hasApiError).length)
   /** The recording's endpoints inside the compared window: up to the settle time, or the whole step without one. */
   const recorded = $derived(
-    [...new Set(screen.requests.filter((r) => r.ts == null || screen.settledAt == null || r.ts <= screen.settledAt).map(requestKey))].sort(),
+    [...new Set(screen.requests.filter((r) => r.ts == null || screen.settledAt == null || r.ts <= screen.settledAt).map(requestKey))]
+      .filter((key) => !isBackground(overrides, auto, key))
+      .sort(),
   )
 
   const box = $derived(onScreen && hasShot && node ? highlightBox(node.frame) : null)
@@ -223,7 +232,7 @@
             <div class="arrow" aria-hidden="true">→</div>
             <div class="f">
               <label class="lbl light" for="ac-text">{kind === 'textIs' ? t('uitests.mustBe') : t('uitests.mustContain')}</label>
-              <input id="ac-text" class="field" aria-label={t('uitests.checkTextLabel')} bind:value={text} />
+              <input id="ac-text" class="field" bind:value={text} />
             </div>
           </div>
           <div class="verdict {passes ? 'ok' : 'warn'}">{passes ? t('uitests.verdictPass') : t('uitests.verdictFail', { text: current })}</div>
@@ -241,7 +250,7 @@
         </div>
       {:else if kind === 'noApiErrors'}
         <div class="verdict {failing ? 'warn' : 'ok'}">
-          {failing ? t('uitests.errorsNow', { n: failing }) : t('uitests.noErrorsNow', { n: screen.requests.length })}
+          {failing ? t('uitests.errorsNow', { n: failing }) : screen.requests.length ? t('uitests.noErrorsNow', { n: screen.requests.length }) : t('uitests.noRequestsNow')}
         </div>
       {:else if kind === 'apiMatchesRecording'}
         <div class="f">
@@ -286,7 +295,7 @@
 </section>
 
 <style>
-  .panel { display: grid; grid-template-columns: 420px 1fr; gap: 14px 18px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 14px; }
+  .panel { display: grid; grid-template-columns: minmax(0, 420px) 1fr; gap: 14px 18px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 14px; }
   @media (max-width: 760px) { .panel { grid-template-columns: 1fr; } }
   .title { grid-column: 1 / -1; }
   .shot-col { min-width: 0; }

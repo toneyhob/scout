@@ -98,6 +98,7 @@ export const uitests = {
   'uitests.verdictPass': { en: 'Matches the screen now — this check will pass', th: 'ตรงกับหน้าจอตอนนี้ — เช็กนี้จะผ่าน' },
   'uitests.verdictFail': { en: 'Doesn\'t match the screen now — while the app shows "{text}" this check will fail', th: 'ไม่ตรงกับหน้าจอตอนนี้ — ถ้าแอปยังแสดง “{text}” เช็กนี้จะ fail' },
   'uitests.noErrorsNow': { en: 'None of the {n} APIs after this step failed — this check will pass', th: 'ตอนนี้ API ทั้ง {n} เส้นหลัง step นี้ไม่มี error — เช็กนี้จะผ่าน' },
+  'uitests.noRequestsNow': { en: 'No API was called after this step — this check will pass', th: 'ไม่มี API ถูกเรียกหลัง step นี้ — เช็กนี้จะผ่าน' },
   'uitests.errorsNow': { en: '{n} APIs after this step failed — this check will fail', th: 'มี API {n} เส้นหลัง step นี้ที่ error — เช็กนี้จะ fail' },
   'uitests.apiAnyOrder': { en: 'Checks that this API is called within this step, in any order', th: 'เช็กว่าเรียก API นี้ภายใน step นี้ ไม่สนลำดับ' },
   'uitests.matchesList': { en: 'Compared with these APIs from the recording (background APIs left out)', th: 'เทียบกับ API เหล่านี้ตอนบันทึก (ไม่นับ API เบื้องหลัง)' },

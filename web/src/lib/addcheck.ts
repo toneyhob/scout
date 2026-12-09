@@ -2,7 +2,7 @@ import { describeTarget, eventText } from './format.ts'
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index'
 import { nodeGroup, type NodeGroup } from './ui.ts'
-import type { AXNode, Check, CheckKind, CheckResult, Rect, StepScreen } from './types'
+import type { AXNode, Check, CheckKind, CheckResult, Rect, RunRequest, StepScreen } from './types'
 
 /** The "What to check" menu: on-screen kinds, then API and Firebase kinds. */
 export const CHECK_MENU: { group: MessageKey; kinds: { kind: CheckKind; text: MessageKey }[] }[] = [
@@ -35,6 +35,9 @@ export function kindsFor(screen: StepScreen): { kind: CheckKind; disabled: boole
     disabled: isScreenKind(kind) ? !screen.snapshot : kind === 'apiCalled' ? !screen.requests.length : kind === 'eventSent' ? !screen.events.length : false,
   }))
 }
+
+/** Same rule as the Host's noApiErrors: any error counts, "cancelled" included. */
+export const hasApiError = (r: RunRequest): boolean => (r.status ?? 0) >= 400 || r.error != null
 
 export const textVerdict = (kind: 'textIs' | 'textContains', current: string, want: string): boolean =>
   kind === 'textIs' ? current === want : current.includes(want)
