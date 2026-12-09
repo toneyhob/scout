@@ -148,6 +148,20 @@ final class SettleTests: XCTestCase {
         XCTAssertEqual(shots.calls, 1)
     }
 
+    func testComparisonFrameWaitsStableForAfterTheGateClears() async {
+        let t0 = clock()
+        let busyFrom = t0 + 0.12, busyUntil = t0 + 0.4
+        signals.idleFn = {
+            let t = Date().timeIntervalSince1970
+            return t >= busyFrom && t < busyUntil
+                ? IdleReport(timers: 0, animations: 0, loads: 1) : IdleReport(timers: 0, animations: 0, loads: 0)
+        }
+        let r = await settle(frames: [1, 1])
+        XCTAssertTrue(r.settled)
+        XCTAssertEqual(shots.calls, 2)
+        XCTAssertGreaterThanOrEqual(shots.times[1], busyUntil + 0.1)
+    }
+
     func testFailedCaptureIsNotAMatch() async {
         let r = await settle(frames: [1, 1, 1], failOn: [2])
         XCTAssertTrue(r.settled); XCTAssertEqual(shots.calls, 3)

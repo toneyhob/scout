@@ -67,18 +67,24 @@ struct Settler: Sendable {
         var last: (slot: Int, at: Double)?
         var cleared = false
         var settledAt: Double?
+        // The previous frame is kept across a busy spell, but the next one is taken `stableFor` after the gate clears again.
+        var wasBusy = false
+        var gateClearedAt = 0.0
 
         while !Task.isCancelled, now() < deadline {
             guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
+                wasBusy = true
                 try? await Task.sleep(for: Self.poll)
                 continue
             }
+            if wasBusy { gateClearedAt = now(); wasBusy = false }
             cleared = true
             if let last {
-                let wait = last.at + settings.stableFor - now()
+                let wait = max(last.at, gateClearedAt) + settings.stableFor - now()
                 if wait > 0 { try? await Task.sleep(for: .seconds(min(wait, max(deadline - now(), 0)))) }
                 if Task.isCancelled || now() >= deadline { break }
                 guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
+                    wasBusy = true
                     try? await Task.sleep(for: Self.poll)
                     continue
                 }
