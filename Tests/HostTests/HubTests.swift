@@ -123,6 +123,47 @@ final class HubTests: XCTestCase {
         XCTAssertNil(snap)
     }
 
+    func testHelloIdleFlag() async {
+        let hub = Hub(logPath: nil)
+        _ = await connect(hub, extra: #","replay":1,"idle":1"#)
+        let p = await hub.replayProbe(udid: "U", bundleId: "b")
+        XCTAssertEqual(p?.idle, true)
+    }
+
+    func testIdleReportMatchesReqId() async throws {
+        let hub = Hub(logPath: nil)
+        let (conn, stream) = await connect(hub, extra: #","idle":1"#)
+        let task = Task { await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .seconds(5)) }
+        var cmd: ScoutMessage?
+        for await text in stream {
+            cmd = try JSONDecoder().decode(ScoutMessage.self, from: Data(text.utf8))
+            break
+        }
+        XCTAssertEqual(cmd?.type, "cmd.idle")
+        XCTAssertEqual(cmd?.data["horizon"]?.number, 1.5)
+        let reqId = try XCTUnwrap(cmd?.data["reqId"]?.string)
+        await msg(hub, conn, "idle.report", #"{"reqId":"wrong","timers":9,"animations":0,"loads":0}"#)
+        await msg(hub, conn, "idle.report", #"{"reqId":"\#(reqId)","timers":1,"animations":2,"loads":3}"#)
+        let r = await task.value
+        XCTAssertEqual(r, IdleReport(timers: 1, animations: 2, loads: 3))
+    }
+
+    func testIdleReportNilForProbeWithoutIdle() async {
+        let hub = Hub(logPath: nil)
+        _ = await connect(hub)
+        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .seconds(5))
+        XCTAssertNil(r)
+    }
+
+    func testIdleReportTimeoutIsBusy() async {
+        let hub = Hub(logPath: nil)
+        let (_, stream) = await connect(hub, extra: #","idle":1"#)
+        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .milliseconds(50))
+        withExtendedLifetime(stream) {}
+        XCTAssertEqual(r, .noAnswer)
+        XCTAssertEqual(r?.isIdle, false)
+    }
+
     func testStepActivityWindow() async {
         let hub = Hub(logPath: nil)
         let (conn, _) = await connect(hub)

@@ -18,6 +18,8 @@ struct ProbeInfo: Codable, Sendable {
     var dropped: Int = 0
     /// The probe reports in-flight requests and focus changes for replay (hello.replay).
     var replay: Bool = false
+    /// The probe answers `cmd.idle` with its pending timers, animations and loads (hello.idle).
+    var idle: Bool = false
 }
 
 /// Host → Web push message. Only row metadata is pushed; details are fetched on demand.
@@ -73,6 +75,7 @@ actor Hub {
     private var inFlightByConn: [Int: [String: (udid: String, url: String, host: String, path: String)]] = [:]
     private var lastFocus: [String: Double] = [:]
     private var axWaiters: [String: CheckedContinuation<AXSnapshot?, Never>] = [:]
+    private var idleWaiters: [String: CheckedContinuation<IdleReport?, Never>] = [:]
 
     init(logPath: String?) {
         if let logPath {
@@ -137,6 +140,7 @@ actor Hub {
                 osVersion: d["osVersion"]?.string ?? "", pid: Int(d["pid"]?.number ?? 0),
                 connectedAt: m.ts, hooks: hooks, device: d["device"]?.string ?? "")
             info.replay = d["replay"] != nil
+            info.idle = d["idle"] != nil
             // A reconnect of the same app run keeps its count.
             info.dropped = droppedByRun[Self.runKey(info)] ?? 0
             probes[conn] = info
@@ -157,6 +161,10 @@ actor Hub {
             let nodes = d["nodes"].flatMap { try? decoder.decode([AXNode].self, from: encoder.encode($0)) } ?? []
             let focus = d["focus"].flatMap { try? decoder.decode(Rect.self, from: encoder.encode($0)) }
             waiter.resume(returning: AXSnapshot(nodes: nodes, focus: focus))
+        case "idle.report":
+            guard let reqId = d["reqId"]?.string, let waiter = idleWaiters.removeValue(forKey: reqId) else { break }
+            func count(_ key: String) -> Int { Int(d[key]?.number ?? 0) }
+            waiter.resume(returning: IdleReport(timers: count("timers"), animations: count("animations"), loads: count("loads")))
         case "focus.changed":
             lastFocus[m.udid] = m.ts
             if let recorder { await recorder.focusChanged(udid: m.udid) }
@@ -299,6 +307,29 @@ actor Hub {
 
     private func axTimedOut(_ reqId: String) {
         axWaiters.removeValue(forKey: reqId)?.resume(returning: nil)
+    }
+
+    /// Asks the app what it still has pending within `horizon` seconds. nil when the app's newest
+    /// probe cannot answer (old probe, or none); `.noAnswer` when it does not answer in time.
+    func idleReport(udid: String, bundleId: String, horizon: Double, timeout: Duration) async -> IdleReport? {
+        guard replayProbe(udid: udid, bundleId: bundleId)?.idle == true else { return nil }
+        let reqId = UUID().uuidString
+        return await withCheckedContinuation { cont in
+            idleWaiters[reqId] = cont
+            guard send(udid: udid, bundleId: bundleId, type: "cmd.idle",
+                       data: .object(["reqId": .string(reqId), "horizon": .number(horizon)])) else {
+                idleWaiters.removeValue(forKey: reqId)?.resume(returning: nil)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                self.idleTimedOut(reqId)
+            }
+        }
+    }
+
+    private func idleTimedOut(_ reqId: String) {
+        idleWaiters.removeValue(forKey: reqId)?.resume(returning: .noAnswer)
     }
 
     /// API and other requests, and Firebase events, with `from <= ts < to`.
