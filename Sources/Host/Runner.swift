@@ -46,9 +46,7 @@ struct SimulatorDriverFactory: DriverFactory {
     }
 }
 
-protocol ReplaySignals: Sendable {
-    func inFlight(udid: String, ignoring: [String]) async -> Int
-    func lastFocusChange(udid: String) async -> Double?
+protocol ReplaySignals: SettleSignals {
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
 }
@@ -82,7 +80,7 @@ actor Runner {
     private let store: TestStore
     private let signals: ReplaySignals
     private let launcher: AppRelauncher
-    private let shots: Screenshotter
+    private let settler: Settler
     private let now: @Sendable () -> Double
     /// The running queue; nil when idle.
     private(set) var progress: RunProgress?
@@ -90,9 +88,10 @@ actor Runner {
     private var stopped = false
 
     init(store: TestStore, signals: ReplaySignals, launcher: AppRelauncher, shots: Screenshotter,
-         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
+         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
+         match: @escaping @Sendable (URL, URL) -> Bool = { Snapshot.framesMatch($0, $1) }) {
         self.store = store; self.signals = signals; self.launcher = launcher
-        self.shots = shots; self.now = now
+        self.settler = Settler(signals: signals, shots: shots, now: now, match: match); self.now = now
     }
 
     /// Starts a queue on its own task and returns at once; throws `.busy` while one runs.
@@ -239,8 +238,9 @@ actor Runner {
         } catch {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }
-        _ = await wait(udid: udid, after: now(), timeout: s.launchTimeout, settings: s)
-        run.launch = RunLaunch(settledAt: now())
+        let launched = await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: nil, after: now(),
+                                                  deadline: now() + s.launchTimeout, settings: s)
+        run.launch = RunLaunch(settledAt: launched.settledAt ?? now())
         update { $0.phase = .playing }
 
         let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
@@ -270,7 +270,7 @@ actor Runner {
         for (i, step) in steps.enumerated() {
             let stepStart = now()
             if await isStopped() {
-                if let d = deferred { run.steps[d].screenshot = await captureStep(run, test, steps[d].id) }
+                if let d = deferred { _ = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s) }
                 await close(at: now())
                 skip(&run, from: i, onUpdate: onUpdate)
                 return .stopped
@@ -278,10 +278,13 @@ actor Runner {
             var result = run.steps[i]
             result.startedAt = stepStart
             var flushTime = 0.0
-            let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver, focusReady: {
+            let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
+                                        settle: { await settle(run, test, stepId: capture ? step.id : nil, udid: udid, settings: s) },
+                                        focusReady: {
                 if let d = deferred {
                     let t = now()
-                    run.steps[d].screenshot = await captureStep(run, test, steps[d].id)
+                    // The step's own settle decided settled/reason; this only refreshes its image.
+                    _ = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s)
                     deferred = nil
                     flushTime = now() - t
                 }
@@ -297,7 +300,12 @@ actor Runner {
                 if result.error == nil, !step.checks.isEmpty {
                     let done = await runChecks(step.checks, test: test, step: step, udid: udid, since: pressed,
                                                settings: s, baseline: baseline)
-                    result.settledAt = now()
+                    if done.waited {
+                        let again = await settle(run, test, stepId: capture ? step.id : nil, udid: udid, settings: s)
+                        if again.image { result.screenshot = true }
+                        if !again.settled { result.settled = false; result.settleReason = again.reason }
+                        result.settledAt = again.settledAt ?? now()
+                    }
                     result.checks = done.results
                     checked = done.activity
                     if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
@@ -315,7 +323,10 @@ actor Runner {
             if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
                 deferred = i
             } else {
-                result.screenshot = capture ? await captureStep(run, test, step.id) : false
+                // A failed focus check or press has not settled yet: take the screen it failed on.
+                if capture, result.settledAt == nil {
+                    result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s).image
+                }
                 if let d = deferred {
                     // The next step's focus check failed: both steps show the screen it failed on.
                     run.steps[d].screenshot = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
@@ -369,10 +380,18 @@ actor Runner {
         }
     }
 
-    private func captureStep(_ run: TestRun, _ test: UITestCase, _ stepId: String) async -> Bool {
-        guard let url = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId)
-        else { return false }
-        return await capture(udid: run.udid, to: url)
+    /// Settles the screen now, with a `stepTimeout` deadline. The frame goes to the run image of `stepId`
+    /// (nil: no image).
+    private func settle(_ run: TestRun, _ test: UITestCase, stepId: String?, udid: String,
+                        settings s: TestSettings) async -> SettleResult {
+        var url: URL?
+        if let stepId, let u = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId) {
+            try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            url = u
+        }
+        let t = now()
+        return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, after: t, deadline: t + s.stepTimeout,
+                                          settings: s)
     }
 
     private func copyImage(_ run: TestRun, _ test: UITestCase, from: String, to: String) -> Bool {
@@ -384,17 +403,20 @@ actor Runner {
     }
 
     /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
-    /// `noApiErrors` once over the final window. Results come in the order of `checks`.
+    /// `noApiErrors` once over the final window. Results come in the order of `checks`; `waited` is true when it polled
+    /// more than once.
     private func runChecks(_ checks: [Check], test: UITestCase, step: Step, udid: String, since: Double,
                            settings s: TestSettings, baseline: ApiBaseline)
-        async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent])) {
+        async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent]), waited: Bool) {
         let recorded = baseline.steps[step.id]
         let deadline = now() + s.focusRecheck
         var results = [CheckResult?](repeating: nil, count: checks.count)
         var activity = (requests: [RunRequest](), events: [RunEvent]())
+        var polls = 0
         let polled = checks.indices.filter { checks[$0].kind != .noApiErrors }
         if !polled.isEmpty {
             while true {
+                polls += 1
                 let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 activity = await signals.stepActivity(udid: udid, from: since, to: now())
                 for j in polled {
@@ -411,14 +433,15 @@ actor Runner {
             results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events,
                                             baseline: recorded, background: baseline.background)
         }
-        return (results.compactMap { $0 }, activity)
+        return (results.compactMap { $0 }, activity, polls > 1)
     }
 
-    /// Focus check, select gap, press and wait. A failure is left in `result.error`.
+    /// Focus check, select gap, press and settle. A failure is left in `result.error`.
     /// `focusReady` runs once the recorded focus is confirmed, before the press.
     /// Returns when the press was sent (or tried); nil when the focus check failed first.
     private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
-                         settings s: TestSettings, driver: ReplayDriver, focusReady: () async -> Void) async -> Double? {
+                         settings s: TestSettings, driver: ReplayDriver, settle: () async -> SettleResult,
+                         focusReady: () async -> Void) async -> Double? {
         guard case .press(let key) = step.action else { return nil }
 
         if let target = step.target {
@@ -453,36 +476,13 @@ actor Runner {
             result.error = Self.pressMessage(error)
             return pressed
         }
-        result.settled = await wait(udid: udid, after: now(), timeout: s.stepTimeout, settings: s)
-        result.settledAt = now()
+        let r = await settle()
+        result.settled = r.settled
+        result.settleReason = r.reason
+        result.screenshot = r.image
+        // The window of this step's requests ends when it settled; at `now()` when it never did.
+        result.settledAt = r.settledAt ?? now()
         return pressed
-    }
-
-    /// Polls every 50 ms until nothing counted is in flight and focus has been still for `quiet` since `after`.
-    /// False at the timeout.
-    private func wait(udid: String, after: Double, timeout: Double, settings s: TestSettings) async -> Bool {
-        let deadline = now() + timeout
-        while true {
-            let busy = await signals.inFlight(udid: udid, ignoring: s.waitIgnore)
-            let lastFocus = await signals.lastFocusChange(udid: udid) ?? 0
-            if busy == 0, now() - max(lastFocus, after) >= s.quiet { return true }
-            if now() >= deadline { return false }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-    }
-
-    /// True when a non-empty image was written; a failed capture leaves no file.
-    private func capture(udid: String, to url: URL) async -> Bool {
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try await shots.capture(udid: udid, to: url)
-        } catch {
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        if size == 0 { try? FileManager.default.removeItem(at: url) }
-        return size > 0
     }
 
     private func skip(_ run: inout TestRun, from index: Int, onUpdate: @Sendable (TestRun) -> Void) {

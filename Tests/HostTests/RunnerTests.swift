@@ -54,6 +54,10 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     /// The `from` of every `stepActivity` call.
     var activityFrom: [Double] { lock.withLock { _activityFrom } }
 
+    /// The probe's idle answer; nil like an old probe.
+    var idle: IdleReport? { get { lock.withLock { _idle } } set { lock.withLock { _idle = newValue } } }
+    private var _idle: IdleReport?
+    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? { lock.withLock { _idle } }
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
@@ -155,7 +159,7 @@ final class RunnerTests: XCTestCase {
     var updates: Updates!
     let bundle = "com.example.app"
     let udid = "SIM-1"
-    let small = TestSettings(stepTimeout: 0.3, quiet: 0.02, selectGap: 0.05, launchTimeout: 0.3, focusRecheck: 0.1)
+    let small = TestSettings(stepTimeout: 0.3, quiet: 0.02, selectGap: 0.05, launchTimeout: 0.3, focusRecheck: 0.1, stableFor: 0.02, idleHorizon: 0.5)
     let focus = Rect(x: 100, y: 200, w: 300, h: 150)
 
     override func setUpWithError() throws {
@@ -167,6 +171,8 @@ final class RunnerTests: XCTestCase {
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: root)
     }
+
+    static let sameBytes: @Sendable (URL, URL) -> Bool = { (try? Data(contentsOf: $0)) == (try? Data(contentsOf: $1)) }
 
     private func makeTest(_ steps: [Step], platform: String = "tvOS", settings: TestSettings? = nil) throws -> UITestCase {
         var t = try store.create(name: "Home", bundleId: bundle, platform: platform, device: "AppleTV14,1", osVersion: "27.0")
@@ -185,7 +191,7 @@ final class RunnerTests: XCTestCase {
 
     private func play(_ test: UITestCase, driver: ReplayDriver, launcher: FakeLauncher = FakeLauncher(),
                       isStopped: @escaping @Sendable () async -> Bool = { false }) async -> TestRun {
-        let runner = Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
+        let runner = Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock, match: Self.sameBytes)
         let u = updates!
         return await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
                                  driver: driver, isStopped: isStopped, onUpdate: { u.add($0) })
@@ -267,8 +273,86 @@ final class RunnerTests: XCTestCase {
 
         XCTAssertEqual(run.steps[0].status, .passed)
         XCTAssertFalse(run.steps[0].settled)
+        XCTAssertEqual(run.steps[0].settleReason, .appBusy)
+        XCTAssertNotNil(run.steps[0].settledAt)
+        XCTAssertNotNil(run.launch?.settledAt)
         XCTAssertEqual(run.status, .passed)
         XCTAssertEqual(run.summary.unsettled, 1)
+    }
+
+    /// Plays `test` with `frames` as the screen; the frame at index n is the n-th capture, the last one repeats.
+    private func playFrames(_ test: UITestCase, _ frames: [UInt8]) async -> (run: TestRun, shots: FrameShots) {
+        let framed = FrameShots(frames: frames)
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: framed, now: testClock,
+                            match: Self.sameBytes)
+        let u = updates!
+        let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
+                                    driver: FakeDriver(), isStopped: { false }, onUpdate: { u.add($0) })
+        return (run, framed)
+    }
+
+    private func stepImage(_ run: TestRun, _ test: UITestCase, _ id: String) throws -> Data {
+        try Data(contentsOf: store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: id))
+    }
+
+    func testMovingScreenPassesWithScreenMoving() async throws {
+        let test = try makeTest([step("a", .down)])
+        let (run, _) = await playFrames(test, (0..<400).map { UInt8($0 % 2) })
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertFalse(run.steps[0].settled)
+        XCTAssertEqual(run.steps[0].settleReason, .screenMoving)
+        XCTAssertTrue(run.steps[0].screenshot)
+    }
+
+    func testStepScreenshotIsTheStableFrame() async throws {
+        let test = try makeTest([step("a", .down)])
+        // Launch takes two frames; the step sees 1, 2, 2.
+        let (run, _) = await playFrames(test, [1, 1, 1, 2, 2])
+
+        XCTAssertEqual(try stepImage(run, test, "a"), Data([2]))
+        XCTAssertNil(run.steps[0].settleReason)
+        XCTAssertTrue(run.steps[0].settled)
+    }
+
+    func testPassingChecksTakeNoExtraCapture() async throws {
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")])])
+        signals.set(snapshots: [snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [true])
+        XCTAssertEqual(shots.calls, 2 + 2)
+    }
+
+    func testChecksThatWaitTakeAnotherStableFrame() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")])], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Watch Now")])
+        let (run, _) = await playFrames(test, [1, 1, 1, 1, 3, 3])
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertEqual(try stepImage(run, test, "a"), Data([3]))
+        XCTAssertTrue(run.steps[0].settled)
+    }
+
+    func testDeferredScreenshotUsesStableFrame() async throws {
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Watch Now")])
+        // launch 1,1; step a settles on 1,1; the screen changes before step b's focus check: 2,2.
+        let (run, _) = await playFrames(test, [1, 1, 1, 1, 2, 2])
+
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+        XCTAssertEqual(try stepImage(run, test, "a"), Data([2]))
+    }
+
+    func testOldProbeWithoutIdleStillSettles() async throws {
+        let test = try makeTest([step("a", .down)])
+        signals.idle = nil
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertTrue(run.steps[0].settled)
+        XCTAssertNil(run.steps[0].settleReason)
     }
 
     func testPressErrorFailsStep() async throws {
@@ -426,7 +510,7 @@ final class RunnerTests: XCTestCase {
         let log: StepLog
         init(_ log: StepLog) { self.log = log }
         func capture(udid: String, to url: URL) async throws {
-            log.add("shot \(url.deletingPathExtension().lastPathComponent)")
+            log.add("shot")
             try Data([1]).write(to: url)
         }
     }
@@ -434,7 +518,7 @@ final class RunnerTests: XCTestCase {
     func testScreenshotWaitsForNextFocus() async throws {
         let log = StepLog()
         shots = nil
-        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: LoggingShots(log), now: testClock)
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: LoggingShots(log), now: testClock, match: Self.sameBytes)
         var s = small
         s.focusRecheck = 1
         let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")], settings: s)
@@ -442,19 +526,24 @@ final class RunnerTests: XCTestCase {
         let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
                                     driver: LoggingDriver(log), isStopped: { false }, onUpdate: { _ in })
 
-        XCTAssertEqual(log.all, ["press down", "shot a", "press select", "shot b"])
+        // Launch settles (2 frames), step a settles, the deferred refresh waits for b's focus, then b settles.
+        XCTAssertEqual(log.all, ["shot", "shot", "press down", "shot", "shot", "shot", "shot", "press select", "shot", "shot"])
         XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
     }
 
+    /// Slow on its fifth capture: launch takes two, step a two, so this is the deferred refresh.
     private final class SlowFirstShots: Screenshotter, @unchecked Sendable {
+        private let count = NSLock()
+        private var n = 0
         func capture(udid: String, to url: URL) async throws {
-            if url.lastPathComponent.hasPrefix("a.") { try await Task.sleep(for: .milliseconds(200)) }
+            let k = count.withLock { () -> Int in n += 1; return n }
+            if k == 5 { try await Task.sleep(for: .milliseconds(200)) }
             try Data([1]).write(to: url)
         }
     }
 
     func testDeferredScreenshotIsNotCountedInNextStepDuration() async throws {
-        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: SlowFirstShots(), now: testClock)
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: SlowFirstShots(), now: testClock, match: Self.sameBytes)
         let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
         signals.set(snapshots: [snapshot("Watch Now")])
         let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
@@ -480,7 +569,7 @@ final class RunnerTests: XCTestCase {
     // MARK: Queue
 
     private func makeRunner(launcher: FakeLauncher = FakeLauncher()) -> Runner {
-        Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock)
+        Runner(store: store, signals: signals, launcher: launcher, shots: shots, now: testClock, match: Self.sameBytes)
     }
 
     private func startQueue(_ runner: Runner, _ tests: [UITestCase], factory: DriverFactory,
@@ -670,7 +759,7 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.status, .passed)
         XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
         XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 0)
-        XCTAssertEqual(shots.calls, 0)
+        XCTAssertEqual(run.steps.map(\.screenshot), [false, false])
         XCTAssertEqual(factory.driver.stops, 1)
         let progress = await runner.progress
         XCTAssertNil(progress)
