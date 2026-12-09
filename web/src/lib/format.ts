@@ -115,7 +115,7 @@ export const RUN_STATUS: Record<RunStatus, { readonly text: string; pill: string
 export const shortDate = (ts: number) => new Date(ts * 1000).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })
 
 /** Same text as StepTarget.describe on the Host. */
-function describeTarget(t?: StepTarget): string {
+export function describeTarget(t?: StepTarget): string {
   if (!t) return ''
   if (t.label) return `"${t.label}"`
   if (t.identifier) return `#${t.identifier}`

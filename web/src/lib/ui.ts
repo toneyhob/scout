@@ -116,7 +116,7 @@ export function connectionText(state: 'none' | 'connected' | 'running' | 'idle',
  *  app.css and NetList.svelte use the same value in their `@container cols` queries. */
 export const COLS_DOCK_MIN = 1000
 
-const TRAIT_BUTTON = 0x1
+export const TRAIT_BUTTON = 0x1
 const TRAIT_LINK = 0x2
 const TRAIT_IMAGE = 0x4
 const TRAIT_STATIC_TEXT = 0x40
