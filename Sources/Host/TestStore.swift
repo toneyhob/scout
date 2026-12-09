@@ -180,6 +180,11 @@ struct TestStore: Sendable {
                             overrides: t.settings?.backgroundOverrides ?? [:])
     }
 
+    /// Endpoints the recording calls in most of its steps, before any override.
+    func autoBackground(_ t: UITestCase) -> [String] {
+        ApiCompare.autoBackground(screens(t).map(\.screen.requests)).sorted()
+    }
+
     private func stepScreenURL(bundleId: String, testId: String, stepId: String) throws -> URL {
         try stepImageURL(bundleId: bundleId, testId: testId, stepId: stepId).deletingPathExtension()
             .appendingPathExtension("json")

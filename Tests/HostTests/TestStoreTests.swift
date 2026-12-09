@@ -328,6 +328,12 @@ final class TestStoreTests: XCTestCase {
         XCTAssertNil(b.launch)
     }
 
+    func testAutoBackgroundIgnoresOverrides() throws {
+        var t = try backgroundFixture()
+        t.settings = TestSettings(backgroundOverrides: ["GET api.example.com/home": true])
+        XCTAssertEqual(store.autoBackground(t), ["GET api.example.com/ping"])
+    }
+
     func testPutAssignsCheckIds() throws {
         var t = try make()
         t.steps = [Step(id: "a", action: .press(.up), checks: [

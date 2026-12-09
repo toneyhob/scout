@@ -76,6 +76,11 @@ extension TestRun: ResponseEncodable {}
 extension StepScreen: ResponseEncodable {}
 extension RecordedEntry: ResponseEncodable {}
 
+/// The endpoints the recording calls in most of its steps.
+struct BackgroundAuto: Codable, Sendable, ResponseEncodable {
+    var auto: [String]
+}
+
 /// A recorded response without its body, for the data list.
 struct DataEntrySummary: Codable, Sendable {
     var id: String
@@ -315,6 +320,10 @@ enum Server {
         api.get("tests/:bundleId/:id") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             return try await mapTestError { try store.load(bundleId: bundleId, id: id) }
+        }
+        api.get("tests/:bundleId/:id/background") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            return try await mapTestError { BackgroundAuto(auto: store.autoBackground(try store.load(bundleId: bundleId, id: id))) }
         }
         api.put("tests/:bundleId/:id") { req, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
