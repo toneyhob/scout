@@ -155,6 +155,31 @@ struct TestStore: Sendable {
         return try JSONDecoder().decode(StepScreen.self, from: data)
     }
 
+    func saveLaunchScreen(_ s: StepScreen, bundleId: String, testId: String) throws {
+        let dir = try testDir(bundleId, testId)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(s).write(to: dir.appendingPathComponent("launch.json"), options: .atomic)
+    }
+
+    /// The screen data of the launch; nil when missing or unreadable.
+    func launchScreen(bundleId: String, testId: String) -> StepScreen? {
+        guard let dir = try? testDir(bundleId, testId),
+              let data = try? Data(contentsOf: dir.appendingPathComponent("launch.json")) else { return nil }
+        return try? JSONDecoder().decode(StepScreen.self, from: data)
+    }
+
+    private func screens(_ t: UITestCase) -> [(id: String, screen: StepScreen)] {
+        t.steps.compactMap { step in
+            (try? stepScreen(bundleId: t.bundleId, testId: t.id, stepId: step.id)).map { (step.id, $0) }
+        }
+    }
+
+    /// The recording's endpoints per window, with the background rule applied.
+    func apiBaseline(_ t: UITestCase) -> ApiBaseline {
+        ApiCompare.baseline(launch: launchScreen(bundleId: t.bundleId, testId: t.id), steps: screens(t),
+                            overrides: t.settings?.backgroundOverrides ?? [:])
+    }
+
     private func stepScreenURL(bundleId: String, testId: String, stepId: String) throws -> URL {
         try stepImageURL(bundleId: bundleId, testId: testId, stepId: stepId).deletingPathExtension()
             .appendingPathExtension("json")

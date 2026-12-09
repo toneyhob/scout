@@ -307,7 +307,7 @@ actor Hub {
             guard r.kind == "net", r.udid == udid, r.ts >= from, r.ts < to, r.cat == "api" || r.cat == "other"
             else { return nil }
             return RunRequest(method: r.method, host: r.host, path: r.path, status: r.status,
-                              op: r.op, error: r.error, durationMs: r.durationMs, served: r.served)
+                              op: r.op, error: r.error, durationMs: r.durationMs, served: r.served, ts: r.ts)
         }
         let events = ana.events.compactMap { e -> RunEvent? in
             guard e.udid == udid, e.kind == "event", e.ts >= from, e.ts < to, let name = e.name else { return nil }

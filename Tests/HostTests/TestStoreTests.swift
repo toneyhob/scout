@@ -298,6 +298,36 @@ final class TestStoreTests: XCTestCase {
         XCTAssertNoThrow(try store.stepScreen(bundleId: bundle, testId: t.id, stepId: "b"))
     }
 
+    func testLaunchScreenRoundTripAndMissingIsNil() throws {
+        let t = try make()
+        XCTAssertNil(store.launchScreen(bundleId: bundle, testId: t.id))
+        let s = StepScreen(requests: [RunRequest(method: "GET", host: "api.example.com", path: "/home", ts: 1)])
+        try store.saveLaunchScreen(s, bundleId: bundle, testId: t.id)
+        XCTAssertEqual(store.launchScreen(bundleId: bundle, testId: t.id)?.requests, s.requests)
+    }
+
+    private func backgroundFixture() throws -> UITestCase {
+        var t = try make()
+        t.steps = ["s-1", "s-2", "s-3"].map { Step(id: $0, action: .press(.down)) }
+        try store.save(t)
+        let ping = RunRequest(method: "GET", host: "api.example.com", path: "/ping", ts: 1)
+        let home = RunRequest(method: "GET", host: "api.example.com", path: "/home", ts: 1)
+        for (i, id) in ["s-1", "s-2", "s-3"].enumerated() {
+            let s = StepScreen(requests: i == 0 ? [ping, home] : [ping], settledAt: 2)
+            try store.saveStepScreen(s, bundleId: bundle, testId: t.id, stepId: id)
+        }
+        return t
+    }
+
+    func testApiBaselineUsesScreensAndOverrides() throws {
+        var t = try backgroundFixture()
+        t.settings = TestSettings(backgroundOverrides: ["GET api.example.com/home": true])
+        let b = store.apiBaseline(t)
+        XCTAssertEqual(b.background, ["GET api.example.com/ping", "GET api.example.com/home"])
+        XCTAssertEqual(b.steps.count, 3)
+        XCTAssertNil(b.launch)
+    }
+
     func testPutAssignsCheckIds() throws {
         var t = try make()
         t.steps = [Step(id: "a", action: .press(.up), checks: [

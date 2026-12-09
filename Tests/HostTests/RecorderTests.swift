@@ -52,6 +52,13 @@ final class FakeScreens: ScreenSource, @unchecked Sendable {
     }
 }
 
+final class Clock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Double
+    init(_ v: Double = 0) { _value = v }
+    var value: Double { get { lock.withLock { _value } } set { lock.withLock { _value = newValue } } }
+}
+
 final class Changes: @unchecked Sendable {
     private let lock = NSLock()
     private var _all: [RecordingState?] = []
@@ -523,8 +530,10 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(saved.steps.count, 1)
         XCTAssertTrue(saved.steps[0].screen)
         XCTAssertTrue(FileManager.default.fileExists(atPath: screenFile(saved.steps[0].id).path))
-        XCTAssertEqual(screens.windows.count, 1)
-        XCTAssertGreaterThanOrEqual(screens.windows[0].to, before)
+        // The launch window (before the first press) is read too; this is the step's own.
+        let windows = screens.windows.filter { $0.from == 1 }
+        XCTAssertEqual(windows.count, 1)
+        XCTAssertGreaterThanOrEqual(windows[0].to, before)
     }
 
     func testScreenWithoutSnapshot() async throws {
@@ -558,6 +567,45 @@ final class RecorderTests: XCTestCase {
         let calls = screens.windows.count
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(screens.windows.count, calls)
+    }
+
+    private func clocked(_ clock: Clock) -> Recorder {
+        Recorder(store: store, link: link, shots: shots, screens: screens,
+                 settle: .milliseconds(30), helloTimeout: .milliseconds(200), now: { clock.value }, onChange: { _ in })
+    }
+
+    func testScreenKeepsSettledAtOfFirstCapture() async throws {
+        let clock = Clock(3)
+        recorder = clocked(clock)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        let shot = await poll { (try? self.imageExists(await self.recorder.state?.steps.first?.id ?? "")) == true }
+        XCTAssertTrue(shot)
+        clock.value = 4
+        await recorder.focusChanged(udid: udid)
+        try await Task.sleep(for: .milliseconds(100))
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 5)
+        let saved = try await recorder.stop()
+        let screen = try store.stepScreen(bundleId: bundle, testId: test.id, stepId: saved.steps[0].id)
+        XCTAssertEqual(screen.settledAt, 3)
+    }
+
+    func testStopWritesLaunchScreenBeforeFirstPress() async throws {
+        let clock = Clock(0.5)
+        recorder = clocked(clock)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        _ = try await recorder.stop()
+        XCTAssertNotNil(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertTrue(screens.windows.contains { $0.from == 0.5 && $0.to == 1 })
+    }
+
+    func testTakeOverWritesNoLaunchScreen() async throws {
+        try saveSteps(1)
+        try await takeOver(keep: 0)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        _ = try await recorder.stop()
+        XCTAssertNil(store.launchScreen(bundleId: bundle, testId: test.id))
     }
 
     func testTakeOverKeepsPrefix() async throws {

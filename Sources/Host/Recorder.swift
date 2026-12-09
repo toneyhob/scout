@@ -73,6 +73,7 @@ actor Recorder {
     private let screens: ScreenSource
     private let settle: Duration
     private let helloTimeout: Duration
+    private let now: @Sendable () -> Double
     private let onChange: @Sendable (RecordingState?) -> Void
 
     private(set) var state: RecordingState?
@@ -83,6 +84,10 @@ actor Recorder {
     private var captures: [String: Task<Void, Never>] = [:]
     /// AX snapshots waiting for their step's window to close, by step id.
     private var snapshots: [String: AXSnapshot] = [:]
+    /// When each step's first screenshot capture began, by step id.
+    private var settledAt: [String: Double] = [:]
+    /// When the launch began; the launch window ends at the first press.
+    private var launchStart: Double?
     /// Steps whose window has closed; each one has a task writing its screen file.
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
@@ -95,9 +100,10 @@ actor Recorder {
 
     init(store: TestStore, link: ProbeLink, shots: Screenshotter, screens: ScreenSource,
          settle: Duration = .milliseconds(300), helloTimeout: Duration = .seconds(15),
+         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
          onChange: @escaping @Sendable (RecordingState?) -> Void) {
         self.store = store; self.link = link; self.shots = shots; self.screens = screens
-        self.settle = settle; self.helloTimeout = helloTimeout; self.onChange = onChange
+        self.settle = settle; self.helloTimeout = helloTimeout; self.now = now; self.onChange = onChange
     }
 
     func start(udid: String, bundleId: String, testId: String,
@@ -112,6 +118,7 @@ actor Recorder {
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: false, steps: [],
                                keep: saved?.steps.count ?? 0)
         onChange(state)
+        launchStart = now()
         do {
             try await launch()
         } catch {
@@ -166,6 +173,7 @@ actor Recorder {
         probeOld = false
         captured = []
         tookOver = true
+        launchStart = nil
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
         onChange(state)
         // The lead-in may have played on recorded data; record what the real API answers.
@@ -219,10 +227,14 @@ actor Recorder {
         resumeWaiter(false)
         // Save while the session is still announced, so a failure loses no steps and other
         // tabs only re-fetch once test.json is on disk. The session ends either way.
+        let launchScreen = await launchWindow(final)
         let saved: Result<UITestCase, Error> = Result {
             var test = try store.load(bundleId: final.bundleId, id: final.testId)
             // A re-record that recorded nothing replaces nothing.
             if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
+            if let launchScreen {
+                try store.saveLaunchScreen(launchScreen, bundleId: final.bundleId, testId: final.testId)
+            }
             try store.save(test)
             // The data follows the steps: saved only once the test is, and untouched when nothing was recorded.
             if !final.steps.isEmpty {
@@ -234,12 +246,20 @@ actor Recorder {
             return try store.load(bundleId: final.bundleId, id: final.testId)
         }
         snapshots = [:]
+        settledAt = [:]
         windowed = []
         captured = []
         state = nil
         onChange(nil)
         _ = await link.send(udid: final.udid, bundleId: final.bundleId, type: "cmd.record.stop")
         return try saved.get()
+    }
+
+    /// The launch's screen: what happened before the first press, for a plain recording of a test without steps.
+    private func launchWindow(_ session: RecordingState) async -> StepScreen? {
+        guard !tookOver, session.keep == 0, let start = launchStart, let first = session.steps.first else { return nil }
+        let activity = await screens.stepActivity(udid: session.udid, from: start, to: first.ts)
+        return StepScreen(requests: activity.requests, events: activity.events)
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
@@ -277,6 +297,7 @@ actor Recorder {
         screenTasks.forEach { $0.cancel() }
         screenTasks = []
         snapshots = [:]
+        settledAt = [:]
         windowed = []
         captured = []
         helloWaiter = nil
@@ -335,6 +356,7 @@ actor Recorder {
         }
         // A retake without a snapshot would only swap the screenshot; keep the first capture.
         guard session == mine, !again || snapshot != nil else { return }
+        if !again { settledAt[stepId] = now() }
         // A retake goes to its own file so a failure keeps the earlier screenshot.
         let out = again ? url.deletingLastPathComponent().appendingPathComponent("\(stepId).retake.png") : url
         do {
@@ -387,7 +409,8 @@ actor Recorder {
         guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else { return }
         let next = state?.steps.dropFirst(idx + 1).first
         let focused = next?.target ?? snapshot?.focus.map { AXMatch.target(forFocus: $0, in: snapshot?.nodes ?? []) }
-        let screen = StepScreen(snapshot: snapshot, focused: focused, requests: activity.requests, events: activity.events)
+        let screen = StepScreen(snapshot: snapshot, focused: focused, requests: activity.requests, events: activity.events,
+                                settledAt: settledAt[stepId])
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true
         onChange(state)

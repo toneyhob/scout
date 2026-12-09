@@ -138,6 +138,14 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(a.events, [RunEvent(name: "play")])
     }
 
+    func testStepActivityCarriesStartTs() async {
+        let hub = Hub(logPath: nil)
+        let (conn, _) = await connect(hub)
+        await msg(hub, conn, "net.response", #"{"method":"GET","host":"api.x.com","path":"/a","mime":"application/json","status":200,"startTs":12.5}"#)
+        let a = await hub.stepActivity(udid: "U", from: 12, to: 13)
+        XCTAssertEqual(a.requests.first?.ts, 12.5)
+    }
+
     func testStepActivityCarriesServed() async {
         let hub = Hub(logPath: nil)
         let (conn, _) = await connect(hub)
