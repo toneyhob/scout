@@ -218,15 +218,15 @@ actor Runner {
         onUpdate(run)
 
         var dataFile: URL?
-        if s.dataMode == .recorded {
+        if !s.mockEndpoints.isEmpty {
             do {
                 dataFile = try store.writeServed(test)
             } catch {
                 return finish(&run, .error, error: "Couldn't write the recorded data", save: save, onUpdate: onUpdate)
             }
-            // Playing on the real API while the test says Recorded would hide that the data is gone.
+            // Playing on the real API while endpoints are set to mock would hide that the data is gone.
             guard dataFile != nil else {
-                return finish(&run, .error, error: "No recorded data — record the test again or switch to the real API",
+                return finish(&run, .error, error: "No recorded data for the mocked endpoints — record the test again or set them to Real",
                               save: save, onUpdate: onUpdate)
             }
         }
@@ -286,10 +286,12 @@ actor Runner {
             let final: (requests: [RunRequest], events: [RunEvent])
             if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: since, to: now()) }
             result.requests = final.requests
-            if s.dataMode == .recorded {
-                // Unserved calls that failed for real: what the recorded data is missing.
+            if !s.mockEndpoints.isEmpty {
+                // Unserved calls to mocked endpoints that failed for real: what the recorded data is missing.
+                let mocked = Set(s.mockEndpoints)
                 result.dataMisses = final.requests.filter {
                     $0.served != true && !DataRules.isExcluded(host: $0.host ?? "", list: s.dataExcludeHosts)
+                        && mocked.contains(Endpoint.key(method: $0.method ?? "", host: $0.host ?? "", path: $0.path ?? "", op: $0.op))
                         && (($0.status ?? 0) >= 400 || $0.error != nil)
                 }
             }

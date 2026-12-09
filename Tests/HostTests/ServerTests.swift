@@ -14,16 +14,4 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(edit.status, 200)
         XCTAssertEqual(edit.body.count, big.count)
     }
-
-    /// Only the switch to Recorded needs data; a test already on Recorded data stays editable when its data runs out.
-    func testRecordedModeRejectedOnlyWhenSwitching() {
-        let real = TestSettings(), recorded = TestSettings(dataMode: .recorded)
-        XCTAssertEqual(dataModeError(new: recorded, stored: real, hasData: false),
-                       "No recorded data yet — record the test to capture data")
-        XCTAssertEqual(dataModeError(new: recorded, stored: nil, hasData: false),
-                       "No recorded data yet — record the test to capture data")
-        XCTAssertNil(dataModeError(new: recorded, stored: recorded, hasData: false))
-        XCTAssertNil(dataModeError(new: recorded, stored: real, hasData: true))
-        XCTAssertNil(dataModeError(new: real, stored: recorded, hasData: false))
-    }
 }

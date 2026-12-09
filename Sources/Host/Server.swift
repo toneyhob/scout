@@ -96,13 +96,6 @@ struct DataEntrySummary: Codable, Sendable {
 }
 struct EntryEditRequest: Decodable { var status: Int; var body: String }
 
-/// Switching a test to Recorded needs recorded data. A test already on Recorded stays editable when its data runs out;
-/// its runs then end with an error that says so.
-func dataModeError(new: TestSettings?, stored: TestSettings?, hasData: Bool) -> String? {
-    guard new?.dataMode == .recorded, stored?.dataMode != .recorded, !hasData else { return nil }
-    return "No recorded data yet — record the test to capture data"
-}
-
 /// Recorded bodies are kept whole (a homepage can be several MB), past the router's 2 MB default.
 let maxEntryEditSize = 64 * 1024 * 1024
 
@@ -336,13 +329,6 @@ enum Server {
                 throw HTTPError(.badRequest, message: "id doesn't match the URL")
             }
             if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
-            if t.settings?.dataMode == .recorded {
-                let stored = try await mapTestError { try store.load(bundleId: bundleId, id: id) }.settings
-                let hasData = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }.entries.isEmpty == false
-                if let message = dataModeError(new: t.settings, stored: stored, hasData: hasData) {
-                    throw HTTPError(.badRequest, message: message)
-                }
-            }
             try prepareChecks(&t)
             try await mapTestError {
                 _ = try store.load(bundleId: bundleId, id: id)

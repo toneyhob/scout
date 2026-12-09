@@ -48,14 +48,70 @@ final class TestStoreTests: XCTestCase {
         XCTAssertEqual(try store.list(bundleId: "com.unknown"), [])
     }
 
-    func testListSummaryCarriesDataMode() throws {
+    private func entry(_ id: String, url: String, op: String? = nil) -> RecordedEntry {
+        RecordedEntry(id: id, step: nil, method: op == nil ? "GET" : "POST", url: url, op: op, vars: op == nil ? nil : "{}",
+                      status: 200, headers: [:], body: "{}", edited: false)
+    }
+
+    /// Writes a test.json the way an older version did: `"dataMode":"recorded"` and no mockEndpoints.
+    private func makeLegacyRecorded(_ entries: [RecordedEntry]) throws -> UITestCase {
+        let t = try make()
+        let file = root.appendingPathComponent("tests/\(bundle)/\(t.id)/test.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        json["settings"] = ["stepTimeout": 10, "quiet": 0.3, "selectGap": 0.3, "launchTimeout": 30, "focusRecheck": 15,
+                            "waitIgnore": [String](), "dataMode": "recorded"] as [String: Any]
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        try store.saveData(RecordedData(entries: entries), bundleId: bundle, testId: t.id)
+        return t
+    }
+
+    private func rawTestJSON(_ id: String) throws -> String {
+        try String(contentsOf: root.appendingPathComponent("tests/\(bundle)/\(id)/test.json"), encoding: .utf8)
+    }
+
+    func testLegacyRecordedTestMigratesToAllEndpoints() throws {
+        let t = try makeLegacyRecorded([
+            entry("d-1", url: "https://api.example.com/a?p=1"), entry("d-2", url: "https://api.example.com/a?p=2"),
+            entry("d-3", url: "https://gql.example.com/graphql", op: "getContent"),
+            entry("d-4", url: "https://iam.example.com/token"),
+        ])
+        let loaded = try store.load(bundleId: bundle, id: t.id)
+        XCTAssertEqual(loaded.settings?.mockEndpoints, ["GET api.example.com/a", "gql:getContent"])
+        XCTAssertEqual(loaded.settings?.legacyRecorded, false)
+        let raw = try rawTestJSON(t.id)
+        XCTAssertFalse(raw.contains("dataMode"))
+        XCTAssertTrue(raw.contains("mockEndpoints"))
+        XCTAssertEqual(loaded.updatedAt, t.updatedAt)
+        XCTAssertEqual(try store.load(bundleId: bundle, id: t.id), loaded)
+    }
+
+    func testLegacyRecordedWithOnlyExcludedDataMigratesToNone() throws {
+        let t = try makeLegacyRecorded([entry("d-1", url: "https://iam.example.com/token")])
+        XCTAssertEqual(try store.load(bundleId: bundle, id: t.id).settings?.mockEndpoints, [])
+    }
+
+    func testListSummaryCarriesMockCount() throws {
         var t = try make()
-        t.settings = TestSettings(dataMode: .recorded)
+        t.settings = TestSettings(mockEndpoints: ["gql:getContent", "GET api.example.com/a"])
         try store.save(t)
         _ = try make("plain")
-        let modes = Dictionary(uniqueKeysWithValues: try store.list(bundleId: bundle).map { ($0.id, $0.dataMode) })
-        XCTAssertEqual(modes[t.id], .recorded)
-        XCTAssertEqual(modes.values.filter { $0 == .real }.count, 1)
+        let counts = Dictionary(uniqueKeysWithValues: try store.list(bundleId: bundle).map { ($0.id, $0.mockCount) })
+        XCTAssertEqual(counts[t.id], 2)
+        XCTAssertEqual(counts.values.filter { $0 == nil }.count, 1)
+    }
+
+    func testServedFileHoldsOnlyMockedEndpoints() throws {
+        var t = try make()
+        try store.saveData(RecordedData(entries: [entry("d-1", url: "https://api.example.com/a"),
+                                                  entry("d-2", url: "https://api.example.com/b")]),
+                           bundleId: bundle, testId: t.id)
+        t.settings = TestSettings(mockEndpoints: ["GET api.example.com/a"])
+        let url = try XCTUnwrap(store.writeServed(t))
+        let served = try JSONDecoder().decode(ServedData.self, from: Data(contentsOf: url))
+        XCTAssertEqual(served.entries.count, 1)
+
+        t.settings = TestSettings(mockEndpoints: ["GET api.example.com/gone"])
+        XCTAssertNil(try store.writeServed(t))
     }
 
     func testSaveRemovesImagesOfDeletedSteps() throws {
@@ -96,7 +152,8 @@ final class TestStoreTests: XCTestCase {
     }
 
     func testWriteServedSkipsEmptyAndExcluded() throws {
-        let t = try make()
+        var t = try make()
+        t.settings = TestSettings(mockEndpoints: ["GET iam.example.com/x", "GET a.com/x"])
         XCTAssertNil(try store.writeServed(t))
         try store.saveData(RecordedData(entries: [entry("d-00000001", step: nil, url: "https://iam.example.com/x"),
                                                    entry("d-00000002", step: nil)]), bundleId: bundle, testId: t.id)

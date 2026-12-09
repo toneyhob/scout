@@ -769,7 +769,7 @@ final class RunnerTests: XCTestCase {
 
     private func recordedTest(_ steps: [Step]) throws -> UITestCase {
         var s = small
-        s.dataMode = .recorded
+        s.mockEndpoints = ["GET a.com/x"]
         let t = try makeTest(steps, settings: s)
         try store.save(t)
         try store.saveData(RecordedData(entries: [RecordedEntry(id: "d-00000001", step: nil, method: "GET", url: "https://a.com/x",
@@ -814,27 +814,36 @@ final class RunnerTests: XCTestCase {
     func testDataMissesListUnservedFailedRequests() async throws {
         let requests = [
             RunRequest(method: "GET", host: "a.com", path: "/served", status: 500, served: true),
-            RunRequest(method: "GET", host: "a.com", path: "/missing", status: 404),
+            RunRequest(method: "GET", host: "a.com", path: "/x", status: 404),
             RunRequest(method: "POST", host: "iam.example.com", path: "/token", status: 401),
             RunRequest(method: "GET", host: "a.com", path: "/ok", status: 200),
         ]
         signals.set(activity: (requests, []))
         let recorded = await play(try recordedTest([step("a", .down)]), driver: FakeDriver())
-        XCTAssertEqual(recorded.steps[0].dataMisses.map(\.path), ["/missing"])
+        XCTAssertEqual(recorded.steps[0].dataMisses.map(\.path), ["/x"])
 
         let real = await play(try makeTest([step("a", .down)]), driver: FakeDriver())
         XCTAssertEqual(real.steps[0].dataMisses, [])
     }
 
-    func testRecordedTestWithoutDataIsRunError() async throws {
+    func testMockedEndpointWithoutDataIsRunError() async throws {
         var s = small
-        s.dataMode = .recorded
+        s.mockEndpoints = ["GET a.com/x"]
         let test = try makeTest([step("a", .down)], settings: s)
         let launcher = FakeLauncher()
         let run = await play(test, driver: FakeDriver(), launcher: launcher)
 
         XCTAssertEqual(run.status, .error)
-        XCTAssertEqual(run.error, "No recorded data — record the test again or switch to the real API")
+        XCTAssertEqual(run.error, "No recorded data for the mocked endpoints — record the test again or set them to Real")
         XCTAssertEqual(launcher.calls, 0)
+    }
+
+    func testDataMissesOnlyForMockedEndpoints() async throws {
+        signals.set(activity: ([
+            RunRequest(method: "GET", host: "a.com", path: "/x", status: 500),
+            RunRequest(method: "GET", host: "a.com", path: "/y", status: 500),
+        ], []))
+        let run = await play(try recordedTest([step("a", .down)]), driver: FakeDriver())
+        XCTAssertEqual(run.steps[0].dataMisses.map(\.path), ["/x"])
     }
 }

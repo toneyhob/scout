@@ -4,7 +4,7 @@ import UITest
 enum TestStoreError: Error { case notFound, invalidId }
 
 /// UI tests on disk: `<root>/tests/<bundle-id>/<test-id>/test.json` plus `steps/<step-id>.png`,
-/// `data.json` (recorded API responses) and `served.json` (what the probe loads for a Recorded launch).
+/// `data.json` (recorded API responses) and `served.json` (what the probe loads for the mocked endpoints).
 struct TestStore: Sendable {
     let root: URL
 
@@ -36,14 +36,28 @@ struct TestStore: Sendable {
             .map { t in
                 TestSummary(id: t.id, name: t.name, bundleId: t.bundleId, stepCount: t.steps.count, updatedAt: t.updatedAt,
                             lastRun: (try? listRuns(bundleId: bundleId, testId: t.id))?.first,
-                            dataMode: (t.settings ?? TestSettings()).dataMode)
+                            mockCount: t.settings?.mockEndpoints.count)
             }
     }
 
     func load(bundleId: String, id: String) throws -> UITestCase {
         let file = try testDir(bundleId, id).appendingPathComponent("test.json")
         guard let data = try? Data(contentsOf: file) else { throw TestStoreError.notFound }
-        return try JSONDecoder().decode(UITestCase.self, from: data)
+        var t = try JSONDecoder().decode(UITestCase.self, from: data)
+        if var s = t.settings, s.legacyRecorded {
+            // A test that played on Recorded data keeps mocking every endpoint it has data for.
+            let recorded = try loadData(bundleId: bundleId, testId: id)
+            var seen = Set<String>()
+            s.mockEndpoints = recorded.entries.compactMap { e -> String? in
+                guard !DataRules.isExcluded(host: URLComponents(string: e.url)?.host ?? "", list: s.dataExcludeHosts) else { return nil }
+                let key = Endpoint.key(method: e.method, url: e.url, op: e.op)
+                return seen.insert(key).inserted ? key : nil
+            }
+            s.legacyRecorded = false
+            t.settings = s
+            try write(t)
+        }
+        return t
     }
 
     func save(_ t: UITestCase) throws {
@@ -79,12 +93,13 @@ struct TestStore: Sendable {
         try JSONEncoder().encode(d).write(to: dir.appendingPathComponent("data.json"), options: .atomic)
     }
 
-    /// Writes what the probe answers from in a Recorded launch; nil (and no file) when the test has no data.
+    /// Writes what the probe answers from in a launch with mocked endpoints; nil (and no file) when none of them has data.
     func writeServed(_ t: UITestCase) throws -> URL? {
         let data = try loadData(bundleId: t.bundleId, testId: t.id)
-        guard !data.entries.isEmpty else { return nil }
         let s = t.settings ?? TestSettings()
-        let served = ServedData.make(from: data, excludeHosts: s.dataExcludeHosts, volatileParams: s.volatileParams)
+        let served = ServedData.make(from: data, excludeHosts: s.dataExcludeHosts, volatileParams: s.volatileParams,
+                                     mocked: Set(s.mockEndpoints))
+        guard !served.entries.isEmpty else { return nil }
         let url = try testDir(t.bundleId, t.id).appendingPathComponent("served.json")
         try JSONEncoder().encode(served).write(to: url, options: .atomic)
         return url
