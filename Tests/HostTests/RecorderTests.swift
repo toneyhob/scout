@@ -582,8 +582,10 @@ final class RecorderTests: XCTestCase {
         let shot = await poll { (try? self.imageExists(await self.recorder.state?.steps.first?.id ?? "")) == true }
         XCTAssertTrue(shot)
         clock.value = 4
+        let firstShots = shots.calls
         await recorder.focusChanged(udid: udid)
-        try await Task.sleep(for: .milliseconds(100))
+        let retook = await poll { self.shots.calls > firstShots }
+        XCTAssertTrue(retook)
         await recorder.press(udid: udid, key: .select, target: nil, ts: 5)
         let saved = try await recorder.stop()
         let screen = try store.stepScreen(bundleId: bundle, testId: test.id, stepId: saved.steps[0].id)
