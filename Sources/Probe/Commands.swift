@@ -22,6 +22,11 @@ enum Commands {
                 InputHook.watching = true
             case "cmd.watch.stop":
                 InputHook.watching = false
+            case "cmd.idle":
+                let horizon = m.data["horizon"]?.number ?? 1.5
+                var data = IdleProbe.report(horizon: horizon) as [String: Any?]
+                data["reqId"] = m.data["reqId"]?.string
+                Probe.shared.emit("idle.report", data)
             case "cmd.data.off":
                 NetworkHook.server?.off()
             default:

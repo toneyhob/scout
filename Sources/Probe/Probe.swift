@@ -34,6 +34,7 @@ final class Probe {
         hookStatus.merge(FirebaseHook.install()) { $1 }
         hookStatus.merge(ScreenHook.install()) { $1 }
         hookStatus.merge(InputHook.install()) { $1 }
+        hookStatus.merge(TimerHook.install()) { $1 }
         _ = AXReader.available  // resolve the symbols now so hello can report capability
         log("hooks: \(hookStatus)")
 
@@ -61,6 +62,7 @@ final class Probe {
             "hooks": hookStatus,
             "ax": AXReader.available ? "ok" : "unavailable",
             "replay": 1,
+            "idle": 1,
         ]
         return ScoutMessage(udid: udid, type: "hello", data: JSONValue(any: data))
     }

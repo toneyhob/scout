@@ -96,6 +96,7 @@ final class ScoutURLProtocol: URLProtocol {
         let url = request.url
         Probe.shared.emit("net.start", ["reqId": reqId, "method": request.httpMethod ?? "GET",
                                         "url": url?.absoluteString, "host": url?.host, "path": url?.path])
+        IdleTracker.shared.loadStarted(id: reqId, host: url?.host ?? "", path: url?.path ?? "")
         if let url, let hit = NetworkHook.server?.answer(method: request.httpMethod ?? "GET", url: url.absoluteString,
                                                          body: requestBody) {
             serve(hit, url: url)
@@ -118,6 +119,7 @@ final class ScoutURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {
+        IdleTracker.shared.loadEnded(id: reqId)
         innerTask?.cancel()
     }
 
@@ -147,6 +149,7 @@ final class ScoutURLProtocol: URLProtocol {
     }
 
     private func report(_ error: Error?) {
+        IdleTracker.shared.loadEnded(id: reqId)
         let url = request.url
         let reqType = request.value(forHTTPHeaderField: "Content-Type")
         var data: [String: Any?] = [
