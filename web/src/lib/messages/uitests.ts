@@ -134,7 +134,6 @@ export const uitests = {
   'uitests.failGot': { en: 'but got', th: 'แต่ได้' },
   'uitests.focusMark': { en: '● focused', th: '● โฟกัสอยู่' },
   'uitests.screenUnreadable': { en: "Couldn't read the screen — try again", th: 'อ่านหน้าจอไม่ได้ — ลองใหม่' },
-  'uitests.afterStep': { en: 'API and events after this step', th: 'API และ event หลังกด step นี้' },
   'uitests.add': { en: 'Add', th: 'เพิ่ม' },
   'uitests.settingsTitle': { en: 'Settings', th: 'ตั้งค่า' },
   'uitests.setStepTimeout': { en: 'Wait for the screen to settle per step', th: 'รอหน้าจอนิ่งต่อ step' },

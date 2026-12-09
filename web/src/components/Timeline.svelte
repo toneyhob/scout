@@ -3,6 +3,7 @@
   import { api } from '../lib/api'
   import { apiRows, type ApiBucket } from '../lib/apidiff'
   import { t } from '../lib/i18n'
+  import { checkLine, failLine } from '../lib/addcheck'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { joinRun, recordingText, stepNode, type StepNode } from '../lib/ui'
@@ -145,6 +146,14 @@
   <li>{#if extra}<span class="chip err api-tag">{t('uitests.apiExtra')}</span>{/if}{r.method ?? ''} {r.path ?? r.op ?? ''} {r.status ?? r.error ?? ''}</li>
 {/snippet}
 
+{#snippet checkBody(c: Check, cr?: CheckResult)}
+  {@const line = checkLine(c)}
+  {#if cr}<span aria-hidden="true">{cr.passed ? '✓' : '✗'}</span>{/if}
+  <span class="tag">{line.tag}</span>
+  <span class="sentence">{line.text}</span>
+  {#if line.value != null}<span class="box new mono">{line.value}</span>{/if}
+{/snippet}
+
 {#snippet traffic(b: ApiBucket & { dataMisses?: RunRequest[]; played: boolean })}
   {@const rows = apiRows(b)}
   {@const compared = rows.filter((x) => x.mark === null || x.mark === 'extra')}
@@ -279,7 +288,7 @@
                   {:else if saved && !locked}
                     <span class="chip-wrap" data-open={menuFor === c.id || undefined}>
                       <button class="chip {chipTone(cr)}" aria-haspopup="menu" aria-expanded={menuFor === c.id} onclick={(e) => toggleMenu(c.id, e.currentTarget)}>
-                        {#if cr}<span aria-hidden="true">{cr.passed ? '✓' : '✗'}</span>{/if}{describeCheck(c)}
+                        {@render checkBody(c, cr)}
                       </button>
                       {#if menuFor === c.id}
                         <div class="menu" role="menu" aria-label={t('uitests.checkMenuLabel', { check: describeCheck(c) })}>
@@ -292,7 +301,7 @@
                       {/if}
                     </span>
                   {:else}
-                    <span class="chip {chipTone(cr)}">{#if cr}<span aria-hidden="true">{cr.passed ? '✓' : '✗'}</span>{/if}{describeCheck(c)}</span>
+                    <span class="chip {chipTone(cr)}">{@render checkBody(c, cr)}</span>
                   {/if}
                 {/each}
               </div>
@@ -316,11 +325,20 @@
               {#if result.actual != null}<div>{t('uitests.actual')} <span class="mono">{result.actual}</span></div>{/if}
               {#each (result.checks ?? []).filter((cr) => !cr.passed) as cr (cr.checkId)}
                 {@const c = checkById.get(cr.checkId)}
-                <div class="bad-check">
-                  <span class="mono err-text">✗ {c ? describeCheck(c) : cr.checkId}</span>
-                  <div>{t('uitests.expected')} <span class="mono">{cr.expected}</span></div>
-                  <div>{t('uitests.actual')} <span class="mono">{cr.actual}</span></div>
-                </div>
+                {#if c}
+                  {@const fl = failLine(c, cr)}
+                  {@const line = checkLine(c)}
+                  <div class="bad-check">
+                    <span class="err-text">✗ {line.tag} · {line.text}</span>
+                    <div>{t('uitests.failExpected')} <span class="box new mono">{fl.expected}</span> {fl.screen ? t('uitests.failScreenShows') : t('uitests.failGot')} <span class="box mono">{fl.actual}</span></div>
+                  </div>
+                {:else}
+                  <div class="bad-check">
+                    <span class="mono err-text">✗ {cr.checkId}</span>
+                    <div>{t('uitests.expected')} <span class="mono">{cr.expected}</span></div>
+                    <div>{t('uitests.actual')} <span class="mono">{cr.actual}</span></div>
+                  </div>
+                {/if}
               {/each}
               {@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}
               {#if result.status === 'failed'}
@@ -429,6 +447,10 @@
   button.chip:hover { border-color: var(--text-2); }
   .chip.ok { border-color: var(--ok-fg); background: var(--ok-bg); color: var(--ok-fg); }
   .chip.err { border-color: var(--err-fg); background: var(--err-bg); color: var(--err-fg); }
+  .chip .tag { font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--surface-raised); border-radius: 5px; padding: 1px 6px; }
+  .chip .sentence { font-family: var(--font); font-size: 13px; }
+  .box { border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 8px; overflow-wrap: anywhere; }
+  .box.new { border-color: var(--accent-fg); background: var(--accent-tint); color: var(--accent-fg); font-weight: 600; }
   .chip-wrap { position: relative; max-width: 100%; }
   .menu {
     position: absolute; top: calc(100% + 4px); left: 0; z-index: 6; min-width: 120px; padding: 4px;

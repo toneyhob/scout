@@ -261,7 +261,7 @@
   .switch[aria-checked='true'] { background: var(--accent); }
   .switch:disabled { opacity: 0.5; cursor: default; }
   .switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-  .knob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 120ms; }
+  .knob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--on-accent); transition: transform 120ms; }
   .switch[aria-checked='true'] .knob { transform: translateX(14px); }
   .row {
     display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 36px; padding: 4px 8px;
