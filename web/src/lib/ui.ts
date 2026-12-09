@@ -207,9 +207,30 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
   return { text: out, ok: true }
 }
 
-/** Settings back to the defaults; which endpoints are mocked is chosen in the API data panel, so it stays. */
+/** Settings back to the defaults; which endpoints are mocked or background is chosen in the API data panel, so it stays. */
 export function restoredSettings(current?: TestSettings | null): TestSettings {
-  return { ...DEFAULT_SETTINGS, mockEndpoints: current?.mockEndpoints ?? [] }
+  const kept = current?.backgroundOverrides ? { backgroundOverrides: current.backgroundOverrides } : {}
+  return { ...DEFAULT_SETTINGS, mockEndpoints: current?.mockEndpoints ?? [], ...kept }
+}
+
+export type BgChoice = 'auto' | 'on' | 'off'
+
+export function bgChoice(overrides: Record<string, boolean> | undefined, key: string): BgChoice {
+  const v = overrides?.[key]
+  return v === undefined ? 'auto' : v ? 'on' : 'off'
+}
+
+/** A new overrides object with `key` set to `choice`; `auto` drops the key. */
+export function setBgChoice(overrides: Record<string, boolean> | undefined, key: string, choice: BgChoice): Record<string, boolean> {
+  const next = { ...overrides }
+  if (choice === 'auto') delete next[key]
+  else next[key] = choice === 'on'
+  return next
+}
+
+/** Whether the endpoint counts as background: an override wins, else the Host's automatic list. */
+export function isBackground(overrides: Record<string, boolean> | undefined, auto: string[], key: string): boolean {
+  return overrides?.[key] ?? auto.includes(key)
 }
 
 /** What the Host applies to a test without settings. */

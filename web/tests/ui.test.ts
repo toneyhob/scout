@@ -19,6 +19,9 @@ import {
   entryTitle,
   prettyJson,
   restoredSettings,
+  bgChoice,
+  setBgChoice,
+  isBackground,
   DEFAULT_SETTINGS,
 } from '../src/lib/ui.ts'
 import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
@@ -230,4 +233,25 @@ test('restoredSettings resets to defaults but keeps the mocked endpoints', () =>
   const changed = { ...DEFAULT_SETTINGS, stepTimeout: 99, waitIgnore: ['x'], mockEndpoints: ['GET a.example.com/x'] }
   assert.deepEqual(restoredSettings(changed), { ...DEFAULT_SETTINGS, mockEndpoints: ['GET a.example.com/x'] })
   assert.deepEqual(restoredSettings(null), DEFAULT_SETTINGS)
+})
+
+test('bgChoice and setBgChoice', () => {
+  assert.equal(bgChoice(undefined, 'gql:Ping'), 'auto')
+  assert.equal(bgChoice({ 'gql:Ping': true }, 'gql:Ping'), 'on')
+  assert.equal(bgChoice({ 'gql:Ping': false }, 'gql:Ping'), 'off')
+  assert.deepEqual(setBgChoice({}, 'gql:Ping', 'off'), { 'gql:Ping': false })
+  const before = { 'gql:Ping': true }
+  assert.deepEqual(setBgChoice(before, 'gql:Ping', 'auto'), {})
+  assert.deepEqual(before, { 'gql:Ping': true })
+})
+
+test('isBackground lets overrides win', () => {
+  assert.equal(isBackground({ 'gql:Ping': false }, ['gql:Ping'], 'gql:Ping'), false)
+  assert.equal(isBackground({}, ['gql:Ping'], 'gql:Ping'), true)
+  assert.equal(isBackground({ 'gql:Home': true }, [], 'gql:Home'), true)
+})
+
+test('restoredSettings keeps the background overrides', () => {
+  const changed = { ...DEFAULT_SETTINGS, stepTimeout: 99, backgroundOverrides: { 'gql:Ping': true } }
+  assert.deepEqual(restoredSettings(changed), { ...DEFAULT_SETTINGS, backgroundOverrides: { 'gql:Ping': true } })
 })

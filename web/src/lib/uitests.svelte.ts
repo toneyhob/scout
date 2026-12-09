@@ -180,10 +180,10 @@ class UITests {
     }
   }
 
-  /** Saves which endpoints the test mocks, keeping its other settings. Throws when the Host refuses: the caller
-   *  shows it, since the API data panel covers the page's own error banner. */
-  async saveMockEndpoints(test: UITestCase, keys: string[]): Promise<UITestCase> {
-    const next = { ...test, settings: { ...(test.settings ?? DEFAULT_SETTINGS), mockEndpoints: keys } }
+  /** Saves a change to the test's mocked or background endpoints, keeping its other settings. Throws when the Host
+   *  refuses: the caller shows it, since the API data panel covers the page's own error banner. */
+  async saveEndpointSettings(test: UITestCase, patch: Pick<TestSettings, 'mockEndpoints'> | Pick<TestSettings, 'backgroundOverrides'>): Promise<UITestCase> {
+    const next = { ...test, settings: { ...(test.settings ?? DEFAULT_SETTINGS), ...patch } }
     await api.tests.save(next)
     if (this.current?.id === next.id) this.current = next
     await this.load(this.bundleId, this.udid)

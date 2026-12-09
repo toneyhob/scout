@@ -59,6 +59,9 @@ export const api = {
       request<{ items: DataEntrySummary[] }>(`${testPath(bundleId, id)}/data`).then((r) => r.items),
     dataEntry: (bundleId: string, id: string, entryId: string) =>
       request<RecordedEntry>(`${testPath(bundleId, id)}/data/${enc(entryId)}`),
+    /** Endpoint keys the Host treats as background on its own, before the test's overrides. */
+    background: (bundleId: string, id: string) =>
+      request<{ auto: string[] }>(`${testPath(bundleId, id)}/background`).then((r) => r.auto),
     saveEntry: (bundleId: string, id: string, entryId: string, edit: { status: number; body: string }) =>
       request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { ...post(edit), method: 'PUT' }),
     /** The request goes to the real API from then on. */

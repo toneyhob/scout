@@ -1,10 +1,10 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
-  import { entryTitle, groupEntries, methodTone, prettyJson, statusTone } from '../lib/ui'
+  import { bgChoice, entryTitle, groupEntries, isBackground, methodTone, prettyJson, setBgChoice, statusTone, type BgChoice } from '../lib/ui'
   import { endpointKey, endpointsOf, isExcludedHost, setMocked } from '../lib/endpoint'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { DataEntrySummary, RecordedEntry, UITestCase } from '../lib/types'
+  import type { DataEntrySummary, RecordedEntry, TestSettings, UITestCase } from '../lib/types'
   import { HIGHLIGHT_LIMIT, highlightJson } from '../lib/format'
   import Icon from './Icon.svelte'
 
@@ -23,6 +23,8 @@
   let dlg = $state<HTMLDialogElement>()
   let test = $state<UITestCase | null>(null)
   let entries = $state<DataEntrySummary[]>([])
+  /** Endpoints the Host treats as background before the test's overrides. */
+  let autoBg = $state<string[]>([])
   let loaded = $state(false)
   let error = $state('')
   let chosen = $state<RecordedEntry | null>(null)
@@ -32,6 +34,7 @@
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
   const groups = $derived(groupEntries(entries, test?.steps ?? []))
+  const overrides = $derived(test?.settings?.backgroundOverrides)
   const mocked = $derived(test?.settings?.mockEndpoints ?? [])
   const excludeList = $derived(test?.settings?.dataExcludeHosts ?? [])
   const endpoints = $derived(endpointsOf(entries))
@@ -59,9 +62,10 @@
   async function load(b: string, id: string) {
     error = ''
     try {
-      const [tc, items] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id)])
+      const [tc, items, auto] = await Promise.all([api.tests.get(b, id), api.tests.data(b, id), api.tests.background(b, id)])
       test = tc
       entries = items
+      autoBg = auto
     } catch (e) {
       error = message(e)
     } finally {
@@ -69,13 +73,13 @@
     }
   }
 
-  /** Mocks or un-mocks `keys`, then saves the test. */
-  async function mock(keys: string[], on: boolean) {
+  /** Saves a settings change, showing the Host's refusal in the panel's own banner. */
+  async function saveSettings(patch: Pick<TestSettings, 'mockEndpoints'> | Pick<TestSettings, 'backgroundOverrides'>) {
     if (!test) return
     saving = true
     error = ''
     try {
-      test = await u.saveMockEndpoints(test, setMocked(mocked, keys, on))
+      test = await u.saveEndpointSettings(test, patch)
       onchange()
     } catch (e) {
       error = message(e)
@@ -83,6 +87,10 @@
       saving = false
     }
   }
+
+  /** Mocks or un-mocks `keys`. */
+  const mock = (keys: string[], on: boolean) => saveSettings({ mockEndpoints: setMocked(mocked, keys, on) })
+  const setBackground = (key: string, choice: BgChoice) => saveSettings({ backgroundOverrides: setBgChoice(overrides, key, choice) })
 
   async function choose(e: DataEntrySummary) {
     error = ''
@@ -158,6 +166,7 @@
               <h3 class="small muted">{g.title}</h3>
               <ul>
                 {#each g.items as e (e.id)}
+                  {@const bgKey = keyOf(e)}
                   <li class="item">
                     <button class="row" class:selected={chosen?.id === e.id} aria-current={chosen?.id === e.id ? 'true' : undefined}
                             onclick={() => choose(e)}>
@@ -166,6 +175,13 @@
                       <span class="pill mono {statusTone(e.status)}">{e.status}</span>
                       {#if e.edited}<span class="pill neutral">{t('uitests.dataEdited')}</span>{/if}
                     </button>
+                    <select class="bg field" aria-label={t('uitests.bgLabel', { endpoint: bgKey })} title={t('uitests.bgHint')}
+                            value={bgChoice(overrides, bgKey)} disabled={locked || saving}
+                            onchange={(ev) => setBackground(bgKey, ev.currentTarget.value as BgChoice)}>
+                      <option value="auto">{t('uitests.bgAuto', { state: t(isBackground(undefined, autoBg, bgKey) ? 'uitests.bgAutoYes' : 'uitests.bgAutoNo') })}</option>
+                      <option value="on">{t('uitests.bgOn')}</option>
+                      <option value="off">{t('uitests.bgOff')}</option>
+                    </select>
                     {#if isExcludedHost(e.host, excludeList)}
                       <span class="lock" title={t('uitests.mockLocked')} aria-label={t('uitests.mockLocked')} role="img"><Icon name="lock" size={16} /></span>
                     {:else}
@@ -236,6 +252,7 @@
   .mockbar span { flex: 1; }
   .item { display: flex; align-items: center; gap: 6px; }
   .calls, .lock { flex: none; }
+  .bg { flex: none; width: auto; height: 28px; padding: 0 6px; font-size: 12px; }
   .lock { display: inline-flex; color: var(--text-2); }
   .switch {
     flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: 0; border-radius: 9px;
