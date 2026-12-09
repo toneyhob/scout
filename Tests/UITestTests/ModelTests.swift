@@ -106,4 +106,18 @@ final class ModelTests: XCTestCase {
         let back = try JSONDecoder().decode(TestSettings.self, from: JSONEncoder().encode(t))
         XCTAssertEqual(back.backgroundOverrides, ["gql:Ping": true])
     }
+
+    func testSettingsWithoutSettleKeysDecodeDefaults() throws {
+        let json = #"{"stepTimeout":10,"quiet":0.3,"selectGap":0.3,"launchTimeout":30,"focusRecheck":15,"waitIgnore":[]}"#
+        let s = try JSONDecoder().decode(TestSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.stableFor, 0.4)
+        XCTAssertEqual(s.idleHorizon, 1.5)
+    }
+
+    func testRunStepSettleReasonRoundTripsAndIsOptional() throws {
+        let step = RunStep(stepId: "s-1", status: .passed, settled: false, settleReason: .screenMoving)
+        XCTAssertEqual(try JSONDecoder().decode(RunStep.self, from: JSONEncoder().encode(step)).settleReason, .screenMoving)
+        let old = #"{"stepId":"s1","status":"passed","settled":false,"screenshot":false,"requests":[],"events":[]}"#
+        XCTAssertNil(try JSONDecoder().decode(RunStep.self, from: Data(old.utf8)).settleReason)
+    }
 }

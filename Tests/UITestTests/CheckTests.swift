@@ -159,6 +159,13 @@ final class CheckTests: XCTestCase {
         XCTAssertNotNil(TestSettings(quiet: .nan).validationError)
     }
 
+    func testSettleSettingsValidation() {
+        XCTAssertEqual(TestSettings(stableFor: 0.05).validationError, "Time the screen must stay unchanged must be between 0.1–2 seconds")
+        XCTAssertEqual(TestSettings(idleHorizon: 6).validationError, "Look-ahead for app timers must be between 0.5–5 seconds")
+        XCTAssertNotNil(TestSettings(stableFor: .nan).validationError)
+        XCTAssertNil(TestSettings(stableFor: 2, idleHorizon: 0.5).validationError)
+    }
+
     func testOldStepScreenDecodesWithoutSettledAt() throws {
         let old = try JSONDecoder().decode(StepScreen.self, from: Data(#"{"snapshot":null,"focused":null,"requests":[],"events":[]}"#.utf8))
         XCTAssertNil(old.settledAt)

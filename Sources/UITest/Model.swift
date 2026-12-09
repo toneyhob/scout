@@ -168,6 +168,10 @@ public struct TestSettings: Codable, Sendable, Equatable {
     /// How long a step waits for focus to reach its recorded element before it fails.
     /// A cap, not a pace: the step goes on as soon as focus is there.
     public var focusRecheck: Double = 15
+    /// How long consecutive frames must match before the screen counts as settled.
+    public var stableFor: Double = 0.4
+    /// One-shot app timers due within this many seconds keep the step from settling.
+    public var idleHorizon: Double = 1.5
     /// URL substrings that are not counted as in flight.
     public var waitIgnore: [String] = []
     /// `Endpoint` keys answered from the recorded data; every other endpoint goes to the real API.
@@ -182,17 +186,18 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var backgroundOverrides: [String: Bool] = [:]
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
-                launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = [],
-                mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = [],
+                launchTimeout: Double = 30, focusRecheck: Double = 15, stableFor: Double = 0.4, idleHorizon: Double = 1.5,
+                waitIgnore: [String] = [], mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = [],
                 backgroundOverrides: [String: Bool] = [:]) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
-        self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
+        self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck
+        self.stableFor = stableFor; self.idleHorizon = idleHorizon; self.waitIgnore = waitIgnore
         self.mockEndpoints = mockEndpoints; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
         self.backgroundOverrides = backgroundOverrides
     }
 
     private enum CodingKeys: String, CodingKey {
-        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams, backgroundOverrides
+        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, stableFor, idleHorizon, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams, backgroundOverrides
     }
 
     private enum LegacyKeys: String, CodingKey { case dataMode }
@@ -205,6 +210,8 @@ public struct TestSettings: Codable, Sendable, Equatable {
         selectGap = try c.decode(Double.self, forKey: .selectGap)
         launchTimeout = try c.decode(Double.self, forKey: .launchTimeout)
         focusRecheck = try c.decode(Double.self, forKey: .focusRecheck)
+        stableFor = try c.decodeIfPresent(Double.self, forKey: .stableFor) ?? 0.4
+        idleHorizon = try c.decodeIfPresent(Double.self, forKey: .idleHorizon) ?? 1.5
         waitIgnore = try c.decode([String].self, forKey: .waitIgnore)
         mockEndpoints = try c.decodeIfPresent([String].self, forKey: .mockEndpoints) ?? []
         let legacy = try decoder.container(keyedBy: LegacyKeys.self)
@@ -222,6 +229,8 @@ public struct TestSettings: Codable, Sendable, Equatable {
             ("Pause before pressing select", selectGap, 0...5),
             ("Wait for the app to open", launchTimeout, 5...300),
             ("Longest wait for the screen to reach its recorded state", focusRecheck, 1...120),
+            ("Time the screen must stay unchanged", stableFor, 0.1...2),
+            ("Look-ahead for app timers", idleHorizon, 0.5...5),
         ]
         for l in limits where !l.value.isFinite || !l.range.contains(l.value) {
             return "\(l.label) must be between \(Self.format(l.range.lowerBound))–\(Self.format(l.range.upperBound)) seconds"
@@ -329,12 +338,22 @@ public struct RunLaunch: Codable, Sendable, Equatable {
     }
 }
 
+/// Why a step did not settle before its deadline.
+public enum SettleReason: String, Codable, Sendable, Equatable {
+    /// The network, focus or idle gate never cleared.
+    case appBusy
+    /// The gate cleared, but consecutive frames never matched.
+    case screenMoving
+}
+
 public struct RunStep: Codable, Sendable, Equatable {
     public var stepId: String
     public var status: StepStatus
     public var startedAt: Double?
     public var durationMs: Int?
     public var settled: Bool
+    /// Nil whenever `settled` is true.
+    public var settleReason: SettleReason?
     public var screenshot: Bool
     /// Thai, ready to show.
     public var error: String?
@@ -349,12 +368,12 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var api: ApiDiff?
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
-                settled: Bool = true, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
+                settled: Bool = true, settleReason: SettleReason? = nil, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
                 actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
                 checks: [CheckResult] = [], dataMisses: [RunRequest] = [], settledAt: Double? = nil,
                 api: ApiDiff? = nil) {
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
-        self.settled = settled; self.screenshot = screenshot; self.error = error; self.expected = expected
+        self.settled = settled; self.settleReason = settleReason; self.screenshot = screenshot; self.error = error; self.expected = expected
         self.actual = actual; self.requests = requests; self.events = events; self.checks = checks
         self.dataMisses = dataMisses; self.settledAt = settledAt; self.api = api
     }
@@ -366,6 +385,7 @@ public struct RunStep: Codable, Sendable, Equatable {
         startedAt = try c.decodeIfPresent(Double.self, forKey: .startedAt)
         durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs)
         settled = try c.decode(Bool.self, forKey: .settled)
+        settleReason = try c.decodeIfPresent(SettleReason.self, forKey: .settleReason)
         screenshot = try c.decode(Bool.self, forKey: .screenshot)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         expected = try c.decodeIfPresent(String.self, forKey: .expected)
