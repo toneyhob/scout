@@ -181,13 +181,15 @@ public struct ServedData: Codable, Sendable {
     public var excludeHosts: [String]
     public var volatileParams: [String]
 
-    /// Entries on excluded hosts are left out; empty lists become the defaults.
-    public static func make(from data: RecordedData, excludeHosts: [String], volatileParams: [String]) -> ServedData {
+    /// Entries on excluded hosts and of endpoints not in `mocked` are left out; empty lists become the defaults.
+    public static func make(from data: RecordedData, excludeHosts: [String], volatileParams: [String],
+                            mocked: Set<String>) -> ServedData {
         let exclude = excludeHosts.isEmpty ? DataRules.defaultExcludeHosts : excludeHosts
         let volatile = volatileParams.isEmpty ? DataRules.defaultVolatileParams : volatileParams
         let entries = data.entries.compactMap { e -> ServedEntry? in
             let host = URLComponents(string: e.url)?.host ?? ""
-            guard !DataRules.isExcluded(host: host, list: exclude) else { return nil }
+            guard !DataRules.isExcluded(host: host, list: exclude),
+                  mocked.contains(Endpoint.key(method: e.method, url: e.url, op: e.op)) else { return nil }
             let gql = e.op.map { ($0, e.vars ?? "{}") }
             return ServedEntry(key: DataMatch.key(method: e.method, url: e.url, graphQL: gql, volatile: volatile),
                                status: e.status, headers: e.headers, body: e.body)

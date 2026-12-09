@@ -2,8 +2,9 @@ import XCTest
 @testable import UITest
 
 final class RecordedDataTests: XCTestCase {
-    private func entry(_ id: String, step: String?, url: String = "https://a.com/x", status: Int = 200) -> RecordedEntry {
-        RecordedEntry(id: id, step: step, method: "GET", url: url, op: nil, vars: nil,
+    private func entry(_ id: String, step: String?, url: String = "https://a.com/x", status: Int = 200,
+                       op: String? = nil, vars: String? = nil) -> RecordedEntry {
+        RecordedEntry(id: id, step: step, method: op == nil ? "GET" : "POST", url: url, op: op, vars: vars,
                       status: status, headers: [:], body: "", edited: false)
     }
 
@@ -73,7 +74,7 @@ final class RecordedDataTests: XCTestCase {
 
     func testServerRepeatsLastAndStopsWhenOff() {
         let data = RecordedData(entries: [entry("d-00000001", step: nil, status: 1), entry("d-00000002", step: nil, status: 2)])
-        let server = DataServer(ServedData.make(from: data, excludeHosts: [], volatileParams: []))
+        let server = DataServer(ServedData.make(from: data, excludeHosts: [], volatileParams: [], mocked: ["GET a.com/x"]))
         XCTAssertEqual(server.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 1)
         XCTAssertEqual(server.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 2)
         XCTAssertEqual(server.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 2)
@@ -84,14 +85,15 @@ final class RecordedDataTests: XCTestCase {
 
     func testServerNeverAnswersExcludedHosts() {
         let data = RecordedData(entries: [entry("d-00000001", step: nil, url: "https://iam.example.com/token")])
-        let served = ServedData.make(from: data, excludeHosts: [], volatileParams: [])
+        let served = ServedData.make(from: data, excludeHosts: [], volatileParams: [],
+                                     mocked: ["GET iam.example.com/token"])
         XCTAssertTrue(served.entries.isEmpty)
         XCTAssertNil(DataServer(served).answer(method: "GET", url: "https://iam.example.com/token", body: nil))
     }
 
     func testServerLoadReadsServedFile() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
-        let served = ServedData.make(from: RecordedData(entries: [entry("d-00000001", step: nil)]), excludeHosts: [], volatileParams: [])
+        let served = ServedData.make(from: RecordedData(entries: [entry("d-00000001", step: nil)]), excludeHosts: [], volatileParams: [], mocked: ["GET a.com/x"])
         try JSONEncoder().encode(served).write(to: url)
         XCTAssertEqual(DataServer.load(contentsOf: url)?.answer(method: "GET", url: "https://a.com/x", body: nil)?.status, 200)
     }
@@ -112,5 +114,21 @@ final class RecordedDataTests: XCTestCase {
         XCTAssertEqual(kept.entries.map(\.id), ["d-00000001", "d-00000002", "d-00000004"])
         let fresh = RecordedData.merged(old: old, keptSteps: [], launch: [entry("d-00000005", step: nil)], new: [])
         XCTAssertEqual(fresh.entries.map(\.id), ["d-00000005"])
+    }
+
+    func testEndpointKey() {
+        XCTAssertEqual(Endpoint.key(method: "get", host: "API.Example.com", path: "/v2/shelf", op: nil), "GET api.example.com/v2/shelf")
+        XCTAssertEqual(Endpoint.key(method: "POST", host: "gql.example.com", path: "/graphql", op: "getContent"), "gql:getContent")
+        XCTAssertEqual(Endpoint.key(method: "GET", url: "https://api.example.com/v2/shelf?page=2&t=9", op: nil), "GET api.example.com/v2/shelf")
+    }
+
+    func testServedKeepsOnlyMockedEndpoints() {
+        let data = RecordedData(entries: [
+            entry("d-1", step: nil, url: "https://api.example.com/a"), entry("d-2", step: nil, url: "https://api.example.com/b"),
+            entry("d-3", step: nil, url: "https://gql.example.com/graphql", op: "getContent", vars: #"{"id":1}"#),
+            entry("d-4", step: nil, url: "https://gql.example.com/graphql", op: "getContent", vars: #"{"id":2}"#),
+        ])
+        let served = ServedData.make(from: data, excludeHosts: [], volatileParams: [], mocked: ["GET api.example.com/a", "gql:getContent"])
+        XCTAssertEqual(served.entries.count, 3)
     }
 }

@@ -52,8 +52,25 @@ final class ModelTests: XCTestCase {
     func testOldSettingsDecodeWithDataDefaults() throws {
         let json = #"{"stepTimeout":10,"quiet":0.3,"selectGap":0.3,"launchTimeout":30,"focusRecheck":15,"waitIgnore":[]}"#
         let s = try JSONDecoder().decode(TestSettings.self, from: Data(json.utf8))
-        XCTAssertEqual(s.dataMode, .real)
+        XCTAssertEqual(s.mockEndpoints, [])
         XCTAssertTrue(s.dataExcludeHosts.isEmpty)
         XCTAssertTrue(s.volatileParams.isEmpty)
+    }
+
+    func testLegacyRecordedDecodesAndIsNotWritten() throws {
+        let json = #"{"stepTimeout":10,"quiet":0.3,"selectGap":0.3,"launchTimeout":30,"focusRecheck":15,"waitIgnore":[],"dataMode":"recorded"}"#
+        let s = try JSONDecoder().decode(TestSettings.self, from: Data(json.utf8))
+        XCTAssertTrue(s.legacyRecorded)
+        XCTAssertEqual(s.mockEndpoints, [])
+        let out = String(decoding: try JSONEncoder().encode(s), as: UTF8.self)
+        XCTAssertFalse(out.contains("dataMode"))
+        XCTAssertFalse(out.contains("legacyRecorded"))
+    }
+
+    func testMockEndpointsRoundTrip() throws {
+        var s = TestSettings(); s.mockEndpoints = ["gql:getContent"]
+        let back = try JSONDecoder().decode(TestSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back.mockEndpoints, ["gql:getContent"])
+        XCTAssertFalse(back.legacyRecorded)
     }
 }

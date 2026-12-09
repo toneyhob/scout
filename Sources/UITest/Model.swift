@@ -155,8 +155,6 @@ public struct StepScreen: Codable, Sendable, Equatable {
     }
 }
 
-public enum DataMode: String, Codable, Sendable { case real, recorded }
-
 /// Replay tuning, in seconds. Missing in test.json written before replay existed.
 public struct TestSettings: Codable, Sendable, Equatable {
     public var stepTimeout: Double = 10
@@ -168,8 +166,10 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var focusRecheck: Double = 15
     /// URL substrings that are not counted as in flight.
     public var waitIgnore: [String] = []
-    /// Real API, or the responses recorded with the test.
-    public var dataMode: DataMode = .real
+    /// `Endpoint` keys answered from the recorded data; every other endpoint goes to the real API.
+    public var mockEndpoints: [String] = []
+    /// Set while decoding a test.json that says `"dataMode": "recorded"`; the Host turns it into `mockEndpoints`. Never encoded.
+    public var legacyRecorded = false
     /// Host prefixes never recorded or answered from recorded data; empty means `DataRules.defaultExcludeHosts`.
     public var dataExcludeHosts: [String] = []
     /// Query parameters left out of matching; empty means `DataRules.defaultVolatileParams`.
@@ -177,15 +177,17 @@ public struct TestSettings: Codable, Sendable, Equatable {
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
                 launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = [],
-                dataMode: DataMode = .real, dataExcludeHosts: [String] = [], volatileParams: [String] = []) {
+                mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = []) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
-        self.dataMode = dataMode; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
+        self.mockEndpoints = mockEndpoints; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
     }
 
     private enum CodingKeys: String, CodingKey {
-        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, dataMode, dataExcludeHosts, volatileParams
+        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams
     }
+
+    private enum LegacyKeys: String, CodingKey { case dataMode }
 
     // Settings written before recorded data have no data keys.
     public init(from decoder: Decoder) throws {
@@ -196,7 +198,9 @@ public struct TestSettings: Codable, Sendable, Equatable {
         launchTimeout = try c.decode(Double.self, forKey: .launchTimeout)
         focusRecheck = try c.decode(Double.self, forKey: .focusRecheck)
         waitIgnore = try c.decode([String].self, forKey: .waitIgnore)
-        dataMode = try c.decodeIfPresent(DataMode.self, forKey: .dataMode) ?? .real
+        mockEndpoints = try c.decodeIfPresent([String].self, forKey: .mockEndpoints) ?? []
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        legacyRecorded = try legacy.decodeIfPresent(String.self, forKey: .dataMode) == "recorded"
         dataExcludeHosts = try c.decodeIfPresent([String].self, forKey: .dataExcludeHosts) ?? []
         volatileParams = try c.decodeIfPresent([String].self, forKey: .volatileParams) ?? []
     }
@@ -250,13 +254,13 @@ public struct TestSummary: Codable, Sendable, Equatable {
     public var stepCount: Int
     public var updatedAt: Double
     public var lastRun: RunSummary?
-    /// The test's data mode, so the list can mark tests that play on recorded data.
-    public var dataMode: DataMode?
+    /// How many endpoints the test mocks, so the list can mark tests that play on recorded data.
+    public var mockCount: Int?
 
     public init(id: String, name: String, bundleId: String, stepCount: Int, updatedAt: Double, lastRun: RunSummary? = nil,
-                dataMode: DataMode? = nil) {
+                mockCount: Int? = nil) {
         self.id = id; self.name = name; self.bundleId = bundleId
-        self.stepCount = stepCount; self.updatedAt = updatedAt; self.lastRun = lastRun; self.dataMode = dataMode
+        self.stepCount = stepCount; self.updatedAt = updatedAt; self.lastRun = lastRun; self.mockCount = mockCount
     }
 }
 
