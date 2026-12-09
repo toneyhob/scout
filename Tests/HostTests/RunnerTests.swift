@@ -11,6 +11,8 @@ final class FakeDriver: ReplayDriver, @unchecked Sendable {
     private var _times: [Double] = []
     /// 1-based press number that throws.
     let throwOn: Int?
+    /// Runs inside every press, before it returns. Set before playing.
+    var onPress: (@Sendable (RemoteKey) -> Void)?
     init(throwOn: Int? = nil) { self.throwOn = throwOn }
     var keys: [RemoteKey] { lock.withLock { _keys } }
     var times: [Double] { lock.withLock { _times } }
@@ -19,6 +21,7 @@ final class FakeDriver: ReplayDriver, @unchecked Sendable {
             _keys.append(key); _times.append(testClock())
             return _keys.count
         }
+        onPress?(key)
         if n == throwOn { throw Boom() }
         return 1
     }
@@ -33,11 +36,20 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     private var _activity: (requests: [RunRequest], events: [RunEvent]) = ([], [])
     private var _snapshotCalls = 0
     private var _activityFrom: [Double] = []
+    private var _timed: [RunRequest] = []
+    private var _windows: [(from: Double, to: Double)] = []
+    /// Runs on each `axSnapshot`. Set before playing.
+    var onSnapshot: (@Sendable () -> Void)?
 
     func set(inFlight: Int) { lock.withLock { _inFlight = inFlight } }
     func set(focusTime: Double?) { lock.withLock { _focusTime = focusTime } }
     func set(snapshots: [AXSnapshot?]) { lock.withLock { _snapshots = snapshots } }
     func set(activity: (requests: [RunRequest], events: [RunEvent])) { lock.withLock { _activity = activity } }
+    /// Requests with a start time; once any exist, `stepActivity` returns those inside `[from, to)`.
+    func set(timed: [RunRequest]) { lock.withLock { _timed = timed } }
+    func addTimed(_ r: RunRequest) { lock.withLock { _timed.append(r) } }
+    /// Every `stepActivity` window while timed requests exist, in order.
+    var windows: [(from: Double, to: Double)] { lock.withLock { _windows } }
     var snapshotCalls: Int { lock.withLock { _snapshotCalls } }
     /// The `from` of every `stepActivity` call.
     var activityFrom: [Double] { lock.withLock { _activityFrom } }
@@ -45,14 +57,20 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
-        lock.withLock {
+        onSnapshot?()
+        return lock.withLock {
             _snapshotCalls += 1
             guard !_snapshots.isEmpty else { return nil }
             return _snapshots.count > 1 ? _snapshots.removeFirst() : _snapshots[0]
         }
     }
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent]) {
-        lock.withLock { _activityFrom.append(from); return _activity }
+        lock.withLock {
+            _activityFrom.append(from)
+            guard !_timed.isEmpty else { return _activity }
+            _windows.append((from, to))
+            return (_timed.filter { r in r.ts.map { from <= $0 && $0 < to } ?? false }, [])
+        }
     }
 }
 
@@ -392,8 +410,10 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps[0].status, .passed)
         let pressed = try XCTUnwrap(driver.times.first)
         XCTAssertGreaterThan(pressed - (run.steps[0].startedAt ?? 0), 0.2)
-        XCTAssertFalse(signals.activityFrom.isEmpty)
-        for from in signals.activityFrom { XCTAssertEqual(from, pressed, accuracy: 0.05) }
+        // The first window read is the launch's, closed at the press.
+        let stepFroms = signals.activityFrom.dropFirst()
+        XCTAssertFalse(stepFroms.isEmpty)
+        for from in stepFroms { XCTAssertEqual(from, pressed, accuracy: 0.05) }
     }
 
     private final class LoggingDriver: ReplayDriver {
@@ -845,5 +865,119 @@ final class RunnerTests: XCTestCase {
         ], []))
         let run = await play(try recordedTest([step("a", .down)]), driver: FakeDriver())
         XCTAssertEqual(run.steps[0].dataMisses.map(\.path), ["/x"])
+    }
+
+    // MARK: Per-step windows and API diff
+
+    private func req(_ path: String, ts: Double = testClock()) -> RunRequest {
+        RunRequest(method: "GET", host: "api.example.com", path: path, status: 200, ts: ts)
+    }
+
+    func testLaunchBucketHoldsRequestsBeforeFirstPress() async throws {
+        let test = try makeTest([step("a", .down)])
+        let launcher = FakeLauncher()
+        let sig = signals!
+        launcher.set(onRelaunch: { sig.addTimed(self.req("/config")) })
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.launch?.requests.map(\.path), ["/config"])
+        XCTAssertNotNil(run.launch?.settledAt)
+        XCTAssertFalse(run.steps[0].requests.contains { $0.path == "/config" })
+    }
+
+    func testLateRequestBeforeNextPressBelongsToPreviousStep() async throws {
+        let test = try makeTest([step("a", .select), step("b", .right, label: "Home")])
+        signals.set(snapshots: [snapshot("Home")])
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { key in sig.addTimed(self.req(key == .select ? "/a" : "/b")) }
+        signals.onSnapshot = { sig.addTimed(self.req("/late")) }
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.steps[0].requests.map(\.path), ["/a", "/late"])
+        XCTAssertEqual(run.steps[1].requests.map(\.path), ["/b"])
+        XCTAssertGreaterThan(try XCTUnwrap(run.steps[0].requests[1].ts), try XCTUnwrap(run.steps[0].settledAt))
+    }
+
+    func testWindowsChainWithoutGapOrOverlap() async throws {
+        let test = try makeTest([step("a", .down), step("b", .down), step("c", .down)])
+        signals.set(timed: [req("/seed", ts: 0)])
+        let launcher = FakeLauncher()
+        let relaunched = StepLog()
+        launcher.set(onRelaunch: { relaunched.add(String(testClock())) })
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.status, .passed)
+        // A window is read again until it closes; the close is the last read of each `from`.
+        var closes: [(from: Double, to: Double)] = []
+        for w in signals.windows {
+            if let last = closes.last, last.from == w.from { closes[closes.count - 1] = w } else { closes.append(w) }
+        }
+        XCTAssertEqual(closes.count, 4)
+        for k in 0..<(closes.count - 1) { XCTAssertEqual(closes[k].to, closes[k + 1].from) }
+        XCTAssertLessThanOrEqual(closes[0].from, try XCTUnwrap(relaunched.all.first.flatMap(Double.init)))
+        XCTAssertLessThan(closes[0].from, try XCTUnwrap(run.steps[0].startedAt))
+    }
+
+    func testNextStepFocusFailureClosesPreviousWindow() async throws {
+        let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Play")])
+        let sig = signals!
+        signals.onSnapshot = { sig.addTimed(self.req("/late")) }
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.status, .failed)
+        XCTAssertTrue(run.steps[0].requests.contains { $0.path == "/late" })
+        XCTAssertEqual(run.steps[1].requests, [])
+    }
+
+    private func saveRecording(_ test: UITestCase) throws {
+        try store.saveStepScreen(StepScreen(requests: [req("/home", ts: 1), req("/gone", ts: 1)], settledAt: 2),
+                                 bundleId: bundle, testId: test.id, stepId: "a")
+    }
+
+    func testStepDiffAgainstRecording() async throws {
+        let test = try makeTest([step("a", .down)])
+        try saveRecording(test)
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")); sig.addTimed(self.req("/new")) }
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].api, ApiDiff(extra: ["GET api.example.com/new"], missing: ["GET api.example.com/gone"],
+                                                 background: [], cut: true))
+    }
+
+    func testNoRecordingMeansNoDiff() async throws {
+        let test = try makeTest([step("a", .down)])
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")) }
+        let run = await play(test, driver: driver)
+
+        XCTAssertNil(run.steps[0].api)
+        XCTAssertNotNil(run.launch)
+        XCTAssertNil(run.launch?.api)
+    }
+
+    func testApiMatchesRecordingCheckFailsStep() async throws {
+        let check = Check(id: "c-00000004", kind: .apiMatchesRecording)
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [check])])
+        try saveRecording(test)
+        let sig = signals!
+
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")) }
+        let failed = await play(test, driver: driver)
+        XCTAssertEqual(failed.steps[0].status, .failed)
+        XCTAssertTrue(try XCTUnwrap(failed.steps[0].checks.first?.actual).contains("Missing: GET api.example.com/gone"))
+
+        signals = FakeSignals()
+        let sig2 = signals!
+        let driver2 = FakeDriver()
+        driver2.onPress = { _ in sig2.addTimed(self.req("/home")); sig2.addTimed(self.req("/gone")) }
+        let passed = await play(test, driver: driver2)
+        XCTAssertEqual(passed.steps[0].status, .passed)
     }
 }

@@ -230,6 +230,8 @@ actor Runner {
                               save: save, onUpdate: onUpdate)
             }
         }
+        let baseline = store.apiBaseline(test)
+        let launchFrom = now()
         do {
             // A lead-in is followed by recording, which keeps whole API bodies.
             try await launcher.relaunch(udid: udid, bundleId: test.bundleId, firebaseDebug: firebaseDebug,
@@ -238,25 +240,38 @@ actor Runner {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }
         _ = await wait(udid: udid, after: now(), timeout: s.launchTimeout, settings: s)
+        run.launch = RunLaunch(settledAt: now())
         update { $0.phase = .playing }
 
         let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
-                                     capture: save, isStopped: isStopped, onUpdate: onUpdate)
+                                     capture: save, isStopped: isStopped, onUpdate: onUpdate,
+                                     baseline: baseline, launchFrom: launchFrom)
         return finish(&run, status, save: save, onUpdate: onUpdate)
     }
 
     /// Plays `steps` into `run.steps` (same order). Returns `.passed` when every step passed; after a failure or a stop
     /// the remaining steps are marked skipped. Does not save or finish the run. Takes no screenshots when `capture` is false.
+    /// A request belongs to the last step pressed before it started, or to the launch before the first press:
+    /// each window runs from its press (or `launchFrom`) to the next press, or to the end of play.
     private func playSteps(_ steps: [Step], test: UITestCase, run: inout TestRun, udid: String, settings s: TestSettings,
                            driver: ReplayDriver, capture: Bool, isStopped: @Sendable () async -> Bool,
-                           onUpdate: @Sendable (TestRun) -> Void) async -> RunStatus {
+                           onUpdate: @Sendable (TestRun) -> Void, baseline: ApiBaseline, launchFrom: Double) async -> RunStatus {
         /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
         /// the screen the test expects next. Holds that step's index until then.
         var deferred: Int?
+        /// The window collecting requests now; `bucket` nil is the launch.
+        var open: (bucket: Int?, from: Double)? = (nil, launchFrom)
+        func close(at to: Double) async {
+            guard let w = open else { return }
+            open = nil
+            await closeWindow(&run, bucket: w.bucket, from: w.from, to: to, settings: s, baseline: baseline)
+            onUpdate(run)
+        }
         for (i, step) in steps.enumerated() {
             let stepStart = now()
             if await isStopped() {
                 if let d = deferred { run.steps[d].screenshot = await captureStep(run, test, steps[d].id) }
+                await close(at: now())
                 skip(&run, from: i, onUpdate: onUpdate)
                 return .stopped
             }
@@ -274,28 +289,27 @@ actor Runner {
             // Press to settled: the checks and the previous step's deferred screenshot do not count.
             result.durationMs = Int(((now() - stepStart - flushTime) * 1000).rounded())
 
-            // Requests from before the press belong to the previous step.
-            let since = pressed ?? stepStart
-            var checked: (requests: [RunRequest], events: [RunEvent])?
-            if result.error == nil, !step.checks.isEmpty {
-                let done = await runChecks(step.checks, test: test, udid: udid, since: since, settings: s)
-                result.checks = done.results
-                checked = done.activity
-                if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
-            }
-            let final: (requests: [RunRequest], events: [RunEvent])
-            if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: since, to: now()) }
-            result.requests = final.requests
-            if !s.mockEndpoints.isEmpty {
-                // Unserved calls to mocked endpoints that failed for real: what the recorded data is missing.
-                let mocked = Set(s.mockEndpoints)
-                result.dataMisses = final.requests.filter {
-                    $0.served != true && !DataRules.isExcluded(host: $0.host ?? "", list: s.dataExcludeHosts)
-                        && mocked.contains(Endpoint.key(method: $0.method ?? "", host: $0.host ?? "", path: $0.path ?? "", op: $0.op))
-                        && (($0.status ?? 0) >= 400 || $0.error != nil)
+            if let pressed {
+                await close(at: pressed)
+                open = (i, pressed)
+                // Live progress until the window closes at the next press.
+                var checked: (requests: [RunRequest], events: [RunEvent])?
+                if result.error == nil, !step.checks.isEmpty {
+                    let done = await runChecks(step.checks, test: test, step: step, udid: udid, since: pressed,
+                                               settings: s, baseline: baseline)
+                    result.settledAt = now()
+                    result.checks = done.results
+                    checked = done.activity
+                    if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
                 }
+                let final: (requests: [RunRequest], events: [RunEvent])
+                if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: pressed, to: now()) }
+                result.requests = final.requests
+                result.dataMisses = misses(final.requests, settings: s)
+                result.events = final.events.map(\.name)
+            } else {
+                await close(at: now())
             }
-            result.events = final.events.map(\.name)
             result.status = result.error == nil ? .passed : .failed
 
             if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
@@ -312,11 +326,47 @@ actor Runner {
             onUpdate(run)
 
             if result.status == .failed {
+                await close(at: now())
                 skip(&run, from: i + 1, onUpdate: onUpdate)
                 return .failed
             }
         }
+        await close(at: now())
         return .passed
+    }
+
+    /// Gives one window's requests and events, data misses and API diff to its step, or to the launch when `bucket` is nil.
+    private func closeWindow(_ run: inout TestRun, bucket: Int?, from: Double, to: Double, settings: TestSettings,
+                             baseline: ApiBaseline) async {
+        let activity = await signals.stepActivity(udid: run.udid, from: from, to: to)
+        let events = activity.events.map(\.name)
+        let dataMisses = misses(activity.requests, settings: settings)
+        if let b = bucket {
+            run.steps[b].requests = activity.requests
+            run.steps[b].events = events
+            run.steps[b].dataMisses = dataMisses
+            run.steps[b].api = ApiCompare.diff(activity.requests, until: run.steps[b].settledAt,
+                                               baseline: baseline.steps[run.steps[b].stepId], background: baseline.background)
+        } else {
+            var launch = run.launch ?? RunLaunch()
+            launch.requests = activity.requests
+            launch.events = events
+            launch.dataMisses = dataMisses
+            launch.api = ApiCompare.diff(activity.requests, until: launch.settledAt, baseline: baseline.launch,
+                                         background: baseline.background)
+            run.launch = launch
+        }
+    }
+
+    /// Unserved calls to mocked endpoints that failed for real: what the recorded data is missing.
+    private func misses(_ requests: [RunRequest], settings s: TestSettings) -> [RunRequest] {
+        guard !s.mockEndpoints.isEmpty else { return [] }
+        let mocked = Set(s.mockEndpoints)
+        return requests.filter {
+            $0.served != true && !DataRules.isExcluded(host: $0.host ?? "", list: s.dataExcludeHosts)
+                && mocked.contains(Endpoint.key(method: $0.method ?? "", host: $0.host ?? "", path: $0.path ?? "", op: $0.op))
+                && (($0.status ?? 0) >= 400 || $0.error != nil)
+        }
     }
 
     private func captureStep(_ run: TestRun, _ test: UITestCase, _ stepId: String) async -> Bool {
@@ -335,8 +385,10 @@ actor Runner {
 
     /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
     /// `noApiErrors` once over the final window. Results come in the order of `checks`.
-    private func runChecks(_ checks: [Check], test: UITestCase, udid: String, since: Double,
-                           settings s: TestSettings) async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent])) {
+    private func runChecks(_ checks: [Check], test: UITestCase, step: Step, udid: String, since: Double,
+                           settings s: TestSettings, baseline: ApiBaseline)
+        async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent])) {
+        let recorded = baseline.steps[step.id]
         let deadline = now() + s.focusRecheck
         var results = [CheckResult?](repeating: nil, count: checks.count)
         var activity = (requests: [RunRequest](), events: [RunEvent]())
@@ -346,7 +398,8 @@ actor Runner {
                 let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 activity = await signals.stepActivity(udid: udid, from: since, to: now())
                 for j in polled {
-                    results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events)
+                    results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events,
+                                                    baseline: recorded, background: baseline.background)
                 }
                 if polled.allSatisfy({ results[$0]?.passed == true }) || now() >= deadline { break }
                 try? await Task.sleep(for: .milliseconds(300))
@@ -355,7 +408,8 @@ actor Runner {
             activity = await signals.stepActivity(udid: udid, from: since, to: now())
         }
         for j in checks.indices where checks[j].kind == .noApiErrors {
-            results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events)
+            results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events,
+                                            baseline: recorded, background: baseline.background)
         }
         return (results.compactMap { $0 }, activity)
     }
@@ -400,6 +454,7 @@ actor Runner {
             return pressed
         }
         result.settled = await wait(udid: udid, after: now(), timeout: s.stepTimeout, settings: s)
+        result.settledAt = now()
         return pressed
     }
 
