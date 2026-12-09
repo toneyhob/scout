@@ -19,7 +19,9 @@ let package = Package(
         .target(name: "UITest"),
         // ObjC constructor that boots the Swift probe when the dylib is loaded.
         .target(name: "ProbeLoader"),
-        .target(name: "Probe", dependencies: ["Shared", "UITest", "ProbeLoader"]),
+        // Timer and load bookkeeping for the probe's idle report; Foundation and the ObjC runtime only, so it is tested on macOS.
+        .target(name: "ProbeIdle", dependencies: ["UITest"]),
+        .target(name: "Probe", dependencies: ["Shared", "UITest", "ProbeLoader", "ProbeIdle"]),
         .executableTarget(
             name: "Host",
             dependencies: [
@@ -31,6 +33,7 @@ let package = Package(
         ),
         .testTarget(name: "UITestTests", dependencies: ["UITest"]),
         .testTarget(name: "HostTests", dependencies: ["Host", "UITest"]),
+        .testTarget(name: "ProbeIdleTests", dependencies: ["ProbeIdle"]),
     ],
     swiftLanguageModes: [.v5]
 )

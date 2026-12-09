@@ -1,4 +1,5 @@
 import Foundation
+@_exported import ProbeIdle
 import Shared
 import UITest
 
