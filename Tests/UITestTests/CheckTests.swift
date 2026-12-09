@@ -165,4 +165,29 @@ final class CheckTests: XCTestCase {
         let screen = StepScreen(settledAt: 3.5)
         XCTAssertEqual(try JSONDecoder().decode(StepScreen.self, from: JSONEncoder().encode(screen)), screen)
     }
+
+    private func api(_ path: String) -> RunRequest { RunRequest(method: "GET", host: "api.example.com", path: path) }
+
+    func testApiMatchesRecordingPassesOnSameSet() {
+        let r = CheckEval.evaluate(check(.apiMatchesRecording), snapshot: nil,
+                                   requests: [api("/home"), api("/home"), api("/ping")], events: [],
+                                   baseline: StepBaseline(endpoints: ["GET api.example.com/home"], cut: true),
+                                   background: ["GET api.example.com/ping"])
+        XCTAssertTrue(r.passed)
+        XCTAssertEqual(r.expected, "Same APIs as the recording")
+        XCTAssertEqual(r.actual, "Same APIs")
+    }
+
+    func testApiMatchesRecordingListsExtraAndMissing() {
+        let r = CheckEval.evaluate(check(.apiMatchesRecording), snapshot: nil, requests: [api("/home"), api("/new")], events: [],
+                                   baseline: StepBaseline(endpoints: ["GET api.example.com/home", "GET api.example.com/old"], cut: true))
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.actual, "Extra: GET api.example.com/new · Missing: GET api.example.com/old")
+    }
+
+    func testApiMatchesRecordingWithoutBaselineFails() {
+        let r = CheckEval.evaluate(check(.apiMatchesRecording), snapshot: nil, requests: [api("/home")], events: [], baseline: nil)
+        XCTAssertFalse(r.passed)
+        XCTAssertTrue(r.actual.hasPrefix("No recording of this step"))
+    }
 }

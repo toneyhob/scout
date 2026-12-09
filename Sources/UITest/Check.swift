@@ -76,7 +76,8 @@ public enum CheckEval {
     /// Maximum distance (points) between frame centres for a text check to accept a node.
     private static let textReach = 24.0
 
-    public static func evaluate(_ c: Check, snapshot: AXSnapshot?, requests: [RunRequest], events: [RunEvent]) -> CheckResult {
+    public static func evaluate(_ c: Check, snapshot: AXSnapshot?, requests: [RunRequest], events: [RunEvent],
+                                baseline: StepBaseline? = nil, background: Set<String> = []) -> CheckResult {
         func result(_ passed: Bool, _ expected: String, _ actual: String) -> CheckResult {
             CheckResult(checkId: c.id, passed: passed, expected: expected, actual: actual)
         }
@@ -131,7 +132,14 @@ public enum CheckEval {
             return result(passed, expected, closest.map { eventText($0.name, $0.params) } ?? "No such event")
 
         case .apiMatchesRecording:
-            return result(false, "Same APIs as the recording", "Not implemented")
+            let expected = "Same APIs as the recording"
+            guard let d = ApiCompare.diff(requests, until: nil, baseline: baseline, background: background) else {
+                return result(false, expected, "No recording of this step to compare with — record it again")
+            }
+            if d.extra.isEmpty && d.missing.isEmpty { return result(true, expected, "Same APIs") }
+            let parts = [d.extra.isEmpty ? nil : "Extra: " + d.extra.joined(separator: ", "),
+                         d.missing.isEmpty ? nil : "Missing: " + d.missing.joined(separator: ", ")]
+            return result(false, expected, parts.compactMap { $0 }.joined(separator: " · "))
         }
     }
 
