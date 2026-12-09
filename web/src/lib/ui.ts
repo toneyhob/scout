@@ -207,6 +207,11 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
   return { text: out, ok: true }
 }
 
+/** Settings back to the defaults; which endpoints are mocked is chosen in the API data panel, so it stays. */
+export function restoredSettings(current?: TestSettings | null): TestSettings {
+  return { ...DEFAULT_SETTINGS, mockEndpoints: current?.mockEndpoints ?? [] }
+}
+
 /** What the Host applies to a test without settings. */
 export const DEFAULT_SETTINGS: TestSettings = {
   stepTimeout: 10, quiet: 0.3, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [], mockEndpoints: [],

@@ -18,6 +18,8 @@ import {
   groupEntries,
   entryTitle,
   prettyJson,
+  restoredSettings,
+  DEFAULT_SETTINGS,
 } from '../src/lib/ui.ts'
 import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -222,4 +224,10 @@ test('prettyJson only changes whitespace outside strings', () => {
   assert.deepEqual(prettyJson('{ "a" : [ ] , "b":{}, "s":"x, {y}: \\"z\\" \\u0e2a\\/"}'),
     { text: '{\n  "a": [],\n  "b": {},\n  "s": "x, {y}: \\"z\\" \\u0e2a\\/"\n}', ok: true })
   assert.deepEqual(prettyJson('[1,[2]]'), { text: '[\n  1,\n  [\n    2\n  ]\n]', ok: true })
+})
+
+test('restoredSettings resets to defaults but keeps the mocked endpoints', () => {
+  const changed = { ...DEFAULT_SETTINGS, stepTimeout: 99, waitIgnore: ['x'], mockEndpoints: ['GET a.example.com/x'] }
+  assert.deepEqual(restoredSettings(changed), { ...DEFAULT_SETTINGS, mockEndpoints: ['GET a.example.com/x'] })
+  assert.deepEqual(restoredSettings(null), DEFAULT_SETTINGS)
 })

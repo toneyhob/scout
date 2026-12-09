@@ -73,11 +73,15 @@
   async function mock(keys: string[], on: boolean) {
     if (!test) return
     saving = true
-    const next = await u.saveMockEndpoints(test, setMocked(mocked, keys, on))
-    saving = false
-    if (!next) return
-    test = next
-    onchange()
+    error = ''
+    try {
+      test = await u.saveMockEndpoints(test, setMocked(mocked, keys, on))
+      onchange()
+    } catch (e) {
+      error = message(e)
+    } finally {
+      saving = false
+    }
   }
 
   async function choose(e: DataEntrySummary) {
@@ -168,7 +172,7 @@
                       {@const key = keyOf(e)}
                       {@const n = uses.get(key) ?? 0}
                       {#if n > 1}<span class="small muted calls">{t('uitests.mockUses', { n })}</span>{/if}
-                      <button class="switch" role="switch" aria-checked={mocked.includes(key)} aria-label={t('uitests.mockSwitch')} title={key}
+                      <button class="switch" role="switch" aria-checked={mocked.includes(key)} aria-label={t('uitests.mockSwitchFor', { key })} title={key}
                               disabled={locked || saving} onclick={() => mock([key], !mocked.includes(key))}><span class="knob"></span></button>
                     {/if}
                   </li>

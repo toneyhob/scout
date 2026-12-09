@@ -93,6 +93,7 @@ export const uitests = {
   'uitests.dataPick': { en: 'Select an entry on the left to view or edit its response', th: 'เลือกรายการทางซ้ายเพื่อดูหรือแก้ response' },
   'uitests.dataDelete': { en: 'Delete this response', th: 'ลบ response นี้' },
   'uitests.mockSwitch': { en: 'Mock', th: 'Mock' },
+  'uitests.mockSwitchFor': { en: 'Mock {key}', th: 'Mock {key}' },
   'uitests.mockCount': { en: 'Mock {n} of {m} endpoints', th: 'Mock {n} จาก {m} เส้น' },
   'uitests.mockAll': { en: 'Mock all', th: 'Mock ทั้งหมด' },
   'uitests.realAll': { en: 'Real for all', th: 'ใช้จริงทั้งหมด' },
