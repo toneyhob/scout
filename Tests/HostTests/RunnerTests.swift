@@ -135,7 +135,7 @@ final class RunnerTests: XCTestCase {
     var signals: FakeSignals!
     var shots: FakeShots!
     var updates: Updates!
-    let bundle = "com.tvs.truevisionsnow.stg"
+    let bundle = "com.example.app"
     let udid = "SIM-1"
     let small = TestSettings(stepTimeout: 0.3, quiet: 0.02, selectGap: 0.05, launchTimeout: 0.3, focusRecheck: 0.1)
     let focus = Rect(x: 100, y: 200, w: 300, h: 150)

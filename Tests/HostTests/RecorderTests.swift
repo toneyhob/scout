@@ -68,7 +68,7 @@ final class RecorderTests: XCTestCase {
     var changes: Changes!
     var recorder: Recorder!
     var test: UITestCase!
-    let bundle = "com.tvs.truevisionsnow.stg"
+    let bundle = "com.example.app"
     let udid = "SIM-1"
 
     override func setUpWithError() throws {

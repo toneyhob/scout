@@ -7,7 +7,7 @@ import Hummingbird
 final class TestStoreTests: XCTestCase {
     var root: URL!
     var store: TestStore!
-    let bundle = "com.tvs.truevisionsnow.stg"
+    let bundle = "com.example.app"
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

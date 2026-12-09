@@ -5,8 +5,8 @@ private var instanceIdKey: UInt8 = 0
 
 /// Read-only hook on -[UIViewController viewWillAppear:]: reports when a screen starts to
 /// appear. Firebase screen_view arrives later, or not at all when the screen name does not
-/// change, so this marks where a screen's own requests begin (F-NET-13). Measured on the
-/// TrueVisions app: viewWillAppear came 40-70 ms before each screen's first request.
+/// change, so this marks where a screen's own requests begin (F-NET-13). Measured on a
+/// tvOS streaming app: viewWillAppear came 40-70 ms before each screen's first request.
 enum ScreenHook {
     static func install() -> [String: String] {
         let sel = NSSelectorFromString("viewWillAppear:")
