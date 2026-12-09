@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CheckKind: String, Codable, Sendable { case textIs, textContains, visible, focusIs, apiCalled, noApiErrors, eventSent }
+public enum CheckKind: String, Codable, Sendable { case textIs, textContains, visible, focusIs, apiCalled, noApiErrors, eventSent, apiMatchesRecording }
 
 public struct Check: Codable, Sendable, Equatable, Identifiable {
     /// `c-` + 8 lowercase hex.
@@ -47,6 +47,7 @@ public struct Check: Codable, Sendable, Equatable, Identifiable {
         case .apiCalled: return "Calls API \(api ?? "")"
         case .noApiErrors: return "No API errors"
         case .eventSent: return "Sends event \(CheckEval.eventText(event ?? "", params ?? [:]))"
+        case .apiMatchesRecording: return "APIs match the recording"
         }
     }
 }
@@ -128,6 +129,9 @@ public enum CheckEval {
             // The closest event is the one sharing the most expected params.
             let closest = named.max { a, b in matches(a, want) < matches(b, want) }
             return result(passed, expected, closest.map { eventText($0.name, $0.params) } ?? "No such event")
+
+        case .apiMatchesRecording:
+            return result(false, "Same APIs as the recording", "Not implemented")
         }
     }
 

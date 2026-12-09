@@ -73,4 +73,37 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(back.mockEndpoints, ["gql:getContent"])
         XCTAssertFalse(back.legacyRecorded)
     }
+
+    func testOldRunDecodesWithoutLaunchOrDiff() throws {
+        let json = """
+        {"schema":1,"id":"r-00000001","testId":"t-1","bundleId":"b","udid":"u","device":"d","osVersion":"26",
+         "startedAt":1,"status":"passed","steps":[{"stepId":"s-1","status":"passed","settled":true,"screenshot":false,
+         "requests":[{"method":"GET","host":"api.example.com","path":"/a"}],"events":[]}]}
+        """
+        let run = try JSONDecoder().decode(TestRun.self, from: Data(json.utf8))
+        XCTAssertNil(run.launch)
+        XCTAssertNil(run.steps[0].settledAt)
+        XCTAssertNil(run.steps[0].api)
+        XCTAssertNil(run.steps[0].requests[0].ts)
+    }
+
+    func testRunWithLaunchAndDiffRoundTrips() throws {
+        var step = RunStep(stepId: "s-1", status: .passed)
+        step.settledAt = 4
+        step.api = ApiDiff(extra: ["GET api.example.com/x"], missing: [], background: [], cut: true)
+        let launch = RunLaunch(requests: [RunRequest(method: "GET", host: "api.example.com", path: "/config", ts: 1)], settledAt: 2)
+        let run = TestRun(id: "r-00000001", testId: "t-1", bundleId: "com.example.app", udid: "u", device: "d",
+                          osVersion: "26", startedAt: 1, status: .passed, steps: [step], launch: launch)
+        let back = try JSONDecoder().decode(TestRun.self, from: JSONEncoder().encode(run))
+        XCTAssertEqual(back, run)
+    }
+
+    func testOldSettingsDecodeWithoutBackgroundOverrides() throws {
+        let json = #"{"stepTimeout":10,"quiet":0.3,"selectGap":0.3,"launchTimeout":30,"focusRecheck":15,"waitIgnore":[]}"#
+        let s = try JSONDecoder().decode(TestSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(s.backgroundOverrides, [:])
+        var t = TestSettings(); t.backgroundOverrides = ["gql:Ping": true]
+        let back = try JSONDecoder().decode(TestSettings.self, from: JSONEncoder().encode(t))
+        XCTAssertEqual(back.backgroundOverrides, ["gql:Ping": true])
+    }
 }

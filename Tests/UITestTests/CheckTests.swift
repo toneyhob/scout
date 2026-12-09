@@ -120,6 +120,7 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(check(.noApiErrors).describe, "No API errors")
         XCTAssertEqual(check(.eventSent, event: "e", params: ["b": "2", "a": "1"]).describe, "Sends event e (a=1, b=2)")
         XCTAssertEqual(check(.eventSent, event: "e").describe, "Sends event e")
+        XCTAssertEqual(check(.apiMatchesRecording).describe, "APIs match the recording")
     }
 
     func testCheckRoundTrip() throws {
@@ -156,5 +157,12 @@ final class CheckTests: XCTestCase {
         XCTAssertEqual(TestSettings(stepTimeout: 0).validationError, "Wait for the screen to settle per step must be between 1–120 seconds")
         XCTAssertEqual(TestSettings(quiet: 9).validationError, "Stillness needed to count as settled must be between 0.1–5 seconds")
         XCTAssertNotNil(TestSettings(quiet: .nan).validationError)
+    }
+
+    func testOldStepScreenDecodesWithoutSettledAt() throws {
+        let old = try JSONDecoder().decode(StepScreen.self, from: Data(#"{"snapshot":null,"focused":null,"requests":[],"events":[]}"#.utf8))
+        XCTAssertNil(old.settledAt)
+        let screen = StepScreen(settledAt: 3.5)
+        XCTAssertEqual(try JSONDecoder().decode(StepScreen.self, from: JSONEncoder().encode(screen)), screen)
     }
 }

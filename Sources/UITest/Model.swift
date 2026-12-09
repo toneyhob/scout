@@ -137,14 +137,17 @@ public struct StepScreen: Codable, Sendable, Equatable {
     public var focused: StepTarget?
     public var requests: [RunRequest]
     public var events: [RunEvent]
+    /// Probe-clock time the screen settled; requests after it belong to a later step. Nil in recordings made before this was kept.
+    public var settledAt: Double?
 
     public init(snapshot: AXSnapshot? = nil, focused: StepTarget? = nil, requests: [RunRequest] = [],
-                events: [RunEvent] = []) {
+                events: [RunEvent] = [], settledAt: Double? = nil) {
         self.snapshot = snapshot; self.focused = focused; self.requests = requests; self.events = events
+        self.settledAt = settledAt
     }
 
     // `nil` must encode as `null`, not be left out.
-    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events }
+    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events, settledAt }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -152,6 +155,7 @@ public struct StepScreen: Codable, Sendable, Equatable {
         try c.encode(focused, forKey: .focused)
         try c.encode(requests, forKey: .requests)
         try c.encode(events, forKey: .events)
+        try c.encodeIfPresent(settledAt, forKey: .settledAt)
     }
 }
 
@@ -174,17 +178,21 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var dataExcludeHosts: [String] = []
     /// Query parameters left out of matching; empty means `DataRules.defaultVolatileParams`.
     public var volatileParams: [String] = []
+    /// Endpoint key -> whether it counts as background (true) or not (false), overriding the automatic rule.
+    public var backgroundOverrides: [String: Bool] = [:]
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
                 launchTimeout: Double = 30, focusRecheck: Double = 15, waitIgnore: [String] = [],
-                mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = []) {
+                mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = [],
+                backgroundOverrides: [String: Bool] = [:]) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck; self.waitIgnore = waitIgnore
         self.mockEndpoints = mockEndpoints; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
+        self.backgroundOverrides = backgroundOverrides
     }
 
     private enum CodingKeys: String, CodingKey {
-        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams
+        case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams, backgroundOverrides
     }
 
     private enum LegacyKeys: String, CodingKey { case dataMode }
@@ -203,6 +211,7 @@ public struct TestSettings: Codable, Sendable, Equatable {
         legacyRecorded = try legacy.decodeIfPresent(String.self, forKey: .dataMode) == "recorded"
         dataExcludeHosts = try c.decodeIfPresent([String].self, forKey: .dataExcludeHosts) ?? []
         volatileParams = try c.decodeIfPresent([String].self, forKey: .volatileParams) ?? []
+        backgroundOverrides = try c.decodeIfPresent([String: Bool].self, forKey: .backgroundOverrides) ?? [:]
     }
 
     /// Thai text for the first value outside its range (or not finite); nil when all are valid.
@@ -277,11 +286,46 @@ public struct RunRequest: Codable, Sendable, Equatable {
     public var durationMs: Int?
     /// True when the probe answered it from recorded data.
     public var served: Bool?
+    /// Probe-clock time the request started.
+    public var ts: Double?
 
     public init(method: String? = nil, host: String? = nil, path: String? = nil, status: Int? = nil,
-                op: String? = nil, error: String? = nil, durationMs: Int? = nil, served: Bool? = nil) {
+                op: String? = nil, error: String? = nil, durationMs: Int? = nil, served: Bool? = nil,
+                ts: Double? = nil) {
         self.method = method; self.host = host; self.path = path; self.status = status
         self.op = op; self.error = error; self.durationMs = durationMs; self.served = served
+        self.ts = ts
+    }
+}
+
+/// How the endpoints one window called differ from the recording of it.
+public struct ApiDiff: Codable, Sendable, Equatable {
+    /// Called now, not in the recording.
+    public var extra: [String]
+    /// Called in the recording, not now.
+    public var missing: [String]
+    /// Background endpoint keys among this bucket's calls.
+    public var background: [String]
+    /// False when the recording had no `settledAt`, so its window could not be cut.
+    public var cut: Bool
+
+    public init(extra: [String], missing: [String], background: [String], cut: Bool) {
+        self.extra = extra; self.missing = missing; self.background = background; self.cut = cut
+    }
+}
+
+/// What the app called between launch and the first step.
+public struct RunLaunch: Codable, Sendable, Equatable {
+    public var requests: [RunRequest]
+    public var events: [String]
+    public var dataMisses: [RunRequest]
+    public var settledAt: Double?
+    public var api: ApiDiff?
+
+    public init(requests: [RunRequest] = [], events: [String] = [], dataMisses: [RunRequest] = [],
+                settledAt: Double? = nil, api: ApiDiff? = nil) {
+        self.requests = requests; self.events = events; self.dataMisses = dataMisses
+        self.settledAt = settledAt; self.api = api
     }
 }
 
@@ -301,15 +345,18 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var checks: [CheckResult]
     /// Recorded mode: requests the recorded data did not answer that then failed on the real API.
     public var dataMisses: [RunRequest]
+    public var settledAt: Double?
+    public var api: ApiDiff?
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
                 settled: Bool = true, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
                 actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
-                checks: [CheckResult] = [], dataMisses: [RunRequest] = []) {
+                checks: [CheckResult] = [], dataMisses: [RunRequest] = [], settledAt: Double? = nil,
+                api: ApiDiff? = nil) {
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
         self.settled = settled; self.screenshot = screenshot; self.error = error; self.expected = expected
         self.actual = actual; self.requests = requests; self.events = events; self.checks = checks
-        self.dataMisses = dataMisses
+        self.dataMisses = dataMisses; self.settledAt = settledAt; self.api = api
     }
 
     public init(from decoder: Decoder) throws {
@@ -327,6 +374,8 @@ public struct RunStep: Codable, Sendable, Equatable {
         events = try c.decode([String].self, forKey: .events)
         checks = try c.decodeIfPresent([CheckResult].self, forKey: .checks) ?? []
         dataMisses = try c.decodeIfPresent([RunRequest].self, forKey: .dataMisses) ?? []
+        settledAt = try c.decodeIfPresent(Double.self, forKey: .settledAt)
+        api = try c.decodeIfPresent(ApiDiff.self, forKey: .api)
     }
 }
 
@@ -360,13 +409,15 @@ public struct TestRun: Codable, Sendable, Equatable {
     public var status: RunStatus
     public var error: String?
     public var steps: [RunStep]
+    /// Calls made between launch and the first step.
+    public var launch: RunLaunch?
 
     public init(schema: Int = 1, id: String, testId: String, bundleId: String, udid: String, device: String,
                 osVersion: String, startedAt: Double, finishedAt: Double? = nil, status: RunStatus,
-                error: String? = nil, steps: [RunStep]) {
+                error: String? = nil, steps: [RunStep], launch: RunLaunch? = nil) {
         self.schema = schema; self.id = id; self.testId = testId; self.bundleId = bundleId; self.udid = udid
         self.device = device; self.osVersion = osVersion; self.startedAt = startedAt
-        self.finishedAt = finishedAt; self.status = status; self.error = error; self.steps = steps
+        self.finishedAt = finishedAt; self.status = status; self.error = error; self.steps = steps; self.launch = launch
     }
 
     public var summary: RunSummary {
