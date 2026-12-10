@@ -11,6 +11,24 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(test.settings)
     }
 
+    func testOldTestDecodesWithoutLaunchFields() throws {
+        let json = """
+        {"schema":1,"id":"t-1","name":"n","bundleId":"b","platform":"tvos","device":"d","osVersion":"26",
+         "createdAt":1,"updatedAt":2,"steps":[]}
+        """
+        let test = try JSONDecoder().decode(UITestCase.self, from: Data(json.utf8))
+        XCTAssertEqual(test.launchChecks, [])
+        XCTAssertFalse(test.launchScreenshot)
+    }
+
+    func testOldRunLaunchDecodes() throws {
+        let l = try JSONDecoder().decode(RunLaunch.self, from: Data(#"{"requests":[],"events":[],"dataMisses":[]}"#.utf8))
+        XCTAssertEqual(l.checks, [])
+        XCTAssertFalse(l.screenshot)
+        XCTAssertTrue(l.settled)
+        XCTAssertNil(l.settleReason)
+    }
+
     func testRunSummaryCounts() {
         let run = TestRun(id: "r-00000000", testId: "t", bundleId: "b", udid: "u", device: "d", osVersion: "26",
                           startedAt: 1, finishedAt: 2, status: .failed, error: nil, steps: [

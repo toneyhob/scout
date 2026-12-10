@@ -255,13 +255,35 @@ public struct UITestCase: Codable, Sendable, Equatable {
     public var updatedAt: Double
     public var steps: [Step]
     public var settings: TestSettings?
+    /// Checks on the screen the app opens on, before the first step.
+    public var launchChecks: [Check]
+    /// Whether that screen's screenshot is kept and compared.
+    public var launchScreenshot: Bool
 
     public init(schema: Int = 1, id: String, name: String, bundleId: String, platform: String, device: String,
-                osVersion: String, createdAt: Double, updatedAt: Double, steps: [Step], settings: TestSettings? = nil) {
+                osVersion: String, createdAt: Double, updatedAt: Double, steps: [Step], settings: TestSettings? = nil,
+                launchChecks: [Check] = [], launchScreenshot: Bool = false) {
         self.schema = schema; self.id = id; self.name = name; self.bundleId = bundleId
         self.platform = platform; self.device = device; self.osVersion = osVersion
         self.createdAt = createdAt; self.updatedAt = updatedAt; self.steps = steps
-        self.settings = settings
+        self.settings = settings; self.launchChecks = launchChecks; self.launchScreenshot = launchScreenshot
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        bundleId = try c.decode(String.self, forKey: .bundleId)
+        platform = try c.decode(String.self, forKey: .platform)
+        device = try c.decode(String.self, forKey: .device)
+        osVersion = try c.decode(String.self, forKey: .osVersion)
+        createdAt = try c.decode(Double.self, forKey: .createdAt)
+        updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+        steps = try c.decode([Step].self, forKey: .steps)
+        settings = try c.decodeIfPresent(TestSettings.self, forKey: .settings)
+        launchChecks = try c.decodeIfPresent([Check].self, forKey: .launchChecks) ?? []
+        launchScreenshot = try c.decodeIfPresent(Bool.self, forKey: .launchScreenshot) ?? false
     }
 }
 
@@ -323,6 +345,9 @@ public struct ApiDiff: Codable, Sendable, Equatable {
     }
 }
 
+/// The reserved id of the screen the app opens on, used where a step id is expected.
+public enum LaunchScreen { public static let id = "launch" }
+
 /// What the app called between launch and the first step.
 public struct RunLaunch: Codable, Sendable, Equatable {
     public var requests: [RunRequest]
@@ -330,11 +355,31 @@ public struct RunLaunch: Codable, Sendable, Equatable {
     public var dataMisses: [RunRequest]
     public var settledAt: Double?
     public var api: ApiDiff?
+    public var checks: [CheckResult]
+    public var screenshot: Bool
+    public var settled: Bool
+    /// Nil whenever `settled` is true.
+    public var settleReason: SettleReason?
 
     public init(requests: [RunRequest] = [], events: [String] = [], dataMisses: [RunRequest] = [],
-                settledAt: Double? = nil, api: ApiDiff? = nil) {
+                settledAt: Double? = nil, api: ApiDiff? = nil, checks: [CheckResult] = [],
+                screenshot: Bool = false, settled: Bool = true, settleReason: SettleReason? = nil) {
         self.requests = requests; self.events = events; self.dataMisses = dataMisses
-        self.settledAt = settledAt; self.api = api
+        self.settledAt = settledAt; self.api = api; self.checks = checks
+        self.screenshot = screenshot; self.settled = settled; self.settleReason = settleReason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requests = try c.decode([RunRequest].self, forKey: .requests)
+        events = try c.decode([String].self, forKey: .events)
+        dataMisses = try c.decode([RunRequest].self, forKey: .dataMisses)
+        settledAt = try c.decodeIfPresent(Double.self, forKey: .settledAt)
+        api = try c.decodeIfPresent(ApiDiff.self, forKey: .api)
+        checks = try c.decodeIfPresent([CheckResult].self, forKey: .checks) ?? []
+        screenshot = try c.decodeIfPresent(Bool.self, forKey: .screenshot) ?? false
+        settled = try c.decodeIfPresent(Bool.self, forKey: .settled) ?? true
+        settleReason = try c.decodeIfPresent(SettleReason.self, forKey: .settleReason)
     }
 }
 

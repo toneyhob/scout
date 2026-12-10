@@ -199,7 +199,8 @@ struct TestStore: Sendable {
     }
 
     private func stepScreenURL(bundleId: String, testId: String, stepId: String) throws -> URL {
-        try stepImageURL(bundleId: bundleId, testId: testId, stepId: stepId).deletingPathExtension()
+        if stepId == LaunchScreen.id { return try testDir(bundleId, testId).appendingPathComponent("launch.json") }
+        return try stepImageURL(bundleId: bundleId, testId: testId, stepId: stepId).deletingPathExtension()
             .appendingPathExtension("json")
     }
 

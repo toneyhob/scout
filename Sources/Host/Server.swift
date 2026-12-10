@@ -134,17 +134,19 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
 
 /// Gives every check without an id one (`c-` + 8 hex) and rejects an `apiCalled` check with no API.
 func prepareChecks(_ t: inout UITestCase) throws {
-    for i in t.steps.indices {
-        for j in t.steps[i].checks.indices {
-            if t.steps[i].checks[j].id.isEmpty {
-                t.steps[i].checks[j].id = "c-" + String(format: "%08x", UInt32.random(in: .min ... .max))
+    func prepare(_ checks: inout [Check]) throws {
+        for j in checks.indices {
+            if checks[j].id.isEmpty {
+                checks[j].id = "c-" + String(format: "%08x", UInt32.random(in: .min ... .max))
             }
-            let c = t.steps[i].checks[j]
+            let c = checks[j]
             if c.kind == .apiCalled, c.api?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
                 throw HTTPError(.badRequest, message: "Specify the API to check")
             }
         }
     }
+    try prepare(&t.launchChecks)
+    for i in t.steps.indices { try prepare(&t.steps[i].checks) }
 }
 
 /// Maps run queue errors to the HTTP answers of the run API.

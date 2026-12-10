@@ -363,4 +363,29 @@ final class TestStoreTests: XCTestCase {
             XCTAssertEqual(($0 as? HTTPError)?.status, .badRequest)
         }
     }
+
+    func testLaunchScreenIsServedAsAStepScreen() throws {
+        let t = try make()
+        let s = StepScreen(requests: [RunRequest(method: "GET", host: "api.example.com", path: "/home", ts: 1)])
+        try store.saveLaunchScreen(s, bundleId: bundle, testId: t.id)
+        XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: t.id, stepId: LaunchScreen.id), s)
+    }
+
+    func testLaunchScreenMissingIsNotFound() throws {
+        let t = try make()
+        XCTAssertThrowsError(try store.stepScreen(bundleId: bundle, testId: t.id, stepId: LaunchScreen.id)) {
+            XCTAssertEqual($0 as? TestStoreError, .notFound)
+        }
+    }
+
+    func testPrepareChecksGivesLaunchChecksIds() throws {
+        var t = try make()
+        t.launchChecks = [Check(id: "", kind: .noApiErrors)]
+        try prepareChecks(&t)
+        XCTAssertNotNil(t.launchChecks[0].id.range(of: "^c-[0-9a-f]{8}$", options: .regularExpression))
+        t.launchChecks = [Check(id: "c-00000001", kind: .apiCalled)]
+        XCTAssertThrowsError(try prepareChecks(&t)) {
+            XCTAssertEqual(($0 as? HTTPError)?.status, .badRequest)
+        }
+    }
 }
