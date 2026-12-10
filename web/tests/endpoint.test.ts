@@ -12,6 +12,14 @@ test('endpointKey', () => {
   assert.equal(endpointKey('POST', 'gql.example.com', '/graphql', 'getContent'), 'gql:getContent')
 })
 
+// Same rule as the Host's Endpoint.key: request rows and recorded data name a trailing-slash path alike.
+test('endpointKey drops one trailing slash', () => {
+  assert.equal(endpointKey('GET', 'api.example.com', '/v2/shelf/?page=2', null), 'GET api.example.com/v2/shelf')
+  assert.equal(endpointKey('GET', 'api.example.com', '/v2/shelf/', null), endpointKey('GET', 'api.example.com', '/v2/shelf', null))
+  assert.equal(endpointKey('GET', 'api.example.com', '/', null), 'GET api.example.com/')
+  assert.equal(endpointKey('GET', 'api.example.com', '/a//', null), 'GET api.example.com/a/')
+})
+
 test('isExcludedHost uses defaults when the list is empty', () => {
   assert.equal(isExcludedHost('iam.example.com', []), true)
   assert.equal(isExcludedHost('api.example.com', []), false)

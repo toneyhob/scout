@@ -122,6 +122,16 @@ final class RecordedDataTests: XCTestCase {
         XCTAssertEqual(Endpoint.key(method: "GET", url: "https://api.example.com/v2/shelf?page=2&t=9", op: nil), "GET api.example.com/v2/shelf")
     }
 
+    /// The probe's request rows carry `URL.path` (no trailing slash), recorded data `URLComponents.path` (with it):
+    /// both name the same endpoint.
+    func testEndpointKeyDropsOneTrailingSlash() {
+        let row = RunRequest(method: "GET", host: "api.example.com", path: "/v2/shelf", status: 200)
+        XCTAssertEqual(Endpoint.key(method: "GET", url: "https://api.example.com/v2/shelf/?page=2", op: nil), row.endpoint)
+        XCTAssertEqual(Endpoint.key(method: "GET", host: "api.example.com", path: "/v2/shelf/", op: nil), "GET api.example.com/v2/shelf")
+        XCTAssertEqual(Endpoint.key(method: "GET", host: "api.example.com", path: "/", op: nil), "GET api.example.com/")
+        XCTAssertEqual(Endpoint.key(method: "GET", host: "api.example.com", path: "/a//", op: nil), "GET api.example.com/a/")
+    }
+
     func testServedKeepsOnlyMockedEndpoints() {
         let data = RecordedData(entries: [
             entry("d-1", step: nil, url: "https://api.example.com/a"), entry("d-2", step: nil, url: "https://api.example.com/b"),

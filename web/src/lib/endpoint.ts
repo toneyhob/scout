@@ -1,9 +1,11 @@
 import type { DataEntrySummary } from './types'
 
-/** The name of an API endpoint a test can mock; the same rule as the Host's key. A path is cut at `?`. */
+/** The name of an API endpoint a test can mock; the same rule as the Host's key. A path is cut at `?`, then loses
+ *  one trailing `/` (except `/` itself). */
 export function endpointKey(method: string, host: string, path: string, op: string | null | undefined): string {
   if (op) return 'gql:' + op
-  return method.toUpperCase() + ' ' + host.toLowerCase() + path.split('?')[0]
+  const p = path.split('?')[0]
+  return method.toUpperCase() + ' ' + host.toLowerCase() + (p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p)
 }
 
 /** The Host's excluded host prefixes when a test leaves the list empty. */
