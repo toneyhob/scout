@@ -295,6 +295,7 @@
     <div class="run-meta">
       <span class="pill {RUN_STATUS[shown.status].pill}">{RUN_STATUS[shown.status].text}</span>
       <span class="small muted">{t('uitests.runCounts', { passed: counts.passed, failed: counts.failed, unsettled: counts.unsettled })}</span>
+      {#if launchNode === 'failed'}<span class="small err-text">{t('uitests.launchFailed')}</span>{/if}
     </div>
     {#if mismatch}
       <div class="note warn">{t('uitests.deviceMismatch', { recorded: `${test.device} ${test.osVersion}`, played: `${shown.device} ${shown.osVersion}` })}</div>

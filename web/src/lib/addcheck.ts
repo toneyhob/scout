@@ -79,10 +79,13 @@ const SUMMARY: Record<CheckKind, MessageKey> = {
 
 const SEP = ' · '
 
-/** `n` is the step number, or `LAUNCH_ID` for the opening screen, whose summary swaps the step prefix for its own. */
+/** `n` is the step number, or `LAUNCH_ID` for the opening screen, whose summary swaps the step prefix (the text
+ *  before the first ` · `) for its own; a template without one keeps all its text after the launch prefix. */
 export function checkSummary(n: number | typeof LAUNCH_ID, kind: CheckKind, a: { what?: string; text?: string; api?: string; event?: string }): string {
   const s = t(SUMMARY[kind], { n: n === LAUNCH_ID ? 0 : n, what: a.what ?? '', text: a.text ?? '', api: a.api ?? '', event: a.event ?? '' })
-  return n === LAUNCH_ID ? t('uitests.whenLaunch') + s.slice(s.indexOf(SEP)) : s
+  if (n !== LAUNCH_ID) return s
+  const cut = s.indexOf(SEP)
+  return t('uitests.whenLaunch') + SEP + (cut < 0 ? s : s.slice(cut + SEP.length))
 }
 
 const TAG: Record<CheckKind, MessageKey> = {

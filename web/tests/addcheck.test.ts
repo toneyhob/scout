@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { CHECK_MENU, checkLine, checkSummary, elementWhat, failLine, hasApiError, highlightBox, kindsFor, textVerdict } from '../src/lib/addcheck.ts'
 import { LAUNCH_ID, TRAIT_BUTTON } from '../src/lib/ui.ts'
+import { setLangSource, t, type Lang } from '../src/lib/i18n.ts'
 import type { Check, CheckResult, StepScreen } from '../src/lib/types.ts'
 
 test('CHECK_MENU puts apiMatchesRecording last in the API group', () => {
@@ -34,6 +35,22 @@ test('checkSummary', () => {
 test('checkSummary for the opening screen', () => {
   assert.equal(checkSummary(LAUNCH_ID, 'textIs', { what: 'button "Watch now"', text: 'Watch now!' }), 'When the app opens · button "Watch now" must show "Watch now!"')
   assert.equal(checkSummary(LAUNCH_ID, 'apiCalled', { api: 'gql:Home' }), 'When the app opens · must call gql:Home')
+})
+
+test('every launch summary, in both languages, starts with the launch prefix and keeps no step text', () => {
+  const args = { what: 'button "Home"', text: 'Home', api: 'gql:Home', event: 'screen_view' }
+  for (const lang of ['en', 'th'] as Lang[]) {
+    setLangSource(() => lang)
+    try {
+      for (const { kind } of CHECK_MENU.flatMap((g) => g.kinds)) {
+        const s = checkSummary(LAUNCH_ID, kind, args)
+        assert.ok(s.startsWith(`${t('uitests.whenLaunch')} · `), `${lang} ${kind}: ${s}`)
+        assert.ok(!/step|#/.test(s), `${lang} ${kind}: ${s}`)
+      }
+    } finally {
+      setLangSource(() => 'en')
+    }
+  }
 })
 
 test('elementWhat uses the node type', () => {
