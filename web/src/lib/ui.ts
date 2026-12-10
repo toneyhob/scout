@@ -222,6 +222,12 @@ export function restoredSettings(current?: TestSettings | null): TestSettings {
   return { ...DEFAULT_SETTINGS, mockEndpoints: current?.mockEndpoints ?? [], ...kept }
 }
 
+/** The stored settings with `changes` on top: a form or panel that edits some fields keeps the rest (mocked and
+ *  background endpoints, and any field added later). */
+export function mergedSettings(stored: TestSettings | null | undefined, changes: Partial<TestSettings>): TestSettings {
+  return { ...DEFAULT_SETTINGS, ...stored, ...changes }
+}
+
 export type BgChoice = 'auto' | 'on' | 'off'
 
 export function bgChoice(overrides: Record<string, boolean> | undefined, key: string): BgChoice {

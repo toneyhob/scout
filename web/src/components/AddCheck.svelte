@@ -267,7 +267,7 @@
           {#if eventParams.length}
             <span class="lbl sub"><span class="num">3</span>{t('uitests.paramsToMatch')}</span>
             <table class="params">
-              <thead><tr><th></th><th>param</th><th>{t('uitests.nowCol')}</th><th></th><th>{t('uitests.mustBe')}</th></tr></thead>
+              <thead><tr><th></th><th>{t('uitests.paramCol')}</th><th>{t('uitests.nowCol')}</th><th></th><th>{t('uitests.mustBe')}</th></tr></thead>
               <tbody>
                 {#each eventParams as k (k)}
                   <tr>

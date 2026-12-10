@@ -19,6 +19,7 @@ import {
   entryTitle,
   prettyJson,
   restoredSettings,
+  mergedSettings,
   bgChoice,
   setBgChoice,
   isBackground,
@@ -234,6 +235,13 @@ test('restoredSettings resets to defaults but keeps the mocked endpoints', () =>
   const changed = { ...DEFAULT_SETTINGS, stepTimeout: 99, waitIgnore: ['x'], mockEndpoints: ['GET a.example.com/x'] }
   assert.deepEqual(restoredSettings(changed), { ...DEFAULT_SETTINGS, mockEndpoints: ['GET a.example.com/x'] })
   assert.deepEqual(restoredSettings(null), DEFAULT_SETTINGS)
+})
+
+test('mergedSettings keeps every stored field the change leaves out', () => {
+  const stored = { ...DEFAULT_SETTINGS, stepTimeout: 5, mockEndpoints: ['GET a.example.com/x'], backgroundOverrides: { 'gql:Ping': true } }
+  const merged = mergedSettings(stored, { stepTimeout: 9, waitIgnore: ['/poll'] })
+  assert.deepEqual(merged, { ...stored, stepTimeout: 9, waitIgnore: ['/poll'] })
+  assert.deepEqual(mergedSettings(null, { stepTimeout: 9 }), { ...DEFAULT_SETTINGS, stepTimeout: 9 })
 })
 
 test('bgChoice and setBgChoice', () => {

@@ -2,7 +2,7 @@
   import { t } from '../lib/i18n'
   import type { MessageKey } from '../lib/messages/index'
   import { uitests as u } from '../lib/uitests.svelte'
-  import { DEFAULT_SETTINGS, restoredSettings } from '../lib/ui'
+  import { DEFAULT_SETTINGS, mergedSettings, restoredSettings } from '../lib/ui'
   import { EXCLUDE_DEFAULTS } from '../lib/endpoint'
   import type { TestSettings, UITestCase } from '../lib/types'
 
@@ -10,10 +10,10 @@
 
   /** The Host's list when a test leaves it empty. */
   const VOLATILE_DEFAULTS = ['_', 't', 'ts', 'timestamp', 'nonce', 'cb', 'cachebuster', 'rand', 'random']
-  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'stableFor' | 'idleHorizon' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey }[] = [
+  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'stableFor' | 'idleHorizon' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey; hint?: MessageKey }[] = [
     { key: 'stepTimeout', text: 'uitests.setStepTimeout' },
     { key: 'quiet', text: 'uitests.setQuiet' },
-    { key: 'stableFor', text: 'uitests.setStableFor' },
+    { key: 'stableFor', text: 'uitests.setStableFor', hint: 'uitests.setStableForHint' },
     { key: 'idleHorizon', text: 'uitests.setIdleHorizon' },
     { key: 'selectGap', text: 'uitests.setSelectGap' },
     { key: 'launchTimeout', text: 'uitests.setLaunchTimeout' },
@@ -48,7 +48,7 @@
 
   function save() {
     const st = Object.fromEntries(NUMBERS.map((n) => [n.key, draft[n.key]])) as Pick<TestSettings, (typeof NUMBERS)[number]['key']>
-    u.saveSettings({ ...st, waitIgnore: lines(ignore), mockEndpoints: test.settings?.mockEndpoints ?? [], dataExcludeHosts: lines(exclude), volatileParams: lines(volatile) })
+    u.saveSettings(mergedSettings(test.settings, { ...st, waitIgnore: lines(ignore), dataExcludeHosts: lines(exclude), volatileParams: lines(volatile) }))
   }
 </script>
 
@@ -59,6 +59,7 @@
       <label class="lbl">
         <span>{t('uitests.setSeconds', { label: t(n.text) })}</span>
         <input class="field mono" type="number" step="any" bind:value={draft[n.key]} disabled={locked} />
+        {#if n.hint}<span class="small muted">{t(n.hint)}</span>{/if}
       </label>
     {/each}
     <label class="lbl wide">

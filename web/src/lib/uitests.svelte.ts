@@ -1,7 +1,7 @@
 import { api } from './api'
 import { t } from './i18n'
 import { session } from './session.svelte'
-import { DEFAULT_SETTINGS } from './ui'
+import { mergedSettings } from './ui'
 import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -180,10 +180,12 @@ class UITests {
     }
   }
 
-  /** Saves a change to the test's mocked or background endpoints, keeping its other settings. Throws when the Host
-   *  refuses: the caller shows it, since the API data panel covers the page's own error banner. */
+  /** Saves a change to the test's mocked or background endpoints, keeping its other settings. The test is read again
+   *  first, so steps or settings changed elsewhere while the panel was open are kept. Throws when the Host refuses:
+   *  the caller shows it, since the API data panel covers the page's own error banner. */
   async saveEndpointSettings(test: UITestCase, patch: Pick<TestSettings, 'mockEndpoints'> | Pick<TestSettings, 'backgroundOverrides'>): Promise<UITestCase> {
-    const next = { ...test, settings: { ...(test.settings ?? DEFAULT_SETTINGS), ...patch } }
+    const fresh = await api.tests.get(test.bundleId, test.id)
+    const next = { ...fresh, settings: mergedSettings(fresh.settings, patch) }
     await api.tests.save(next)
     if (this.current?.id === next.id) this.current = next
     await this.load(this.bundleId, this.udid)
