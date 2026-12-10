@@ -45,6 +45,21 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(s.status, .failed)
     }
 
+    func testRunSummaryMarksAFailedLaunchCheck() {
+        var run = TestRun(id: "r-00000000", testId: "t", bundleId: "b", udid: "u", device: "d", osVersion: "26",
+                          startedAt: 1, finishedAt: 2, status: .failed, steps: [RunStep(stepId: "s-1", status: .skipped)])
+        XCTAssertFalse(run.summary.launchFailed)
+        run.launch = RunLaunch(checks: [CheckResult(checkId: "c-1", passed: true, expected: "", actual: ""),
+                                        CheckResult(checkId: "c-2", passed: false, expected: "a", actual: "b")])
+        XCTAssertTrue(run.summary.launchFailed)
+        XCTAssertEqual(run.summary.failed, 0)
+    }
+
+    func testOldRunSummaryDecodesWithoutLaunchFailed() throws {
+        let json = #"{"id":"r-1","status":"passed","startedAt":1,"passed":1,"failed":0,"unsettled":0}"#
+        XCTAssertFalse(try JSONDecoder().decode(RunSummary.self, from: Data(json.utf8)).launchFailed)
+    }
+
     // MARK: sameElement with changing time text
 
     private func same(_ a: String, _ b: String) -> Bool {

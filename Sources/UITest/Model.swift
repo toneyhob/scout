@@ -452,11 +452,25 @@ public struct RunSummary: Codable, Sendable, Equatable {
     public var passed: Int
     public var failed: Int
     public var unsettled: Int
+    /// A check on the opening screen failed; `failed` counts steps only.
+    public var launchFailed: Bool
 
     public init(id: String, status: RunStatus, startedAt: Double, finishedAt: Double?,
-                passed: Int, failed: Int, unsettled: Int) {
+                passed: Int, failed: Int, unsettled: Int, launchFailed: Bool = false) {
         self.id = id; self.status = status; self.startedAt = startedAt; self.finishedAt = finishedAt
-        self.passed = passed; self.failed = failed; self.unsettled = unsettled
+        self.passed = passed; self.failed = failed; self.unsettled = unsettled; self.launchFailed = launchFailed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        status = try c.decode(RunStatus.self, forKey: .status)
+        startedAt = try c.decode(Double.self, forKey: .startedAt)
+        finishedAt = try c.decodeIfPresent(Double.self, forKey: .finishedAt)
+        passed = try c.decode(Int.self, forKey: .passed)
+        failed = try c.decode(Int.self, forKey: .failed)
+        unsettled = try c.decode(Int.self, forKey: .unsettled)
+        launchFailed = try c.decodeIfPresent(Bool.self, forKey: .launchFailed) ?? false
     }
 }
 
@@ -489,7 +503,8 @@ public struct TestRun: Codable, Sendable, Equatable {
         RunSummary(id: id, status: status, startedAt: startedAt, finishedAt: finishedAt,
                    passed: steps.filter { $0.status == .passed }.count,
                    failed: steps.filter { $0.status == .failed }.count,
-                   unsettled: steps.filter { $0.status == .passed && !$0.settled }.count)
+                   unsettled: steps.filter { $0.status == .passed && !$0.settled }.count,
+                   launchFailed: launch?.checks.contains { !$0.passed } ?? false)
     }
 }
 
