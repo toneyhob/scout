@@ -57,7 +57,7 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     /// The probe's idle answer; nil like an old probe.
     var idle: IdleReport? { get { lock.withLock { _idle } } set { lock.withLock { _idle = newValue } } }
     private var _idle: IdleReport?
-    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? { lock.withLock { _idle } }
+    func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { lock.withLock { _idle } }
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {

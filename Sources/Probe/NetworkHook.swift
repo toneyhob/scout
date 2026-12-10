@@ -96,7 +96,7 @@ final class ScoutURLProtocol: URLProtocol {
         let url = request.url
         Probe.shared.emit("net.start", ["reqId": reqId, "method": request.httpMethod ?? "GET",
                                         "url": url?.absoluteString, "host": url?.host, "path": url?.path])
-        IdleTracker.shared.loadStarted(id: reqId, host: url?.host ?? "", path: url?.path ?? "")
+        IdleTracker.shared.loadStarted(id: reqId, url: url?.absoluteString ?? "", host: url?.host ?? "", path: url?.path ?? "")
         if let url, let hit = NetworkHook.server?.answer(method: request.httpMethod ?? "GET", url: url.absoluteString,
                                                          body: requestBody) {
             serve(hit, url: url)

@@ -133,7 +133,7 @@ final class HubTests: XCTestCase {
     func testIdleReportMatchesReqId() async throws {
         let hub = Hub(logPath: nil)
         let (conn, stream) = await connect(hub, extra: #","idle":1"#)
-        let task = Task { await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .seconds(5)) }
+        let task = Task { await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, ignoring: ["/poll"], timeout: .seconds(5)) }
         var cmd: ScoutMessage?
         for await text in stream {
             cmd = try JSONDecoder().decode(ScoutMessage.self, from: Data(text.utf8))
@@ -141,6 +141,8 @@ final class HubTests: XCTestCase {
         }
         XCTAssertEqual(cmd?.type, "cmd.idle")
         XCTAssertEqual(cmd?.data["horizon"]?.number, 1.5)
+        guard case .array(let ignore)? = cmd?.data["ignore"] else { return XCTFail("no ignore list") }
+        XCTAssertEqual(ignore.compactMap(\.string), ["/poll"])
         let reqId = try XCTUnwrap(cmd?.data["reqId"]?.string)
         await msg(hub, conn, "idle.report", #"{"reqId":"wrong","timers":9,"animations":0,"loads":0}"#)
         await msg(hub, conn, "idle.report", #"{"reqId":"\#(reqId)","timers":1,"animations":2,"loads":3}"#)
@@ -151,21 +153,21 @@ final class HubTests: XCTestCase {
     func testIdleReportNilForProbeWithoutIdle() async {
         let hub = Hub(logPath: nil)
         _ = await connect(hub)
-        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .seconds(5))
+        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, ignoring: [], timeout: .seconds(5))
         XCTAssertNil(r)
     }
 
     func testIdleReportSendFailureIsNoAnswerNotOldProbe() async {
         let hub = Hub(logPath: nil)
         _ = await connect(hub, extra: #","idle":1"#)   // the command stream is gone, so send fails
-        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .seconds(5))
+        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, ignoring: [], timeout: .seconds(5))
         XCTAssertEqual(r, .noAnswer)
     }
 
     func testIdleReportClampsHugeCounts() async throws {
         let hub = Hub(logPath: nil)
         let (conn, stream) = await connect(hub, extra: #","idle":1"#)
-        let task = Task { await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .seconds(5)) }
+        let task = Task { await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, ignoring: [], timeout: .seconds(5)) }
         var cmd: ScoutMessage?
         for await text in stream {
             cmd = try JSONDecoder().decode(ScoutMessage.self, from: Data(text.utf8))
@@ -180,7 +182,7 @@ final class HubTests: XCTestCase {
     func testIdleReportTimeoutIsBusy() async {
         let hub = Hub(logPath: nil)
         _ = await connect(hub, extra: #","idle":1"#)
-        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, timeout: .milliseconds(50))
+        let r = await hub.idleReport(udid: "U", bundleId: "b", horizon: 1.5, ignoring: [], timeout: .milliseconds(50))
         XCTAssertEqual(r, .noAnswer)
         XCTAssertEqual(r?.isIdle, false)
     }

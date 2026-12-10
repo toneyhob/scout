@@ -24,7 +24,10 @@ enum Commands {
                 InputHook.watching = false
             case "cmd.idle":
                 let horizon = m.data["horizon"]?.number ?? 1.5
-                var data = IdleProbe.report(horizon: horizon) as [String: Any?]
+                // `ignore` (the test's waitIgnore) came later; a Host that sends none ignores nothing.
+                var ignore: [String] = []
+                if case .array(let a)? = m.data["ignore"] { ignore = a.compactMap(\.string) }
+                var data = IdleProbe.report(horizon: horizon, ignoring: ignore) as [String: Any?]
                 data["reqId"] = m.data["reqId"]?.string
                 Probe.shared.emit("idle.report", data)
             case "cmd.data.off":

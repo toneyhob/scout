@@ -314,13 +314,15 @@ actor Hub {
 
     /// Asks the app what it still has pending within `horizon` seconds. nil when the app's newest
     /// probe cannot answer (old probe, or none); `.noAnswer` when it does not answer in time.
-    func idleReport(udid: String, bundleId: String, horizon: Double, timeout: Duration) async -> IdleReport? {
+    /// `ignoring` goes along as `ignore`; a probe that predates it ignores the field and counts every load.
+    func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String], timeout: Duration) async -> IdleReport? {
         guard replayProbe(udid: udid, bundleId: bundleId)?.idle == true else { return nil }
         let reqId = UUID().uuidString
         return await withCheckedContinuation { cont in
             idleWaiters[reqId] = cont
             guard send(udid: udid, bundleId: bundleId, type: "cmd.idle",
-                       data: .object(["reqId": .string(reqId), "horizon": .number(horizon)])) else {
+                       data: .object(["reqId": .string(reqId), "horizon": .number(horizon),
+                                      "ignore": .array(ignoring.map(JSONValue.string))])) else {
                 idleWaiters.removeValue(forKey: reqId)?.resume(returning: .noAnswer)
                 return
             }

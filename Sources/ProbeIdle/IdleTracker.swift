@@ -14,7 +14,8 @@ public final class IdleTracker: @unchecked Sendable {
 
     private let lock = NSLock()
     private var timers: [ObjectIdentifier: WeakTimer] = [:]
-    private var inFlight: Set<String> = []
+    /// URL of each load in flight, by load id.
+    private var inFlight: [String: String] = [:]
 
     public init() {}
 
@@ -23,8 +24,17 @@ public final class IdleTracker: @unchecked Sendable {
         let key = ObjectIdentifier(timer)
         // Added again (e.g. in another mode): keep the first fire date already recorded.
         if timers[key]?.timer === timer { return }
+        // Without reports nothing drops entries; keep the table small.
+        if timers.count >= Self.pruneAt { timers = timers.filter { $0.value.timer?.isValid == true } }
         timers[key] = WeakTimer(timer: timer, firstFire: timer.fireDate)
     }
+
+    var trackedTimers: Int {
+        lock.lock(); defer { lock.unlock() }
+        return timers.count
+    }
+
+    private static let pruneAt = 1000
 
     /// Live, valid timers that have not fired yet and are due by `now + horizon`; overdue ones count too.
     /// Repeating timers count only until their first fire: Combine's `debounce` on a run loop uses
@@ -43,26 +53,38 @@ public final class IdleTracker: @unchecked Sendable {
         return count
     }
 
-    public func loadStarted(id: String, host: String, path: String) {
+    public func loadStarted(id: String, url: String, host: String, path: String) {
         guard !Self.ignoredCategories.contains(Classifier.category(host: host, path: path, mime: nil)) else { return }
         lock.lock(); defer { lock.unlock() }
-        inFlight.insert(id)
+        inFlight[id] = url
     }
 
     public func loadEnded(id: String) {
         lock.lock(); defer { lock.unlock() }
-        inFlight.remove(id)
+        inFlight[id] = nil
     }
 
-    /// In-flight loads that can change the screen: api and images, not media, analytics or ads.
-    public var loads: Int {
+    /// In-flight loads that can change the screen: api and images, not media, analytics or ads, nor URLs
+    /// containing an `ignoring` substring (the test's `waitIgnore`, as the Host's in-flight count).
+    public func loads(ignoring: [String] = []) -> Int {
         lock.lock(); defer { lock.unlock() }
-        return inFlight.count
+        return inFlight.values.filter { url in !ignoring.contains { url.contains($0) } }.count
     }
 
-    /// An animation that repeats forever stops counting once it has run longer than `horizon`.
-    public static func animationCounts(repeatsForever: Bool, runningFor: TimeInterval, horizon: TimeInterval) -> Bool {
-        !(repeatsForever && runningFor > horizon)
+    /// An animation that repeats forever stops counting once it has run longer than `horizon`; a finite one
+    /// once it has ended (it stays on the layer with `isRemovedOnCompletion = false`).
+    public static func animationCounts(repeatsForever: Bool, runningFor: TimeInterval, horizon: TimeInterval,
+                                       activeDuration: TimeInterval) -> Bool {
+        if repeatsForever { return runningFor <= horizon }
+        return runningFor <= activeDuration
+    }
+
+    /// How long a Core Animation animation plays, from its timing fields. A zero duration plays as 0.25 s.
+    public static func activeDuration(duration: Double, repeatCount: Float, repeatDuration: Double, autoreverses: Bool,
+                                      speed: Float) -> TimeInterval {
+        let once = duration > 0 ? duration : 0.25
+        let total = repeatDuration > 0 ? repeatDuration : once * Double(max(repeatCount, 1))
+        return total * (autoreverses ? 2 : 1) / Double(max(speed, .ulpOfOne))
     }
 
     private static let ignoredCategories: Set<String> = ["media", "analytics", "ads"]

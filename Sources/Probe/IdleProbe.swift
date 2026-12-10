@@ -5,7 +5,7 @@ import UIKit
 
 /// The app's pending work for `cmd.idle`: timers, running animations and loads. Main thread only.
 enum IdleProbe {
-    static func report(horizon: TimeInterval) -> [String: Any] {
+    static func report(horizon: TimeInterval, ignoring: [String]) -> [String: Any] {
         let tracker = IdleTracker.shared
         var animating = 0
         for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
@@ -15,16 +15,21 @@ enum IdleProbe {
         }
         return ["timers": tracker.pendingTimers(now: Date(), horizon: horizon),
                 "animations": animating,
-                "loads": tracker.loads]
+                "loads": tracker.loads(ignoring: ignoring)]
     }
 
     private static func animatingLayers(in layer: CALayer, horizon: TimeInterval) -> Int {
         var count = 0
         if let keys = layer.animationKeys(), keys.contains(where: { key in
             guard let animation = layer.animation(forKey: key) else { return false }
-            let runningFor = layer.convertTime(CACurrentMediaTime(), from: nil) - animation.beginTime
+            // A begin time of 0 is not filled in yet: the animation was just added.
+            let runningFor = animation.beginTime > 0 ? layer.convertTime(CACurrentMediaTime(), from: nil) - animation.beginTime : 0
             let forever = animation.repeatCount == .infinity || animation.repeatDuration == .infinity
-            return IdleTracker.animationCounts(repeatsForever: forever, runningFor: runningFor, horizon: horizon)
+            let active = IdleTracker.activeDuration(duration: animation.duration, repeatCount: animation.repeatCount,
+                                                    repeatDuration: animation.repeatDuration,
+                                                    autoreverses: animation.autoreverses, speed: animation.speed)
+            return IdleTracker.animationCounts(repeatsForever: forever, runningFor: runningFor, horizon: horizon,
+                                               activeDuration: active)
         }) { count += 1 }
         for sub in layer.sublayers ?? [] { count += animatingLayers(in: sub, horizon: horizon) }
         return count
@@ -32,6 +37,6 @@ enum IdleProbe {
 }
 #else
 enum IdleProbe {
-    static func report(horizon: TimeInterval) -> [String: Any] { ["timers": 0, "animations": 0, "loads": 0] }
+    static func report(horizon: TimeInterval, ignoring: [String]) -> [String: Any] { ["timers": 0, "animations": 0, "loads": 0] }
 }
 #endif

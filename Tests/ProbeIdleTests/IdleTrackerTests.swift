@@ -37,6 +37,17 @@ final class IdleTrackerTests: XCTestCase {
         timer.invalidate()
     }
 
+    func testTrackPrunesDeadTimersOnceThereAreMany() {   // the probe also runs in sessions that never ask for a report
+        let t = IdleTracker()
+        // Fired or cancelled timers the app still holds (a freed one may hand its key to the next).
+        let done = (0..<1500).map { _ in Timer(timeInterval: 0.5, repeats: false) { _ in } }
+        for timer in done { t.track(timer); timer.invalidate() }
+        let live = Timer(timeInterval: 0.5, repeats: false) { _ in }
+        t.track(live)
+        XCTAssertLessThanOrEqual(t.trackedTimers, 1001)
+        XCTAssertEqual(t.pendingTimers(now: Date(), horizon: 1.5), 1)
+    }
+
     func testInvalidatedTimerIsNotPending() {
         let t = IdleTracker(), timer = Timer(timeInterval: 0.5, repeats: false) { _ in }
         t.track(timer); timer.invalidate()
@@ -85,19 +96,43 @@ final class IdleTrackerTests: XCTestCase {
 
     func testLoadsCountImagesButNotMediaAnalyticsAds() {
         let t = IdleTracker()
-        t.loadStarted(id: "1", host: "img.example.com", path: "/a.jpg")
-        t.loadStarted(id: "2", host: "api.example.com", path: "/graphql")
-        t.loadStarted(id: "3", host: "cdn.example.com", path: "/seg.m3u8")
-        t.loadStarted(id: "4", host: "app-measurement.com", path: "/a")
-        XCTAssertEqual(t.loads, 2)
+        t.loadStarted(id: "1", url: "https://img.example.com/a.jpg", host: "img.example.com", path: "/a.jpg")
+        t.loadStarted(id: "2", url: "https://api.example.com/graphql", host: "api.example.com", path: "/graphql")
+        t.loadStarted(id: "3", url: "https://cdn.example.com/seg.m3u8", host: "cdn.example.com", path: "/seg.m3u8")
+        t.loadStarted(id: "4", url: "https://app-measurement.com/a", host: "app-measurement.com", path: "/a")
+        XCTAssertEqual(t.loads(), 2)
         t.loadEnded(id: "1"); t.loadEnded(id: "1")
-        XCTAssertEqual(t.loads, 1)
+        XCTAssertEqual(t.loads(), 1)
+    }
+
+    func testLoadsSkipUrlsContainingAnIgnoredSubstring() {   // the test's waitIgnore, as for the Host's in-flight count
+        let t = IdleTracker()
+        t.loadStarted(id: "1", url: "https://api.example.com/v1/poll?since=1", host: "api.example.com", path: "/v1/poll")
+        t.loadStarted(id: "2", url: "https://api.example.com/v1/home", host: "api.example.com", path: "/v1/home")
+        XCTAssertEqual(t.loads(), 2)
+        XCTAssertEqual(t.loads(ignoring: ["/poll"]), 1)
+        XCTAssertEqual(t.loads(ignoring: ["example.com"]), 0)
     }
 
     func testInfiniteAnimationCountsOnlyWhileYoung() {
-        XCTAssertTrue(IdleTracker.animationCounts(repeatsForever: false, runningFor: 10, horizon: 1.5))
-        XCTAssertTrue(IdleTracker.animationCounts(repeatsForever: true, runningFor: 0.5, horizon: 1.5))
-        XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: true, runningFor: 2, horizon: 1.5))
+        XCTAssertTrue(IdleTracker.animationCounts(repeatsForever: false, runningFor: 10, horizon: 1.5, activeDuration: 20))
+        XCTAssertTrue(IdleTracker.animationCounts(repeatsForever: true, runningFor: 0.5, horizon: 1.5, activeDuration: .infinity))
+        XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: true, runningFor: 2, horizon: 1.5, activeDuration: .infinity))
+    }
+
+    func testFiniteAnimationStopsCountingOnceEnded() {   // `isRemovedOnCompletion = false` keeps it on the layer
+        XCTAssertTrue(IdleTracker.animationCounts(repeatsForever: false, runningFor: 0.2, horizon: 1.5, activeDuration: 0.3))
+        XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: false, runningFor: 0.4, horizon: 1.5, activeDuration: 0.3))
+    }
+
+    func testActiveDuration() {
+        typealias T = IdleTracker
+        XCTAssertEqual(T.activeDuration(duration: 0.3, repeatCount: 0, repeatDuration: 0, autoreverses: false, speed: 1), 0.3, accuracy: 1e-9)
+        XCTAssertEqual(T.activeDuration(duration: 0.3, repeatCount: 3, repeatDuration: 0, autoreverses: true, speed: 1), 1.8, accuracy: 1e-9)
+        XCTAssertEqual(T.activeDuration(duration: 0.3, repeatCount: 0, repeatDuration: 2, autoreverses: false, speed: 2), 1, accuracy: 1e-9)
+        // Core Animation plays a zero duration as 0.25 s.
+        XCTAssertEqual(T.activeDuration(duration: 0, repeatCount: 0, repeatDuration: 0, autoreverses: false, speed: 1), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(T.activeDuration(duration: 0.3, repeatCount: .infinity, repeatDuration: 0, autoreverses: false, speed: 1), .infinity)
     }
 
     func testInstallReportsStatusAndIsIdempotent() {

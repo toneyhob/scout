@@ -18,12 +18,13 @@ struct IdleReport: Sendable, Equatable {
 protocol SettleSignals: Sendable {
     func inFlight(udid: String, ignoring: [String]) async -> Int
     func lastFocusChange(udid: String) async -> Double?
-    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport?
+    /// Loads whose URL contains an `ignoring` substring do not count (the test's `waitIgnore`).
+    func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport?
 }
 
 extension Hub: SettleSignals {
-    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? {
-        await idleReport(udid: udid, bundleId: bundleId, horizon: horizon, timeout: .milliseconds(500))
+    func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? {
+        await idleReport(udid: udid, bundleId: bundleId, horizon: horizon, ignoring: ignoring, timeout: .milliseconds(500))
     }
 }
 
@@ -118,7 +119,8 @@ struct Settler: Sendable {
         guard await signals.inFlight(udid: udid, ignoring: settings.waitIgnore) == 0 else { return false }
         let focus = await signals.lastFocusChange(udid: udid) ?? 0
         guard now() - max(focus, after) >= settings.quiet else { return false }
-        guard let report = await signals.idleReport(udid: udid, bundleId: bundleId, horizon: settings.idleHorizon) else {
+        guard let report = await signals.idleReport(udid: udid, bundleId: bundleId, horizon: settings.idleHorizon,
+                                                       ignoring: settings.waitIgnore) else {
             return true
         }
         return report.isIdle

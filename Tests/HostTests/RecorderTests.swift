@@ -63,7 +63,7 @@ final class FakeScreens: ScreenSource, @unchecked Sendable {
     var idleReport: IdleReport?
     func inFlight(udid: String, ignoring: [String]) async -> Int { inFlight }
     func lastFocusChange(udid: String) async -> Double? { lastFocusChange }
-    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? { idleReport }
+    func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { idleReport }
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
         log?.add("ax")
         if snapshotDelay > .zero { try? await Task.sleep(for: snapshotDelay) }

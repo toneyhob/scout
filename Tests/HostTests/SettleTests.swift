@@ -35,6 +35,9 @@ final class FakeSettleSignals: SettleSignals, @unchecked Sendable {
     private var _inFlight = 0
     private var _focusTime: Double?
     private var _idleFn: (@Sendable () -> IdleReport?)?
+    private var _ignored: [[String]] = []
+    /// The ignore list of every idle question.
+    var ignored: [[String]] { lock.withLock { _ignored } }
     var idleFn: (@Sendable () -> IdleReport?)? {
         get { lock.withLock { _idleFn } }
         set { lock.withLock { _idleFn = newValue } }
@@ -47,7 +50,8 @@ final class FakeSettleSignals: SettleSignals, @unchecked Sendable {
 
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
-    func idleReport(udid: String, bundleId: String, horizon: Double) async -> IdleReport? {
+    func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? {
+        lock.withLock { _ignored.append(ignoring) }
         if let idleFn { return idleFn() }
         return lock.withLock {
             defer { asked += 1 }
@@ -119,6 +123,14 @@ final class SettleTests: XCTestCase {
         signals.set(inFlight: 1)
         let r = await settle(frames: [1], deadline: 0.3)
         XCTAssertEqual(r.reason, .appBusy); XCTAssertEqual(shots.calls, 1); XCTAssertTrue(r.image)
+    }
+
+    func testIdleQuestionCarriesWaitIgnore() async {
+        let settler = Settler(signals: signals, shots: FrameShots(frames: [1]), match: { _, _ in true })
+        var settings = s
+        settings.waitIgnore = ["/poll"]
+        _ = await settler.settledFrame(udid: "U", bundleId: "b", to: url, after: 0, deadline: clock() + 1, settings: settings)
+        XCTAssertEqual(signals.ignored.first, ["/poll"])
     }
 
     func testOldProbeFallsBackToNetworkAndFocus() async {
