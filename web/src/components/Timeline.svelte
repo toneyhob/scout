@@ -348,7 +348,7 @@
 
             {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
 
-            {#if l}{@render traffic({ ...l, played: true })}{/if}
+            {#if l && !failed}{@render traffic({ ...l, played: true })}{/if}
 
             <div class="acts">
               {#if opening === 'ready'}
@@ -360,7 +360,10 @@
           </div>
 
           {#if l && failed}
-            <div class="fail">{@render badChecks(l.checks)}</div>
+            <div class="fail">
+              {@render badChecks(l.checks)}
+              {@render traffic({ ...l, played: true })}
+            </div>
           {/if}
 
           {#if adding === LAUNCH_ID && !locked}

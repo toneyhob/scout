@@ -168,7 +168,7 @@
 </script>
 
 <section class="panel" aria-label={t('uitests.addCheck')}>
-  <strong class="title">{launch ? `${t('uitests.addCheck')} · ${t('uitests.launchBucket')}` : t('uitests.addCheckTo', { n })}</strong>
+  <strong class="title">{launch ? t('uitests.addCheckToLaunch') : t('uitests.addCheckTo', { n })}</strong>
   {#if loadError}
     <div class="note err title" role="alert">{loadError}</div>
   {:else if !loaded}

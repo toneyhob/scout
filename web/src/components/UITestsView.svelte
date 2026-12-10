@@ -3,7 +3,7 @@
   import { shortDate } from '../lib/format'
   import { t } from '../lib/i18n'
   import { session as s } from '../lib/session.svelte'
-  import { recordingText } from '../lib/ui'
+  import { launchFailedNote, recordingText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { RunSummary, TestSummary } from '../lib/types'
   import DataPanel from './DataPanel.svelte'
@@ -64,6 +64,7 @@
     const dur = shown.finishedAt ? ` · ${span(shown.finishedAt - shown.startedAt)}` : ''
     const passed = shown.steps.filter((x) => x.status === 'passed').length
     return t('uitests.lastPlayed', { date: shortDate(shown.finishedAt ?? shown.startedAt), dur, passed, n: shown.steps.length })
+      + launchFailedNote(shown)
   })
 
   /** The test whose recorded API data is open. */

@@ -29,7 +29,9 @@ import {
   openingRow,
   withChecks,
   failedRunText,
+  launchFailedNote,
 } from '../src/lib/ui.ts'
+import { t } from '../src/lib/i18n.ts'
 import type { Check, UITestCase, DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
 const summary = (status: RunStatus, id = 'r'): RunSummary => ({
@@ -311,4 +313,21 @@ test('failedRunText names a failure on the opening screen', () => {
   const r: RunSummary = { id: 'r-1', status: 'failed', startedAt: 1, passed: 0, failed: 0, unsettled: 0 }
   assert.equal(failedRunText(r, 4), 'Passed 0 of 4')
   assert.equal(failedRunText({ ...r, launchFailed: true }, 4), 'Failed on the opening screen')
+})
+
+test('launchFailedNote names a run that failed on the opening screen', () => {
+  const run = (passed: boolean): TestRun => ({
+    id: 'r-1', testId: 't-1', bundleId: 'com.example.app', udid: 'u', device: 'd', osVersion: '26', startedAt: 1,
+    status: 'failed', steps: [],
+    launch: { requests: [], events: [], dataMisses: [], checks: [{ checkId: 'c-1', passed, expected: '', actual: '' }],
+              screenshot: true, settled: true },
+  })
+  assert.equal(launchFailedNote(run(false)), ' · Failed on the opening screen')
+  assert.equal(launchFailedNote(run(true)), '')
+  assert.equal(launchFailedNote({ ...run(true), launch: undefined }), '')
+})
+
+test('the opening screen copy names an action that captures it', () => {
+  assert.equal(t('uitests.launchRecordAgain'), 'Re-record from step 1 to check the opening screen')
+  assert.equal(t('uitests.addCheckToLaunch'), 'Add check · Opening the app')
 })

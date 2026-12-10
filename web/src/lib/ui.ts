@@ -117,6 +117,10 @@ export function withChecks(test: UITestCase, stepId: string, checks: Check[]): U
 export const failedRunText = (r: RunSummary, steps: number): string =>
   r.launchFailed ? t('uitests.launchFailed') : t('uitests.cardPassedOf', { passed: r.passed, n: steps })
 
+/** The note the "Last played" line adds after a run that failed on the opening screen. */
+export const launchFailedNote = (r: TestRun): string =>
+  r.launch?.checks.some((x) => !x.passed) ? ' · ' + t('uitests.launchFailed') : ''
+
 /** The recording banner: the app relaunches first, then QA uses it in Simulator. */
 export function recordingText(connected: boolean): string {
   return connected ? t('common.recordingHint') : t('common.openingApp')
