@@ -78,7 +78,8 @@ struct TestStore: Sendable {
         t.updatedAt = Date().timeIntervalSince1970
         try write(t)
         let steps = try testDir(t.bundleId, t.id).appendingPathComponent("steps")
-        let keep = Set(t.steps.map(\.id))
+        // The opening screen's image (`launch.png`) sits with the steps' files.
+        let keep = Set(t.steps.map(\.id) + [LaunchScreen.id])
         for f in (try? FileManager.default.contentsOfDirectory(atPath: steps.path)) ?? [] {
             let ext = f.hasSuffix(".png") ? ".png" : f.hasSuffix(".json") ? ".json" : nil
             guard let ext else { continue }
