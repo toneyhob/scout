@@ -781,6 +781,63 @@ final class RecorderTests: XCTestCase {
         XCTAssertLessThanOrEqual(at, beforeRetake)  // settled by the first capture, not the retake
     }
 
+    func testStopBeforeFirstPressWritesNoOpeningScreen() async throws {
+        try allowLaunchSettle()
+        screens.inFlight = 1   // the launch capture is still running at stop
+        try await startRecording()
+        try await Task.sleep(for: .milliseconds(50))
+        let saved = try await recorder.stop()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try launchImage.path))
+        XCTAssertFalse(saved.launchScreenshot)
+    }
+
+    func testStopBeforeFirstPressKeepsEarlierOpeningScreen() async throws {
+        try allowLaunchSettle()
+        let url = try launchImage
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([7]).write(to: url)
+        screens.inFlight = 1
+        try await startRecording()
+        try await Task.sleep(for: .milliseconds(50))
+        _ = try await recorder.stop()
+        XCTAssertEqual(try Data(contentsOf: url), Data([7]))
+    }
+
+    func testFirstPressDuringLaunchRetakeKeepsFirstCapture() async throws {
+        try allowLaunchSettle()
+        let frames = FrameShots(frames: [1, 1, 2])
+        recorder = Recorder(store: store, link: link, shots: frames, screens: screens,
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200), match: Self.bytesMatch, onChange: { _ in })
+        screens.snapshot = playNode
+        try await startRecording()
+        let url = try launchImage
+        let first = await poll { (try? Data(contentsOf: url)) == Data([1]) }
+        XCTAssertTrue(first)
+        screens.snapshot = twoNodes
+        screens.snapshotDelay = .milliseconds(150)
+        await recorder.focusChanged(udid: udid)
+        try await Task.sleep(for: .milliseconds(100))   // retake settled, its snapshot in flight
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try Data(contentsOf: url), Data([1]))
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertEqual(launch.snapshot?.nodes.count, 1)
+    }
+
+    func testOpeningScreenFocusIsFirstStepTarget() async throws {
+        try allowLaunchSettle()
+        screens.snapshot = playNode
+        try await startRecording()
+        let url = try launchImage
+        let shot = await poll { FileManager.default.fileExists(atPath: url.path) }
+        XCTAssertTrue(shot)
+        let target = StepTarget(label: "Next", frame: Rect(x: 50, y: 50, w: 10, h: 10))
+        await recorder.press(udid: udid, key: .down, target: target, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertEqual(launch.focused, target)
+    }
+
     func testTakeOverKeepsOpeningScreen() async throws {
         try allowLaunchSettle()
         try saveSteps(1)

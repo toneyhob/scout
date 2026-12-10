@@ -132,6 +132,9 @@ actor Recorder {
         onChange(state)
         launchStart = now()
         launchShot = false
+        // `launch` is a fixed key: nothing of an earlier session may stand in for this launch.
+        settledAt[LaunchScreen.id] = nil
+        snapshots[LaunchScreen.id] = nil
         do {
             try await launch()
         } catch {
@@ -245,7 +248,7 @@ actor Recorder {
         stopping = true
         defer { stopping = false }
         settleTask?.cancel()
-        // Stopping before the first press: the launch screen is not kept, so its capture need not finish.
+        // Stopping before the first press keeps no launch screen: its capture is cut short and discarded.
         captures[LaunchScreen.id]?.cancel()
         await settleTask?.value
         while let inFlight = captures.values.first { await inFlight.value }
@@ -410,10 +413,13 @@ actor Recorder {
         else { return }
         // A screen no longer on show (a newer press came) keeps a frame at once.
         let deadline = current(self) ? deadline : Date().timeIntervalSince1970
-        // A retake goes to its own file so a failure keeps the earlier screenshot.
-        let out = again ? url.deletingLastPathComponent().appendingPathComponent("\(id).retake.png") : url
+        // A retake goes to its own file so a failure keeps the earlier screenshot. So does the launch's first
+        // attempt: a stop before the first press discards it, and an earlier launch.png stays.
+        let dir = url.deletingLastPathComponent()
+        let out = again ? dir.appendingPathComponent("\(id).retake.png")
+            : id == LaunchScreen.id ? dir.appendingPathComponent("\(id).new.png") : url
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch { return }
         // Fallback snapshot, read where the debounce ends while the screen is still current: a press
         // that cuts the settle short skips the post-frame read, and the screen keeps this one. A retake
@@ -425,7 +431,7 @@ actor Recorder {
         }
         let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out,
                                                 after: after, deadline: deadline, settings: settings)
-        guard session == mine else {
+        guard session == mine, state != nil else {
             try? FileManager.default.removeItem(at: out)
             return
         }
@@ -452,14 +458,20 @@ actor Recorder {
             return
         }
         // The session may have ended (abort) while the capture ran; a retake also needs the
-        // screen to still be current, or the screenshot may show the next step's screen.
-        guard session == mine, state != nil, !again || current(self) else {
+        // screen to still be current, or the screenshot may show the next step's screen. A stop
+        // before the first press keeps no launch screen.
+        let stoppedBeforePress = id == LaunchScreen.id && stopping && state?.steps.isEmpty == true
+        guard session == mine, state != nil, !again || current(self), !stoppedBeforePress else {
             try? FileManager.default.removeItem(at: out)
             return
         }
-        // A retake replaces the first screenshot even when it did not settle (the existing retake rule).
-        if again {
-            guard (try? FileManager.default.replaceItemAt(url, withItemAt: out)) != nil else {
+        // A retake replaces the first screenshot even when it did not settle (the existing retake rule);
+        // the launch's first attempt takes its place.
+        if out != url {
+            let fm = FileManager.default
+            let placed = fm.fileExists(atPath: url.path) ? (try? fm.replaceItemAt(url, withItemAt: out)) != nil
+                : (try? fm.moveItem(at: out, to: url)) != nil
+            guard placed else {
                 try? FileManager.default.removeItem(at: out)
                 return
             }
