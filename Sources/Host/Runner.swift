@@ -279,7 +279,7 @@ actor Runner {
             result.startedAt = stepStart
             var flushTime = 0.0
             let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
-                                        settle: { await settle(run, test, stepId: capture ? step.id : nil, udid: udid, settings: s) },
+                                        settle: { await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s) },
                                         focusReady: {
                 if let d = deferred {
                     let t = now()
@@ -300,11 +300,13 @@ actor Runner {
                 if result.error == nil, !step.checks.isEmpty {
                     let done = await runChecks(step.checks, test: test, step: step, udid: udid, since: pressed,
                                                settings: s, baseline: baseline)
+                    // The strict check and the diff both look at the calls until the checks ended.
+                    let checksEnd = now()
+                    result.settledAt = checksEnd
                     if done.waited {
-                        let again = await settle(run, test, stepId: capture ? step.id : nil, udid: udid, settings: s)
+                        let again = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s)
                         if again.image { result.screenshot = true }
                         if !again.settled { result.settled = false; result.settleReason = again.reason }
-                        result.settledAt = again.settledAt ?? now()
                     }
                     result.checks = done.results
                     checked = done.activity
@@ -381,8 +383,8 @@ actor Runner {
     }
 
     /// Settles the screen now, with a `stepTimeout` deadline. The frame goes to the run image of `stepId`
-    /// (nil: no image).
-    private func settle(_ run: TestRun, _ test: UITestCase, stepId: String?, udid: String,
+    /// (nil: no image). `afterPress` is false for a settle with no press before it: then only the focus-quiet rule applies.
+    private func settle(_ run: TestRun, _ test: UITestCase, stepId: String?, afterPress: Bool = false, udid: String,
                         settings s: TestSettings) async -> SettleResult {
         var url: URL?
         if let stepId, let u = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId) {
@@ -390,7 +392,7 @@ actor Runner {
             url = u
         }
         let t = now()
-        return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, after: t, deadline: t + s.stepTimeout,
+        return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, after: afterPress ? t : 0, deadline: t + s.stepTimeout,
                                           settings: s)
     }
 

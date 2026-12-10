@@ -523,11 +523,16 @@ final class RunnerTests: XCTestCase {
         s.focusRecheck = 1
         let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")], settings: s)
         signals.set(snapshots: [snapshot("Play"), snapshot("Play"), snapshot("Watch Now")])
+        signals.onSnapshot = { log.add("ax") }
         let run = await runner.play(test: test, udid: udid, device: "Apple TV", osVersion: "27.0", firebaseDebug: false,
                                     driver: LoggingDriver(log), isStopped: { false }, onUpdate: { _ in })
 
         // Launch settles (2 frames), step a settles, the deferred refresh waits for b's focus, then b settles.
-        XCTAssertEqual(log.all, ["shot", "shot", "press down", "shot", "shot", "shot", "shot", "press select", "shot", "shot"])
+        XCTAssertEqual(log.all.filter { $0 != "ax" }, ["shot", "shot", "press down", "shot", "shot", "shot", "shot", "press select", "shot", "shot"])
+        // The refresh waits for the focus check that matched (the third snapshot), then b's press follows.
+        let at = log.all
+        let matched = try XCTUnwrap(at.lastIndex(of: "ax"))
+        XCTAssertEqual(Array(at[(matched + 1)...].prefix(3)), ["shot", "shot", "press select"])
         XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
     }
 
@@ -550,6 +555,7 @@ final class RunnerTests: XCTestCase {
                                     driver: FakeDriver(), isStopped: { false }, onUpdate: { _ in })
 
         XCTAssertEqual(run.steps.map(\.screenshot), [true, true])
+        XCTAssertLessThan(try XCTUnwrap(run.steps[0].durationMs), 150)
         XCTAssertLessThan(try XCTUnwrap(run.steps[1].durationMs), 150)
     }
 
@@ -760,6 +766,8 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
         XCTAssertEqual(try store.listRuns(bundleId: bundle, testId: test.id).count, 0)
         XCTAssertEqual(run.steps.map(\.screenshot), [false, false])
+        let imageDir = try store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: "a").deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: imageDir.path))
         XCTAssertEqual(factory.driver.stops, 1)
         let progress = await runner.progress
         XCTAssertNil(progress)
@@ -1068,5 +1076,54 @@ final class RunnerTests: XCTestCase {
         driver2.onPress = { _ in sig2.addTimed(self.req("/home")); sig2.addTimed(self.req("/gone")) }
         let passed = await play(test, driver: driver2)
         XCTAssertEqual(passed.steps[0].status, .passed)
+    }
+
+    /// A call that starts after the step settled but before its checks ended is inside both the strict check's window
+    /// and the step's diff.
+    func testStrictCheckAndDiffShareTheChecksWindow() async throws {
+        let check = Check(id: "c-00000004", kind: .apiMatchesRecording)
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [check])])
+        try saveRecording(test)
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")) }
+        // The check's first poll reads the screen, then the activity: /gone starts in between.
+        signals.onSnapshot = { sig.addTimed(self.req("/gone")) }
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [true])
+        XCTAssertEqual(run.steps[0].api?.missing, [])
+        XCTAssertEqual(run.steps[0].api?.extra, [])
+    }
+
+    func testStrictCheckAndDiffAgreeWhenChecksWaited() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let strict = Check(id: "c-00000004", kind: .apiMatchesRecording)
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now"), strict])], settings: s)
+        try saveRecording(test)
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")) }
+        signals.set(snapshots: [snapshot("Play"), snapshot("Watch Now")])
+        // /gone starts during the second poll.
+        signals.onSnapshot = { if sig.snapshotCalls == 1 { sig.addTimed(self.req("/gone")) } }
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [true, true])
+        XCTAssertEqual(run.steps[0].api?.missing, [])
+    }
+
+    /// Without checks the diff window ends at the settle: a call after it is not in the diff.
+    func testNoChecksDiffCutsAtSettle() async throws {
+        let test = try makeTest([step("a", .down)])
+        try saveRecording(test)
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")); sig.addTimed(self.req("/gone")); sig.addTimed(self.req("/late", ts: testClock() + 100)) }
+        let run = await play(test, driver: driver)
+
+        XCTAssertLessThan(try XCTUnwrap(run.steps[0].settledAt), testClock() + 50)
+        XCTAssertEqual(run.steps[0].api?.extra, [])
     }
 }
