@@ -5,11 +5,13 @@
   import { CHECK_MENU, checkSummary, elementWhat, hasApiError, highlightBox, isScreenKind, kindsFor, textVerdict } from '../lib/addcheck'
   import { eventText } from '../lib/format'
   import { t } from '../lib/i18n'
-  import { isBackground, looksLikeImage, NODE_GROUPS, nodeGroup, nodeGroupText } from '../lib/ui'
+  import { isBackground, LAUNCH_ID, looksLikeImage, NODE_GROUPS, nodeGroup, nodeGroupText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { AXNode, Check, CheckKind, StepScreen } from '../lib/types'
 
+  /** `stepId` is `LAUNCH_ID` for the opening screen; `n` is then not shown. */
   let { n, stepId, onclose }: { n: number; stepId: string; onclose: () => void } = $props()
+  const launch = $derived(stepId === LAUNCH_ID)
 
   const EMPTY: StepScreen = { snapshot: null, focused: null, requests: [], events: [] }
   let loaded = $state<StepScreen | null>(null)
@@ -21,7 +23,7 @@
     overrides: u.current?.settings?.backgroundOverrides,
     bundleId: u.current?.bundleId ?? '',
     testId: u.current?.id ?? '',
-    hasShot: u.current?.steps.find((x) => x.id === stepId)?.screenshot === true,
+    hasShot: stepId === LAUNCH_ID ? u.current?.launchScreenshot === true : u.current?.steps.find((x) => x.id === stepId)?.screenshot === true,
   }))
 
   const nodeText = (x: AXNode) => x.label || x.value || ''
@@ -116,7 +118,7 @@
   const box = $derived(onScreen && hasShot && node ? highlightBox(node.frame) : null)
 
   const summary = $derived(
-    checkSummary(n, kind, {
+    checkSummary(launch ? LAUNCH_ID : n, kind, {
       what: node ? elementWhat(node) : '',
       text,
       api: api.trim(),
@@ -166,7 +168,7 @@
 </script>
 
 <section class="panel" aria-label={t('uitests.addCheck')}>
-  <strong class="title">{t('uitests.addCheckTo', { n })}</strong>
+  <strong class="title">{launch ? `${t('uitests.addCheck')} · ${t('uitests.launchBucket')}` : t('uitests.addCheckTo', { n })}</strong>
   {#if loadError}
     <div class="note err title" role="alert">{loadError}</div>
   {:else if !loaded}
@@ -178,7 +180,7 @@
           <img src={host.tests.stepImage(bundleId, testId, stepId)} alt="" />
           {#if box}<div class="hl" style="left: {box.left}%; top: {box.top}%; width: {box.width}%; height: {box.height}%"></div>{/if}
         </div>
-        <div class="cap">{t('uitests.screenAfter', { n })}</div>
+        <div class="cap">{launch ? t('uitests.whenLaunch') : t('uitests.screenAfter', { n })}</div>
       {:else}
         <div class="cap">{t('uitests.shotNone')}</div>
       {/if}

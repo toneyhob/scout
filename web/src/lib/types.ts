@@ -246,6 +246,10 @@ export interface UITestCase {
   updatedAt: number
   steps: Step[]
   settings?: TestSettings | null
+  /** Checks on the screen the app opens on, before step 1. */
+  launchChecks: Check[]
+  /** Whether that screen's screenshot is kept. False in tests recorded before it was. */
+  launchScreenshot: boolean
 }
 
 export interface TestSummary {
@@ -303,6 +307,11 @@ export interface RunLaunch {
   dataMisses: RunRequest[]
   settledAt?: number
   api?: ApiDiff
+  checks: CheckResult[]
+  /** Whether the run kept the opening screen's image. */
+  screenshot: boolean
+  settled: boolean
+  settleReason?: 'appBusy' | 'screenMoving'
 }
 
 export interface RunStep {
@@ -335,6 +344,8 @@ export interface RunSummary {
   passed: number
   failed: number
   unsettled: number
+  /** A check on the opening screen failed; `failed` counts steps only. */
+  launchFailed?: boolean
 }
 
 export interface TestRun {

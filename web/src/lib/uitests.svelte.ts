@@ -1,7 +1,7 @@
 import { api } from './api'
 import { t } from './i18n'
 import { session } from './session.svelte'
-import { mergedSettings } from './ui'
+import { LAUNCH_ID, mergedSettings, withChecks } from './ui'
 import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -224,13 +224,13 @@ class UITests {
     }
   }
 
-  /** Replaces the checks of one saved step; true when saved. */
+  /** Replaces the checks of one saved step, or of the opening screen for `LAUNCH_ID`; true when saved. */
   async saveChecks(stepId: string, checks: Check[]) {
     const t = this.current
     if (!t || this.recording || this.run) return false
     this.error = ''
     try {
-      const next = { ...t, steps: t.steps.map((s) => (s.id === stepId ? { ...s, checks } : s)) }
+      const next = withChecks(t, stepId, checks)
       await api.tests.save(next)
       this.current = next
       return true
@@ -240,11 +240,13 @@ class UITests {
     }
   }
 
-  /** Appends a check to one saved step. The Host assigns its id, so the test is reloaded after saving; true when saved. */
+  /** Appends a check to one saved step or the opening screen. The Host assigns its id, so the test is reloaded
+   *  after saving; true when saved. */
   async addCheckTo(stepId: string, check: Check) {
     const t = this.current
     const step = t?.steps.find((s) => s.id === stepId)
-    if (!t || !step || !(await this.saveChecks(stepId, [...(step.checks ?? []), { ...check, id: '' }]))) return false
+    const checks = stepId === LAUNCH_ID ? t?.launchChecks : step && (step.checks ?? [])
+    if (!t || !checks || !(await this.saveChecks(stepId, [...checks, { ...check, id: '' }]))) return false
     try {
       const fresh = await api.tests.get(t.bundleId, t.id)
       if (this.current?.id === fresh.id) this.current = fresh

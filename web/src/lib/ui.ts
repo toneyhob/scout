@@ -1,6 +1,6 @@
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index.ts'
-import type { DataEntrySummary, RunStep, RunSummary, Step, TestRun, TestSettings } from './types'
+import type { Check, DataEntrySummary, RunStep, RunSummary, Step, TestRun, TestSettings, UITestCase } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
 export type MethodTone = 'get' | 'write' | 'neutral'
@@ -89,13 +89,33 @@ export function stepNode(result: RunStep | undefined, hasRun: boolean, current =
 }
 
 /** The pill text on a step that passed but did not settle: names the reason, or the plain label for runs without one. */
-export function settleLabel(result: RunStep): string {
+export function settleLabel(result: Pick<RunStep, 'settleReason'>): string {
   switch (result.settleReason) {
     case 'appBusy': return t('uitests.unsettledBusy')
     case 'screenMoving': return t('uitests.unsettledMoving')
     default: return t('uitests.nodeUnsettled')
   }
 }
+
+/** The reserved step id of the screen the app opens on (the Host's `LaunchScreen.id`). */
+export const LAUNCH_ID = 'launch'
+
+/** The timeline's "Opening the app" row: hidden for a test with nothing recorded, without Add check for a test
+ *  recorded before the opening screen was kept. */
+export function openingRow(test: UITestCase): 'none' | 'recordAgain' | 'ready' {
+  if (test.launchScreenshot) return 'ready'
+  return test.launchChecks.length || test.steps.length ? 'recordAgain' : 'none'
+}
+
+/** The test with the checks of one step, or of the opening screen for `LAUNCH_ID`, replaced. */
+export function withChecks(test: UITestCase, stepId: string, checks: Check[]): UITestCase {
+  if (stepId === LAUNCH_ID) return { ...test, launchChecks: checks }
+  return { ...test, steps: test.steps.map((s) => (s.id === stepId ? { ...s, checks } : s)) }
+}
+
+/** The line under a failed run's badge; `steps` is the test's step count. */
+export const failedRunText = (r: RunSummary, steps: number): string =>
+  r.launchFailed ? t('uitests.launchFailed') : t('uitests.cardPassedOf', { passed: r.passed, n: steps })
 
 /** The recording banner: the app relaunches first, then QA uses it in Simulator. */
 export function recordingText(connected: boolean): string {

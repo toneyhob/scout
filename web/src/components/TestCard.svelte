@@ -2,7 +2,7 @@
   import { tick } from 'svelte'
   import { shortDate } from '../lib/format'
   import { t } from '../lib/i18n'
-  import { testBadge } from '../lib/ui'
+  import { failedRunText, testBadge } from '../lib/ui'
   import type { RunSummary, TestSummary } from '../lib/types'
   import Icon from './Icon.svelte'
 
@@ -57,7 +57,7 @@
     <span class="meta small muted">{t('uitests.cardMeta', { n: test.stepCount, date: shortDate(test.updatedAt) })}</span>
     <span class="status">
       <span class="pill {badge.tone}">{badge.label}{playingStep ? t('uitests.cardPlayingStep', { n: playingStep }) : ''}</span>
-      {#if result?.status === 'failed'}<span class="small muted">{t('uitests.cardPassedOf', { passed: result.passed, n: test.stepCount })}</span>{/if}
+      {#if result?.status === 'failed'}<span class="small muted">{failedRunText(result, test.stepCount)}</span>{/if}
       {#if ts}<span class="small muted">{shortDate(ts)}</span>{/if}
       {#if test.mockCount}<span class="pill neutral">{t('uitests.cardMock', { n: test.mockCount })}</span>{/if}
     </span>

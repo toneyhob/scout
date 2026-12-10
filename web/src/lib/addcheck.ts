@@ -1,7 +1,7 @@
 import { describeTarget, eventText } from './format.ts'
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index'
-import { nodeGroup, type NodeGroup } from './ui.ts'
+import { LAUNCH_ID, nodeGroup, type NodeGroup } from './ui.ts'
 import type { AXNode, Check, CheckKind, CheckResult, Rect, RunRequest, StepScreen } from './types'
 
 /** The "What to check" menu: on-screen kinds, then API and Firebase kinds. */
@@ -77,8 +77,12 @@ const SUMMARY: Record<CheckKind, MessageKey> = {
   apiMatchesRecording: 'uitests.sumApiMatches',
 }
 
-export function checkSummary(n: number, kind: CheckKind, a: { what?: string; text?: string; api?: string; event?: string }): string {
-  return t(SUMMARY[kind], { n, what: a.what ?? '', text: a.text ?? '', api: a.api ?? '', event: a.event ?? '' })
+const SEP = ' · '
+
+/** `n` is the step number, or `LAUNCH_ID` for the opening screen, whose summary swaps the step prefix for its own. */
+export function checkSummary(n: number | typeof LAUNCH_ID, kind: CheckKind, a: { what?: string; text?: string; api?: string; event?: string }): string {
+  const s = t(SUMMARY[kind], { n: n === LAUNCH_ID ? 0 : n, what: a.what ?? '', text: a.text ?? '', api: a.api ?? '', event: a.event ?? '' })
+  return n === LAUNCH_ID ? t('uitests.whenLaunch') + s.slice(s.indexOf(SEP)) : s
 }
 
 const TAG: Record<CheckKind, MessageKey> = {

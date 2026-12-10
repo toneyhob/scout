@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { CHECK_MENU, checkLine, checkSummary, elementWhat, failLine, hasApiError, highlightBox, kindsFor, textVerdict } from '../src/lib/addcheck.ts'
-import { TRAIT_BUTTON } from '../src/lib/ui.ts'
+import { LAUNCH_ID, TRAIT_BUTTON } from '../src/lib/ui.ts'
 import type { Check, CheckResult, StepScreen } from '../src/lib/types.ts'
 
 test('CHECK_MENU puts apiMatchesRecording last in the API group', () => {
@@ -29,6 +29,11 @@ test('highlightBox maps points to percent with padding', () => {
 test('checkSummary', () => {
   assert.equal(checkSummary(3, 'textIs', { what: 'button "Watch now"', text: 'Watch now!' }), 'After step #3 · button "Watch now" must show "Watch now!"')
   assert.equal(checkSummary(3, 'apiMatchesRecording', {}), 'During step #3 · the APIs called must match the recording')
+})
+
+test('checkSummary for the opening screen', () => {
+  assert.equal(checkSummary(LAUNCH_ID, 'textIs', { what: 'button "Watch now"', text: 'Watch now!' }), 'When the app opens · button "Watch now" must show "Watch now!"')
+  assert.equal(checkSummary(LAUNCH_ID, 'apiCalled', { api: 'gql:Home' }), 'When the app opens · must call gql:Home')
 })
 
 test('elementWhat uses the node type', () => {

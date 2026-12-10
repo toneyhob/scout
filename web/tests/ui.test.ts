@@ -25,8 +25,12 @@ import {
   isBackground,
   DEFAULT_SETTINGS,
   settleLabel,
+  LAUNCH_ID,
+  openingRow,
+  withChecks,
+  failedRunText,
 } from '../src/lib/ui.ts'
-import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
+import type { Check, UITestCase, DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
 const summary = (status: RunStatus, id = 'r'): RunSummary => ({
   id,
@@ -271,4 +275,40 @@ test('settleLabel names the reason and falls back for old runs', () => {
   assert.equal(settleLabel(rs('appBusy')), 'Not settled: app still busy')
   assert.equal(settleLabel(rs('screenMoving')), 'Not settled: screen kept moving')
   assert.equal(settleLabel(rs()), 'Not settled')
+})
+
+const frame = { x: 0, y: 0, w: 1, h: 1 }
+const caseWith = (over: Partial<UITestCase> = {}): UITestCase => ({
+  schema: 1, id: 't-1', name: 'n', bundleId: 'com.example.app', platform: 'tvos', device: 'd', osVersion: '26',
+  createdAt: 1, updatedAt: 2, launchChecks: [], launchScreenshot: false,
+  steps: [
+    { id: 's-1', action: { press: 'select' }, screenshot: true, screen: true, ts: 1, checks: [] },
+    { id: 's-2', action: { press: 'down' }, screenshot: true, screen: true, ts: 2, checks: [] },
+  ],
+  ...over,
+})
+
+test('openingRow', () => {
+  assert.equal(LAUNCH_ID, 'launch')
+  assert.equal(openingRow(caseWith({ steps: [] })), 'none')
+  assert.equal(openingRow(caseWith()), 'recordAgain')
+  assert.equal(openingRow(caseWith({ steps: [], launchChecks: [{ id: 'c-1', kind: 'noApiErrors' }] })), 'recordAgain')
+  assert.equal(openingRow(caseWith({ launchScreenshot: true })), 'ready')
+})
+
+test('withChecks replaces only the launch checks or only that step\'s checks', () => {
+  const c: Check = { id: 'c-1', kind: 'visible', element: { label: 'Home', frame } }
+  const base = caseWith()
+  const launch = withChecks(base, LAUNCH_ID, [c])
+  assert.deepEqual(launch, { ...base, launchChecks: [c] })
+  const step = withChecks(base, 's-2', [c])
+  assert.deepEqual(step.launchChecks, [])
+  assert.deepEqual(step.steps[0], base.steps[0])
+  assert.deepEqual(step.steps[1], { ...base.steps[1], checks: [c] })
+})
+
+test('failedRunText names a failure on the opening screen', () => {
+  const r: RunSummary = { id: 'r-1', status: 'failed', startedAt: 1, passed: 0, failed: 0, unsettled: 0 }
+  assert.equal(failedRunText(r, 4), 'Passed 0 of 4')
+  assert.equal(failedRunText({ ...r, launchFailed: true }, 4), 'Failed on the opening screen')
 })

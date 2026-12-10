@@ -6,7 +6,7 @@
   import { checkLine, failLine } from '../lib/addcheck'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
-  import { joinRun, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
+  import { joinRun, LAUNCH_ID, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
   import type { Check, CheckResult, RunRequest, RunStep, Step, TestRun, UITestCase } from '../lib/types'
@@ -44,7 +44,16 @@
     unsettled: shown.steps.filter((x) => x.status === 'passed' && !x.settled).length,
   })
   const mismatch = $derived(!!shown && (shown.device !== test.device || shown.osVersion !== test.osVersion))
-  const checkById = $derived(new Map<string, Check>(test.steps.flatMap((x) => x.checks ?? []).map((c) => [c.id, c])))
+  const checkById = $derived(new Map<string, Check>([...test.launchChecks, ...test.steps.flatMap((x) => x.checks ?? [])].map((c) => [c.id, c])))
+
+  const opening = $derived(openingRow(test))
+  /** The opening screen's node: its checks and settling in the shown run, or a plain node with no run. */
+  const launchNode = $derived.by((): StepNode => {
+    if (!shown) return 'number'
+    const l = shown.launch
+    if (!l) return shown.status === 'running' ? 'playing' : 'missing'
+    return l.checks.some((x) => !x.passed) ? 'failed' : l.settled ? 'passed' : 'unsettled'
+  })
 
   type Node = StepNode | 'record'
   const NODE: Record<Node, { glyph: string; label?: MessageKey }> = {
@@ -77,11 +86,18 @@
 
   const editable = (c: Check) => c.kind === 'textIs' || c.kind === 'textContains' || c.kind === 'apiCalled' || (c.kind === 'eventSent' && !!Object.keys(c.params ?? {}).length)
 
+  /** The saved checks of a step, or of the opening screen for `LAUNCH_ID`; undefined for an unknown step. */
+  function checksOf(stepId: string): Check[] | undefined {
+    if (stepId === LAUNCH_ID) return test.launchChecks
+    const step = test.steps.find((x) => x.id === stepId)
+    return step && (step.checks ?? [])
+  }
+
   async function saveEdit() {
     const e = editing
-    const step = test.steps.find((x) => x.id === e?.stepId)
-    if (!e || !step) return
-    const checks = (step.checks ?? []).map((c): Check => {
+    const saved = e && checksOf(e.stepId)
+    if (!e || !saved) return
+    const checks = saved.map((c): Check => {
       if (c.id !== e.checkId) return c
       if (c.kind === 'apiCalled') return { ...c, api: e.api.trim() }
       if (c.kind === 'eventSent') return { ...c, params: e.params }
@@ -92,8 +108,8 @@
   }
 
   function removeCheck(stepId: string, checkId: string) {
-    const step = test.steps.find((x) => x.id === stepId)
-    if (step) u.saveChecks(stepId, (step.checks ?? []).filter((c) => c.id !== checkId))
+    const checks = checksOf(stepId)
+    if (checks) u.saveChecks(stepId, checks.filter((c) => c.id !== checkId))
   }
 
   /** The check whose chip menu (edit / delete) is open. */
@@ -123,10 +139,11 @@
   /** The open image viewer and the control that opened it, which gets focus back. */
   let viewer = $state<{ recorded?: string; played?: string; opener: HTMLElement } | null>(null)
 
-  function openViewer(e: MouseEvent, step: Step, result?: RunStep) {
+  /** `recorded` and `played` say which images exist; `stepId` may be `LAUNCH_ID`. */
+  function openViewer(e: MouseEvent, stepId: string, recorded: boolean, played?: boolean) {
     viewer = {
-      recorded: step.screenshot ? api.tests.stepImage(test.bundleId, test.id, step.id) : undefined,
-      played: shown && result?.screenshot ? api.tests.runImage(shown.bundleId, shown.testId, shown.id, step.id) : undefined,
+      recorded: recorded ? api.tests.stepImage(test.bundleId, test.id, stepId) : undefined,
+      played: shown && played ? api.tests.runImage(shown.bundleId, shown.testId, shown.id, stepId) : undefined,
       opener: e.currentTarget as HTMLElement,
     }
   }
@@ -152,6 +169,69 @@
   <span class="tag">{line.tag}</span>
   <span class="sentence">{line.text}</span>
   {#if line.value != null}<span class="box new mono">{line.value}</span>{/if}
+{/snippet}
+
+{#snippet checkChips(stepId: string, checks: Check[], results: Map<string, CheckResult>, saved: boolean)}
+  {#if checks.length}
+    <div class="chips">
+      {#each checks as c (c.id)}
+        {@const cr = results.get(c.id)}
+        {#if editing?.checkId === c.id}
+          <div class="edit">
+            <span class="mono small">{describeCheck(c)}</span>
+            {#if c.kind === 'apiCalled'}
+              <input class="field mono" aria-label="API" bind:value={editing.api} />
+            {:else if c.kind === 'eventSent'}
+              {#each Object.keys(editing.params).sort() as k}
+                <input class="field mono" aria-label={t('uitests.paramValue', { name: k })} placeholder={k} bind:value={editing.params[k]} />
+              {/each}
+            {:else}
+              <input class="field" aria-label={t('uitests.checkTextLabel')} bind:value={editing.text} />
+            {/if}
+            <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>{t('uitests.save')}</button>
+            <button class="btn sm" onclick={() => (editing = null)}>{t('uitests.cancel')}</button>
+          </div>
+        {:else if saved && !locked}
+          <span class="chip-wrap" data-open={menuFor === c.id || undefined}>
+            <button class="chip {chipTone(cr)}" aria-haspopup="menu" aria-expanded={menuFor === c.id} onclick={(e) => toggleMenu(c.id, e.currentTarget)}>
+              {@render checkBody(c, cr)}
+            </button>
+            {#if menuFor === c.id}
+              <div class="menu" role="menu" aria-label={t('uitests.checkMenuLabel', { check: describeCheck(c) })}>
+                <button role="menuitem" class="item" disabled={!editable(c)}
+                        onclick={() => { closeMenu(false); editing = { stepId, checkId: c.id, text: c.text ?? '', api: c.api ?? '', params: { ...c.params } } }}>{t('uitests.edit')}</button>
+                <button role="menuitem" class="item danger" onclick={() => { closeMenu(false); removeCheck(stepId, c.id) }}>
+                  <Icon name="trash" size={16} />{t('uitests.delete')}
+                </button>
+              </div>
+            {/if}
+          </span>
+        {:else}
+          <span class="chip {chipTone(cr)}">{@render checkBody(c, cr)}</span>
+        {/if}
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet badChecks(crs: CheckResult[])}
+  {#each crs.filter((cr) => !cr.passed) as cr (cr.checkId)}
+    {@const c = checkById.get(cr.checkId)}
+    {#if c}
+      {@const fl = failLine(c, cr)}
+      {@const line = checkLine(c)}
+      <div class="bad-check">
+        <span class="err-text">✗ {line.tag} · {line.text}</span>
+        <div>{t('uitests.failExpected')} <span class="box new mono">{fl.expected}</span> {fl.screen ? t('uitests.failScreenShows') : t('uitests.failGot')} <span class="box mono">{fl.actual}</span></div>
+      </div>
+    {:else}
+      <div class="bad-check">
+        <span class="mono err-text">✗ {cr.checkId}</span>
+        <div>{t('uitests.expected')} <span class="mono">{cr.expected}</span></div>
+        <div>{t('uitests.actual')} <span class="mono">{cr.actual}</span></div>
+      </div>
+    {/if}
+  {/each}
 {/snippet}
 
 {#snippet traffic(b: ApiBucket & { dataMisses?: RunRequest[]; played: boolean })}
@@ -227,15 +307,66 @@
     <p class="small muted stale">{t('uitests.stale')}</p>
   {/if}
 
-  {#if shown?.launch}
+  {#if shown?.launch && opening === 'none'}
     <div class="launch">
       <strong class="small">{t('uitests.launchBucket')}</strong>
       {@render traffic({ ...shown.launch, played: true })}
     </div>
   {/if}
 
-  {#if rows.length}
+  {#if rows.length || opening !== 'none'}
     <ol class="rows">
+      {#if opening !== 'none'}
+        {@const l = shown?.launch}
+        {@const results = new Map((l?.checks ?? []).map((cr) => [cr.checkId, cr]))}
+        {@const failed = launchNode === 'failed'}
+        {@const played = !!l?.screenshot}
+        <li class="row" class:failed>
+          <span class="node {launchNode}" class:pulse={launchNode === 'playing'}
+                role={launchNode === 'number' ? undefined : 'img'} aria-label={nodeLabel(launchNode) || undefined} title={nodeLabel(launchNode) || undefined}>
+            {#if launchNode === 'playing'}<span class="dot"></span>{:else}{NODE[launchNode].glyph}{/if}
+          </span>
+
+          {#if test.launchScreenshot || played}
+            <button class="thumb" aria-label={t('uitests.viewShotShort')} title={t('uitests.viewShotShort')} onclick={(e) => openViewer(e, LAUNCH_ID, test.launchScreenshot, played)}>
+              {#if test.launchScreenshot}
+                <img src={api.tests.stepImage(test.bundleId, test.id, LAUNCH_ID)} alt="" loading="lazy" />
+              {:else}
+                <span class="no-img">{t('uitests.shotNone')}</span>
+              {/if}
+            </button>
+          {:else}
+            <span class="thumb" aria-hidden="true"></span>
+          {/if}
+
+          <div class="body">
+            <div class="line">
+              <span class="desc">{t('uitests.launchBucket')}</span>
+              {#if launchNode === 'unsettled' && l}<span class="pill warn small">{settleLabel(l)}</span>{/if}
+            </div>
+
+            {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
+
+            {#if l}{@render traffic({ ...l, played: true })}{/if}
+
+            <div class="acts">
+              {#if opening === 'ready'}
+                <button class="btn sm" onclick={() => (adding = adding === LAUNCH_ID ? null : LAUNCH_ID)} disabled={locked}>{t('uitests.addCheckBtn')}</button>
+              {:else}
+                <span class="small muted">{t('uitests.launchRecordAgain')}</span>
+              {/if}
+            </div>
+          </div>
+
+          {#if l && failed}
+            <div class="fail">{@render badChecks(l.checks)}</div>
+          {/if}
+
+          {#if adding === LAUNCH_ID && !locked}
+            <div class="adding"><AddCheck n={0} stepId={LAUNCH_ID} onclose={() => (adding = null)} /></div>
+          {/if}
+        </li>
+      {/if}
       {#each rows as { step, result, saved }, i (step.id)}
         {@const node = saved ? stepNode(result, !!shown, i === current) : ('record' as Node)}
         {@const results = new Map((result?.checks ?? []).map((cr) => [cr.checkId, cr]))}
@@ -248,7 +379,7 @@
           </span>
 
           {#if hasShot}
-            <button class="thumb" aria-label={t('uitests.viewShot', { n: i + 1 })} title={t('uitests.viewShotShort')} onclick={(e) => openViewer(e, step, result)}>
+            <button class="thumb" aria-label={t('uitests.viewShot', { n: i + 1 })} title={t('uitests.viewShotShort')} onclick={(e) => openViewer(e, step.id, step.screenshot, result?.screenshot)}>
               {#if step.screenshot}
                 <img src={api.tests.stepImage(test.bundleId, test.id, step.id)} alt="" loading="lazy" />
               {:else}
@@ -266,46 +397,7 @@
               {#if result?.durationMs != null}<span class="mono small muted dur">{duration(result.durationMs)}</span>{/if}
             </div>
 
-            {#if step.checks?.length}
-              <div class="chips">
-                {#each step.checks as c (c.id)}
-                  {@const cr = results.get(c.id)}
-                  {#if editing?.checkId === c.id}
-                    <div class="edit">
-                      <span class="mono small">{describeCheck(c)}</span>
-                      {#if c.kind === 'apiCalled'}
-                        <input class="field mono" aria-label="API" bind:value={editing.api} />
-                      {:else if c.kind === 'eventSent'}
-                        {#each Object.keys(editing.params).sort() as k}
-                          <input class="field mono" aria-label={t('uitests.paramValue', { name: k })} placeholder={k} bind:value={editing.params[k]} />
-                        {/each}
-                      {:else}
-                        <input class="field" aria-label={t('uitests.checkTextLabel')} bind:value={editing.text} />
-                      {/if}
-                      <button class="btn sm primary" onclick={saveEdit} disabled={c.kind === 'apiCalled' && !editing.api.trim()}>{t('uitests.save')}</button>
-                      <button class="btn sm" onclick={() => (editing = null)}>{t('uitests.cancel')}</button>
-                    </div>
-                  {:else if saved && !locked}
-                    <span class="chip-wrap" data-open={menuFor === c.id || undefined}>
-                      <button class="chip {chipTone(cr)}" aria-haspopup="menu" aria-expanded={menuFor === c.id} onclick={(e) => toggleMenu(c.id, e.currentTarget)}>
-                        {@render checkBody(c, cr)}
-                      </button>
-                      {#if menuFor === c.id}
-                        <div class="menu" role="menu" aria-label={t('uitests.checkMenuLabel', { check: describeCheck(c) })}>
-                          <button role="menuitem" class="item" disabled={!editable(c)}
-                                  onclick={() => { closeMenu(false); editing = { stepId: step.id, checkId: c.id, text: c.text ?? '', api: c.api ?? '', params: { ...c.params } } }}>{t('uitests.edit')}</button>
-                          <button role="menuitem" class="item danger" onclick={() => { closeMenu(false); removeCheck(step.id, c.id) }}>
-                            <Icon name="trash" size={16} />{t('uitests.delete')}
-                          </button>
-                        </div>
-                      {/if}
-                    </span>
-                  {:else}
-                    <span class="chip {chipTone(cr)}">{@render checkBody(c, cr)}</span>
-                  {/if}
-                {/each}
-              </div>
-            {/if}
+            {@render checkChips(step.id, step.checks ?? [], results, saved)}
 
             {#if result && !failed}{@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}{/if}
 
@@ -323,28 +415,12 @@
               {#if result.error && !CHECK_FAILED.includes(result.error)}<div class="err-text">{result.error}</div>{/if}
               {#if result.expected != null}<div>{t('uitests.expected')} <span class="mono">{result.expected}</span></div>{/if}
               {#if result.actual != null}<div>{t('uitests.actual')} <span class="mono">{result.actual}</span></div>{/if}
-              {#each (result.checks ?? []).filter((cr) => !cr.passed) as cr (cr.checkId)}
-                {@const c = checkById.get(cr.checkId)}
-                {#if c}
-                  {@const fl = failLine(c, cr)}
-                  {@const line = checkLine(c)}
-                  <div class="bad-check">
-                    <span class="err-text">✗ {line.tag} · {line.text}</span>
-                    <div>{t('uitests.failExpected')} <span class="box new mono">{fl.expected}</span> {fl.screen ? t('uitests.failScreenShows') : t('uitests.failGot')} <span class="box mono">{fl.actual}</span></div>
-                  </div>
-                {:else}
-                  <div class="bad-check">
-                    <span class="mono err-text">✗ {cr.checkId}</span>
-                    <div>{t('uitests.expected')} <span class="mono">{cr.expected}</span></div>
-                    <div>{t('uitests.actual')} <span class="mono">{cr.actual}</span></div>
-                  </div>
-                {/if}
-              {/each}
+              {@render badChecks(result.checks ?? [])}
               {@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}
               {#if result.status === 'failed'}
                 <div class="fail-btns">
                   {#if shown && result.screenshot}
-                    <button class="btn sm" onclick={(e) => openViewer(e, step, result)}>{t('uitests.viewPlayedShot')}</button>
+                    <button class="btn sm" onclick={(e) => openViewer(e, step.id, step.screenshot, result?.screenshot)}>{t('uitests.viewPlayedShot')}</button>
                   {/if}
                   <button class="btn sm" onclick={() => rerecord(step.id)} disabled={isIOS || u.busy || locked}>{t('uitests.rerecordHere')}</button>
                 </div>
