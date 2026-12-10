@@ -144,9 +144,9 @@ actor Runner {
         end()
     }
 
-    /// Relaunches and plays the first `steps` steps of `test` with checks, stopping at the first failure; saves no run
-    /// and takes no screenshots. Reports progress like a queue of one and stops the driver before returning.
-    /// With `steps == 0` it only relaunches. Throws `.busy` while a queue runs.
+    /// Relaunches and plays the launch checks and the first `steps` steps of `test` with checks, stopping at the first
+    /// failure; saves no run and takes no screenshots. Reports progress like a queue of one and stops the driver before
+    /// returning. With `steps == 0` it only relaunches. Throws `.busy` while a queue runs.
     func lead(test: UITestCase, steps: Int, udid: String, device: String, osVersion: String, firebaseDebug: Bool,
               drivers: DriverFactory, onProgress: @escaping @Sendable (RunProgress?) -> Void) async throws -> TestRun {
         guard progress == nil else { throw RunnerError.busy }
@@ -182,6 +182,8 @@ actor Runner {
     /// How many saved steps a re-record keeps after its lead-in: all lead steps when it passed; after a failure at
     /// step n, the steps before it, plus step n itself when its press was sent and only its checks failed.
     static func keep(after lead: TestRun) -> Int {
+        // A failed launch check stops before step 1.
+        if lead.launch?.checks.contains(where: { !$0.passed }) == true { return 0 }
         guard let n = lead.steps.firstIndex(where: { $0.status == .failed }) else { return lead.steps.count }
         return lead.steps[n].checks.contains { !$0.passed } ? n + 1 : n
     }
@@ -238,9 +240,31 @@ actor Runner {
         } catch {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }
-        let launched = await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: nil, after: now(),
+        let launchImage = save ? runImage(run, test, stepId: LaunchScreen.id) : nil
+        let launched = await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: launchImage, after: now(),
                                                   deadline: now() + s.launchTimeout, settings: s)
-        run.launch = RunLaunch(settledAt: launched.settledAt ?? now())
+        var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
+                               settled: launched.settled, settleReason: launched.reason)
+        // A lead-in of no steps only relaunches.
+        if !test.launchChecks.isEmpty, leadSteps != 0 {
+            let done = await runChecks(test.launchChecks, test: test, recorded: baseline.launch, udid: udid,
+                                       since: launchFrom, settings: s, background: baseline.background)
+            // As for steps, the strict check and the diff both look at the calls until the checks ended.
+            launch.settledAt = now()
+            if done.waited {
+                let again = await settle(run, test, stepId: save ? LaunchScreen.id : nil, afterPress: true, udid: udid, settings: s)
+                if again.image { launch.screenshot = true }
+                launch.settled = again.settled
+                launch.settleReason = again.reason
+            }
+            launch.checks = done.results
+        }
+        run.launch = launch
+        if launch.checks.contains(where: { !$0.passed }) {
+            await closeWindow(&run, bucket: nil, from: launchFrom, to: now(), settings: s, baseline: baseline)
+            skip(&run, from: 0, onUpdate: onUpdate)
+            return finish(&run, .failed, save: save, onUpdate: onUpdate)
+        }
         update { $0.phase = .playing }
 
         let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
@@ -298,8 +322,8 @@ actor Runner {
                 // Live progress until the window closes at the next press.
                 var checked: (requests: [RunRequest], events: [RunEvent])?
                 if result.error == nil, !step.checks.isEmpty {
-                    let done = await runChecks(step.checks, test: test, step: step, udid: udid, since: pressed,
-                                               settings: s, baseline: baseline)
+                    let done = await runChecks(step.checks, test: test, recorded: baseline.steps[step.id], udid: udid,
+                                               since: pressed, settings: s, background: baseline.background)
                     // The strict check and the diff both look at the calls until the checks ended.
                     let checksEnd = now()
                     result.settledAt = checksEnd
@@ -388,14 +412,17 @@ actor Runner {
     /// (nil: no image). `afterPress` is false for a settle with no press before it: then only the focus-quiet rule applies.
     private func settle(_ run: TestRun, _ test: UITestCase, stepId: String?, afterPress: Bool = false, udid: String,
                         settings s: TestSettings) async -> SettleResult {
-        var url: URL?
-        if let stepId, let u = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId) {
-            try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-            url = u
-        }
+        let url = stepId.flatMap { runImage(run, test, stepId: $0) }
         let t = now()
         return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, after: afterPress ? t : 0, deadline: t + s.stepTimeout,
                                           settings: s)
+    }
+
+    /// The run image of `stepId`, with its folder made; nil when it has no valid path.
+    private func runImage(_ run: TestRun, _ test: UITestCase, stepId: String) -> URL? {
+        guard let u = try? store.runImageURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId) else { return nil }
+        try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return u
     }
 
     private func copyImage(_ run: TestRun, _ test: UITestCase, from: String, to: String) -> Bool {
@@ -408,11 +435,11 @@ actor Runner {
 
     /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
     /// `noApiErrors` once over the final window. A passed `apiMatchesRecording` is not evaluated again. Results come in
-    /// the order of `checks`; `waited` is true when it polled more than once.
-    private func runChecks(_ checks: [Check], test: UITestCase, step: Step, udid: String, since: Double,
-                           settings s: TestSettings, baseline: ApiBaseline)
+    /// the order of `checks`; `waited` is true when it polled more than once. `recorded` is the baseline of the screen
+    /// being checked: a step's, or the launch's.
+    private func runChecks(_ checks: [Check], test: UITestCase, recorded: StepBaseline?, udid: String, since: Double,
+                           settings s: TestSettings, background: Set<String>)
         async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent]), waited: Bool) {
-        let recorded = baseline.steps[step.id]
         let deadline = now() + s.focusRecheck
         var results = [CheckResult?](repeating: nil, count: checks.count)
         var activity = (requests: [RunRequest](), events: [RunEvent]())
@@ -426,7 +453,7 @@ actor Runner {
                 // A passed `apiMatchesRecording` stays passed: a late call while another check polls does not undo it.
                 for j in polled where !(checks[j].kind == .apiMatchesRecording && results[j]?.passed == true) {
                     results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events,
-                                                    baseline: recorded, background: baseline.background)
+                                                    baseline: recorded, background: background)
                 }
                 if polled.allSatisfy({ results[$0]?.passed == true }) || now() >= deadline { break }
                 try? await Task.sleep(for: .milliseconds(300))
@@ -436,7 +463,7 @@ actor Runner {
         }
         for j in checks.indices where checks[j].kind == .noApiErrors {
             results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events,
-                                            baseline: recorded, background: baseline.background)
+                                            baseline: recorded, background: background)
         }
         return (results.compactMap { $0 }, activity, polls > 1)
     }

@@ -1216,4 +1216,107 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.steps[0].api?.missing, [])
         XCTAssertEqual(run.steps[1].api?.missing, [])
     }
+
+    // MARK: Opening screen
+
+    func testLaunchChecksPassAndScreenshotIsSaved() async throws {
+        var test = try makeTest([step("a", .right, label: "Home")])
+        test.launchChecks = [textCheck("Home")]
+        signals.set(snapshots: [snapshot("Home")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.launch?.checks.count, 1)
+        XCTAssertEqual(run.launch?.checks.map(\.passed), [true])
+        XCTAssertEqual(run.launch?.screenshot, true)
+        let img = try store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: LaunchScreen.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: img.path))
+        XCTAssertEqual(driver.keys, [.right])
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.steps.map(\.status), [.passed])
+        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id), run)
+    }
+
+    func testFailedLaunchCheckStopsBeforeStepOne() async throws {
+        var test = try makeTest([step("a", .down), step("b", .down)])
+        test.launchChecks = [textCheck("Watch Now")]
+        signals.set(snapshots: [snapshot("Play")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.status, .failed)
+        XCTAssertEqual(driver.keys, [])
+        XCTAssertEqual(run.launch?.checks.map(\.passed), [false])
+        XCTAssertEqual(run.steps.map(\.stepId), ["a", "b"])
+        XCTAssertEqual(run.steps.map(\.status), [.skipped, .skipped])
+        XCTAssertEqual(run.steps.map(\.screenshot), [false, false])
+        for id in ["a", "b"] {
+            let img = try store.runImageURL(bundleId: bundle, testId: test.id, runId: run.id, stepId: id)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: img.path))
+        }
+        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id), run)
+    }
+
+    /// A call that starts after the launch settled but before its checks ended is inside both the strict check's window
+    /// and the launch's diff.
+    func testLaunchCheckCutIsChecksEnd() async throws {
+        var test = try makeTest([step("a", .down)])
+        test.launchChecks = [Check(id: "c-00000004", kind: .apiMatchesRecording)]
+        try store.saveStepScreen(StepScreen(requests: [req("/config", ts: 1), req("/gone", ts: 1)], settledAt: 2),
+                                 bundleId: bundle, testId: test.id, stepId: LaunchScreen.id)
+        let sig = signals!
+        let launcher = FakeLauncher()
+        launcher.set(onRelaunch: { sig.addTimed(self.req("/config")) })
+        // The check's first poll reads the screen, then the activity: /gone starts in between.
+        signals.onSnapshot = { sig.addTimed(self.req("/gone")) }
+        let run = await play(test, driver: FakeDriver(), launcher: launcher)
+
+        XCTAssertEqual(run.launch?.checks.map(\.passed), [true])
+        XCTAssertEqual(run.launch?.api?.missing, [])
+        XCTAssertEqual(run.launch?.api?.extra, [])
+        XCTAssertEqual(run.status, .passed)
+    }
+
+    func testWaitedLaunchChecksSettleAgain() async throws {
+        var s = small
+        s.focusRecheck = 1
+        var test = try makeTest([], settings: s)
+        test.launchChecks = [textCheck("Watch Now")]
+        signals.set(snapshots: [snapshot("Play"), snapshot("Watch Now")])
+        let run = await play(test, driver: FakeDriver())
+
+        XCTAssertEqual(run.launch?.checks.map(\.passed), [true])
+        // Two frames for the launch settle, two for the settle after the checks.
+        XCTAssertEqual(shots.calls, 4)
+        XCTAssertEqual(run.launch?.screenshot, true)
+        XCTAssertEqual(run.launch?.settled, true)
+        XCTAssertEqual(run.status, .passed)
+    }
+
+    func testLeadRunsLaunchChecks() async throws {
+        var test = try makeTest([step("a", .down), step("b", .down)])
+        test.launchChecks = [textCheck("Watch Now")]
+        signals.set(snapshots: [snapshot("Play")])
+        let factory = FakeDriverFactory()
+        let run = try await runLead(makeRunner(), test, steps: 1, factory: factory)
+
+        XCTAssertEqual(run.status, .failed)
+        XCTAssertEqual(factory.driver.keys, [])
+        XCTAssertEqual(run.launch?.screenshot, false)
+        // Nothing was replayed, so a re-record keeps no step.
+        XCTAssertEqual(Runner.keep(after: run), 0)
+    }
+
+    func testNoLaunchChecksKeepsTodaysLaunch() async throws {
+        let test = try makeTest([step("a", .down)])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.launch?.checks, [])
+        XCTAssertEqual(run.launch?.settled, true)
+        XCTAssertEqual(run.launch?.screenshot, true)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(run.launch?.settledAt), try XCTUnwrap(driver.times.first))
+        XCTAssertEqual(signals.snapshotCalls, 0)
+        XCTAssertEqual(run.status, .passed)
+    }
 }
