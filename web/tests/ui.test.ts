@@ -328,6 +328,6 @@ test('launchFailedNote names a run that failed on the opening screen', () => {
 })
 
 test('the opening screen copy names an action that captures it', () => {
-  assert.equal(t('uitests.launchRecordAgain'), 'Re-record from step 1 to check the opening screen')
+  assert.equal(t('uitests.launchRecordAgain'), 'Press Re-record from this step on step 1 to check the opening screen')
   assert.equal(t('uitests.addCheckToLaunch'), 'Add check · Opening the app')
 })

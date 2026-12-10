@@ -482,7 +482,8 @@ enum Server {
                 let launchStart = openingScreenStart(lead: lead, keep: keep)
                 try await mapTestError {
                     try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep,
-                                                openingScreen: launchStart != nil, launchStart: launchStart)
+                                                openingScreen: launchStart != nil, launchStart: launchStart,
+                                                launchSettledAt: launchStart != nil ? lead.launch?.settledAt : nil)
                 }
                 guard let answer = LeadFailedAnswer(lead: lead, keep: keep) else { return Response(status: .noContent) }
                 var headers = HTTPFields()

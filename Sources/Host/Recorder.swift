@@ -203,9 +203,10 @@ actor Recorder {
 
     /// Takes over an app that is already running and connected (re-record after a replay): the
     /// probe said hello long ago, so there is no hello to wait for. With `openingScreen` (a take-over from step 1,
-    /// whose lead-in has just relaunched the app) it captures the opening screen too, from `launchStart`.
+    /// whose lead-in has just relaunched the app) it captures the opening screen too, from `launchStart`; its cut is
+    /// `launchSettledAt`, when the lead-in saw it settle.
     func takeOver(udid: String, bundleId: String, testId: String, keep: Int,
-                  openingScreen: Bool = false, launchStart: Double? = nil) async throws {
+                  openingScreen: Bool = false, launchStart: Double? = nil, launchSettledAt: Double? = nil) async throws {
         guard state == nil else { throw RecorderError.alreadyRecording }
         session = UUID()
         probeOld = false
@@ -214,7 +215,8 @@ actor Recorder {
         tookOver = true
         self.launchStart = openingScreen ? launchStart : nil
         launchShot = false
-        settledAt[LaunchScreen.id] = nil
+        // The opening screen settled during the lead-in: that is its cut, and the first attempt keeps it.
+        settledAt[LaunchScreen.id] = openingScreen ? launchSettledAt : nil
         snapshots[LaunchScreen.id] = nil
         settings = (try? store.load(bundleId: bundleId, id: testId))?.settings ?? TestSettings()
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)

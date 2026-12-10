@@ -889,6 +889,23 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(saved.launchChecks, [Check(id: "c-00000001", kind: .noApiErrors)])
     }
 
+    /// The opening screen settled during the lead-in: its cut is the lead's settle, not when the take-over captured it.
+    func testTakeOverFromStepOneKeepsLeadSettleTime() async throws {
+        try allowLaunchSettle()
+        try saveSteps(1)
+        let start = Date().timeIntervalSince1970 - 1
+        let leadSettled = start + 0.5
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: 0,
+                                    openingScreen: true, launchStart: start, launchSettledAt: leadSettled)
+        let url = try launchImage
+        let shot = await poll { FileManager.default.fileExists(atPath: url.path) }
+        XCTAssertTrue(shot)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertEqual(launch.settledAt, leadSettled)
+    }
+
     func testStopWritesLaunchScreenBeforeFirstPress() async throws {
         let clock = Clock(0.5)
         recorder = clocked(clock)

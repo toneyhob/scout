@@ -36,7 +36,7 @@ export const uitests = {
   'uitests.noApiCalls': { en: 'No API calls in this step', th: 'ไม่มีการเรียก API ใน step นี้' },
   'uitests.launchBucket': { en: 'Opening the app', th: 'เปิดแอป' },
   'uitests.whenLaunch': { en: 'When the app opens', th: 'ตอนเปิดแอป' },
-  'uitests.launchRecordAgain': { en: 'Re-record from step 1 to check the opening screen', th: 'อัดใหม่ตั้งแต่ step 1 เพื่อเพิ่ม check ที่หน้าเปิดแอป' },
+  'uitests.launchRecordAgain': { en: 'Press Re-record from this step on step 1 to check the opening screen', th: 'กด บันทึกใหม่จากตรงนี้ ที่ step 1 เพื่อเพิ่ม check ที่หน้าเปิดแอป' },
   'uitests.launchFailed': { en: 'Failed on the opening screen', th: 'ไม่ผ่านที่หน้าเปิดแอป' },
   'uitests.apiExtra': { en: 'Extra — not called in the recording', th: 'เกิน — ตอนบันทึกไม่ได้เรียก' },
   'uitests.apiMissing': { en: 'Missing — called in the recording', th: 'ขาด — ตอนบันทึกเรียก' },
