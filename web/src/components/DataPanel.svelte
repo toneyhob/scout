@@ -256,7 +256,7 @@
   /* The controls wrap under the name when the list is too narrow for both on one line. */
   .ctrl { display: flex; align-items: center; gap: 6px; margin-left: auto; padding-right: 4px; }
   .calls, .lock { flex: none; }
-  .bg { flex: none; width: auto; height: 28px; padding: 0 6px; font-size: 12px; }
+  .bg { flex: none; width: auto; height: 28px; padding: 0 26px 0 8px; background-position: right 8px center; font-size: 12px; }
   .lock { display: inline-flex; color: var(--text-2); }
   .switch {
     flex: none; position: relative; width: 32px; height: 18px; padding: 0; border: 0; border-radius: 9px;
