@@ -90,14 +90,26 @@ final class TestStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(bundleId: bundle, id: t.id).settings?.mockEndpoints, [])
     }
 
+    /// Counted like the data panel: only mocked endpoints that still have data and are not on an excluded host.
     func testListSummaryCarriesMockCount() throws {
         var t = try make()
-        t.settings = TestSettings(mockEndpoints: ["gql:getContent", "GET api.example.com/a"])
+        try store.saveData(RecordedData(entries: [entry("d-1", url: "https://api.example.com/a"),
+                                                  entry("d-2", url: "https://api.example.com/b"),
+                                                  entry("d-3", url: "https://iam.example.com/token")]),
+                           bundleId: bundle, testId: t.id)
+        t.settings = TestSettings(mockEndpoints: ["gql:getContent", "GET api.example.com/a", "GET iam.example.com/token"])
         try store.save(t)
         _ = try make("plain")
         let counts = Dictionary(uniqueKeysWithValues: try store.list(bundleId: bundle).map { ($0.id, $0.mockCount) })
-        XCTAssertEqual(counts[t.id], 2)
+        XCTAssertEqual(counts[t.id], 1)
         XCTAssertEqual(counts.values.filter { $0 == nil }.count, 1)
+    }
+
+    func testLegacyRecordedWithCorruptDataMigratesToNone() throws {
+        let t = try makeLegacyRecorded([entry("d-1", url: "https://api.example.com/a")])
+        try Data("not json".utf8).write(to: root.appendingPathComponent("tests/\(bundle)/\(t.id)/data.json"))
+        XCTAssertEqual(try store.load(bundleId: bundle, id: t.id).settings?.mockEndpoints, [])
+        XCTAssertEqual(try store.list(bundleId: bundle).map(\.id), [t.id])
     }
 
     func testServedFileHoldsOnlyMockedEndpoints() throws {

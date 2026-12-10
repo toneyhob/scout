@@ -306,7 +306,9 @@ actor Runner {
                     if done.waited {
                         let again = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s)
                         if again.image { result.screenshot = true }
-                        if !again.settled { result.settled = false; result.settleReason = again.reason }
+                        // The frame after the checks is the step's screen: its settle decides.
+                        result.settled = again.settled
+                        result.settleReason = again.reason
                     }
                     result.checks = done.results
                     checked = done.activity
@@ -405,8 +407,8 @@ actor Runner {
     }
 
     /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
-    /// `noApiErrors` once over the final window. Results come in the order of `checks`; `waited` is true when it polled
-    /// more than once.
+    /// `noApiErrors` once over the final window. A passed `apiMatchesRecording` is not evaluated again. Results come in
+    /// the order of `checks`; `waited` is true when it polled more than once.
     private func runChecks(_ checks: [Check], test: UITestCase, step: Step, udid: String, since: Double,
                            settings s: TestSettings, baseline: ApiBaseline)
         async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent]), waited: Bool) {
@@ -421,7 +423,8 @@ actor Runner {
                 polls += 1
                 let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 activity = await signals.stepActivity(udid: udid, from: since, to: now())
-                for j in polled {
+                // A passed `apiMatchesRecording` stays passed: a late call while another check polls does not undo it.
+                for j in polled where !(checks[j].kind == .apiMatchesRecording && results[j]?.passed == true) {
                     results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events,
                                                     baseline: recorded, background: baseline.background)
                 }

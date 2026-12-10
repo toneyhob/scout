@@ -36,8 +36,20 @@ struct TestStore: Sendable {
             .map { t in
                 TestSummary(id: t.id, name: t.name, bundleId: t.bundleId, stepCount: t.steps.count, updatedAt: t.updatedAt,
                             lastRun: (try? listRuns(bundleId: bundleId, testId: t.id))?.first,
-                            mockCount: t.settings?.mockEndpoints.count)
+                            mockCount: mockedCount(t))
             }
+    }
+
+    /// Mocked endpoints that still have data and are not on an excluded host, as the data panel counts them.
+    private func mockedCount(_ t: UITestCase) -> Int? {
+        guard let s = t.settings else { return nil }
+        guard !s.mockEndpoints.isEmpty else { return 0 }
+        let entries = (try? loadData(bundleId: t.bundleId, testId: t.id))?.entries ?? []
+        let withData = Set(entries.compactMap { e -> String? in
+            DataRules.isExcluded(host: URLComponents(string: e.url)?.host ?? "", list: s.dataExcludeHosts)
+                ? nil : Endpoint.key(method: e.method, url: e.url, op: e.op)
+        })
+        return Set(s.mockEndpoints).intersection(withData).count
     }
 
     func load(bundleId: String, id: String) throws -> UITestCase {
@@ -45,10 +57,11 @@ struct TestStore: Sendable {
         guard let data = try? Data(contentsOf: file) else { throw TestStoreError.notFound }
         var t = try JSONDecoder().decode(UITestCase.self, from: data)
         if var s = t.settings, s.legacyRecorded {
-            // A test that played on Recorded data keeps mocking every endpoint it has data for.
-            let recorded = try loadData(bundleId: bundleId, testId: id)
+            // A test that played on Recorded data keeps mocking every endpoint it has data for. Unreadable data is none:
+            // the test still loads, and plays on the real API.
+            let entries = (try? loadData(bundleId: bundleId, testId: id))?.entries ?? []
             var seen = Set<String>()
-            s.mockEndpoints = recorded.entries.compactMap { e -> String? in
+            s.mockEndpoints = entries.compactMap { e -> String? in
                 guard !DataRules.isExcluded(host: URLComponents(string: e.url)?.host ?? "", list: s.dataExcludeHosts) else { return nil }
                 let key = Endpoint.key(method: e.method, url: e.url, op: e.op)
                 return seen.insert(key).inserted ? key : nil

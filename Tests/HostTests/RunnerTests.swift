@@ -338,6 +338,26 @@ final class RunnerTests: XCTestCase {
         XCTAssertTrue(run.steps[0].settled)
     }
 
+    /// The frame taken after waited checks decides whether the step settled.
+    func testSettleAfterWaitedChecksClearsNotSettled() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now")])], settings: s)
+        signals.set(snapshots: [snapshot("Play"), snapshot("Watch Now")])
+        let sig = signals!
+        let driver = FakeDriver()
+        // Busy past the step's settle deadline (0.3 s), quiet before the checks end.
+        driver.onPress = { _ in
+            sig.set(inFlight: 1)
+            Task { try? await Task.sleep(for: .milliseconds(400)); sig.set(inFlight: 0) }
+        }
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].status, .passed)
+        XCTAssertTrue(run.steps[0].settled)
+        XCTAssertNil(run.steps[0].settleReason)
+    }
+
     func testDeferredScreenshotUsesStableFrame() async throws {
         let test = try makeTest([step("a", .down), step("b", .select, label: "Watch Now")])
         signals.set(snapshots: [snapshot("Watch Now")])
@@ -1078,6 +1098,25 @@ final class RunnerTests: XCTestCase {
         driver2.onPress = { _ in sig2.addTimed(self.req("/home")); sig2.addTimed(self.req("/gone")) }
         let passed = await play(test, driver: driver2)
         XCTAssertEqual(passed.steps[0].status, .passed)
+    }
+
+    /// Once the strict check has passed, a late call while another check still polls does not undo it.
+    func testStrictCheckStaysPassedWhileOtherChecksPoll() async throws {
+        var s = small
+        s.focusRecheck = 1
+        let strict = Check(id: "c-00000004", kind: .apiMatchesRecording)
+        let test = try makeTest([Step(id: "a", action: .press(.down), checks: [textCheck("Watch Now"), strict])], settings: s)
+        try store.saveStepScreen(StepScreen(requests: [req("/home", ts: 1)], settledAt: 2), bundleId: bundle, testId: test.id, stepId: "a")
+        let sig = signals!
+        let driver = FakeDriver()
+        driver.onPress = { _ in sig.addTimed(self.req("/home")) }
+        signals.set(snapshots: [snapshot("Play"), snapshot("Watch Now")])
+        // /late starts during the second poll, after the strict check passed on the first.
+        signals.onSnapshot = { if sig.snapshotCalls == 1 { sig.addTimed(self.req("/late")) } }
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps[0].checks.map(\.passed), [true, true])
+        XCTAssertEqual(run.steps[0].status, .passed)
     }
 
     /// A call that starts after the step settled but before its checks ended is inside both the strict check's window
