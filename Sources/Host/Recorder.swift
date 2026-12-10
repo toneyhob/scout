@@ -10,7 +10,7 @@ protocol Screenshotter: Sendable {
 }
 
 /// What the Recorder reads from the app to keep each step's screen: the Hub in production.
-protocol ScreenSource: Sendable {
+protocol ScreenSource: SettleSignals {
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
 }
@@ -72,6 +72,7 @@ actor Recorder {
     private let shots: Screenshotter
     private let screens: ScreenSource
     private let settle: Duration
+    private let settler: Settler
     private let helloTimeout: Duration
     private let now: @Sendable () -> Double
     private let onChange: @Sendable (RecordingState?) -> Void
@@ -84,7 +85,9 @@ actor Recorder {
     private var captures: [String: Task<Void, Never>] = [:]
     /// AX snapshots waiting for their step's window to close, by step id.
     private var snapshots: [String: AXSnapshot] = [:]
-    /// When each step's first screenshot capture began, by step id.
+    /// The test's settings for this session, read at `start` / `takeOver`.
+    private var settings = TestSettings()
+    /// When each step first settled, by step id; a step that never settled has none.
     private var settledAt: [String: Double] = [:]
     /// When the launch began; the launch window ends at the first press.
     private var launchStart: Double?
@@ -101,9 +104,11 @@ actor Recorder {
     init(store: TestStore, link: ProbeLink, shots: Screenshotter, screens: ScreenSource,
          settle: Duration = .milliseconds(300), helloTimeout: Duration = .seconds(15),
          now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
+         match: @escaping @Sendable (URL, URL) -> Bool = Snapshot.framesMatch,
          onChange: @escaping @Sendable (RecordingState?) -> Void) {
         self.store = store; self.link = link; self.shots = shots; self.screens = screens
-        self.settle = settle; self.helloTimeout = helloTimeout; self.now = now; self.onChange = onChange
+        self.settle = settle; self.settler = Settler(signals: screens, shots: shots, match: match)
+        self.helloTimeout = helloTimeout; self.now = now; self.onChange = onChange
     }
 
     func start(udid: String, bundleId: String, testId: String,
@@ -115,6 +120,7 @@ actor Recorder {
         captured = []
         tookOver = false
         let saved = try? store.load(bundleId: bundleId, id: testId)
+        settings = saved?.settings ?? TestSettings()
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: false, steps: [],
                                keep: saved?.steps.count ?? 0)
         onChange(state)
@@ -174,6 +180,7 @@ actor Recorder {
         captured = []
         tookOver = true
         launchStart = nil
+        settings = (try? store.load(bundleId: bundleId, id: testId))?.settings ?? TestSettings()
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
         onChange(state)
         // The lead-in may have played on recorded data; record what the real API answers.
@@ -185,6 +192,8 @@ actor Recorder {
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
         guard state?.udid == udid else { return }
         if let prev = state?.steps.last {
+            // The next press cuts the settle short: the capture keeps its last frame.
+            captures[prev.id]?.cancel()
             if !prev.screenshot { startCapture(stepId: prev.id) }
             closeWindow(stepId: prev.id, to: ts)
         }
@@ -347,22 +356,33 @@ actor Recorder {
         guard session == mine, let s = state,
               let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: stepId)
         else { return }
-        // The snapshot only describes this step's screen while no newer press has happened.
+        // The settle clock is the wall clock; `now` only stamps the launch window.
         let count = s.steps.count
-        var snapshot: AXSnapshot?
-        if s.steps.last?.id == stepId {
-            snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
-            if session != mine || state?.steps.count != count { snapshot = nil }
-        }
-        // A retake without a snapshot would only swap the screenshot; keep the first capture.
-        guard session == mine, !again || snapshot != nil else { return }
-        if !again { settledAt[stepId] = now() }
+        let isLast = s.steps.last?.id == stepId
+        let pressTs = s.steps.first(where: { $0.id == stepId })?.ts ?? 0
+        let started = Date().timeIntervalSince1970
+        let deadline = isLast ? started + settings.stepTimeout : started
         // A retake goes to its own file so a failure keeps the earlier screenshot.
         let out = again ? url.deletingLastPathComponent().appendingPathComponent("\(stepId).retake.png") : url
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try await shots.capture(udid: s.udid, to: out)
-        } catch {
+        } catch { return }
+        let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out,
+                                                after: again ? started : pressTs, deadline: deadline, settings: settings)
+        guard session == mine else {
+            try? FileManager.default.removeItem(at: out)
+            return
+        }
+        if result.settled, settledAt[stepId] == nil { settledAt[stepId] = result.settledAt }
+        // The snapshot is read after the frame, so both describe the same moment; it only describes
+        // this step's screen while the step is still the last one and no newer press has happened.
+        var snapshot: AXSnapshot?
+        if state?.steps.last?.id == stepId, state?.steps.count == count {
+            snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
+            if session != mine || state?.steps.count != count { snapshot = nil }
+        }
+        // A retake without a snapshot would only swap the screenshot; keep the first capture.
+        guard session == mine, !again || snapshot != nil else {
             try? FileManager.default.removeItem(at: out)
             return
         }
