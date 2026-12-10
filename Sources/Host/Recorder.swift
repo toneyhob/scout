@@ -356,7 +356,8 @@ actor Recorder {
         guard session == mine, let s = state,
               let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: stepId)
         else { return }
-        // The settle clock is the wall clock; `now` only stamps the launch window.
+        // The settle clock is the wall clock, not the injected `now`: a fixed test clock would never
+        // reach the deadline. `now` only stamps the launch window.
         let count = s.steps.count
         let isLast = s.steps.last?.id == stepId
         let pressTs = s.steps.first(where: { $0.id == stepId })?.ts ?? 0
@@ -367,20 +368,29 @@ actor Recorder {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch { return }
+        // Fallback snapshot, read where the debounce ends while the step is still the last one: a press
+        // that cuts the settle short skips the post-frame read, and the step keeps this one. A retake
+        // never falls back; a cut-short retake keeps the first capture.
+        var fallback: AXSnapshot?
+        if !again, isLast {
+            fallback = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
+            if session != mine || state?.steps.count != count { fallback = nil }
+        }
         let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out,
                                                 after: again ? started : pressTs, deadline: deadline, settings: settings)
         guard session == mine else {
             try? FileManager.default.removeItem(at: out)
             return
         }
-        if result.settled, settledAt[stepId] == nil { settledAt[stepId] = result.settledAt }
-        // The snapshot is read after the frame, so both describe the same moment; it only describes
+        // Preferred snapshot: read after the frame, so both describe the same moment; it only describes
         // this step's screen while the step is still the last one and no newer press has happened.
         var snapshot: AXSnapshot?
+        var postFrame = false
         if state?.steps.last?.id == stepId, state?.steps.count == count {
             snapshot = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
-            if session != mine || state?.steps.count != count { snapshot = nil }
+            if session != mine || state?.steps.count != count { snapshot = nil } else { postFrame = true }
         }
+        if !postFrame { snapshot = fallback }
         // A retake without a snapshot would only swap the screenshot; keep the first capture.
         guard session == mine, !again || snapshot != nil else {
             try? FileManager.default.removeItem(at: out)
@@ -399,6 +409,8 @@ actor Recorder {
             try? FileManager.default.removeItem(at: out)
             return
         }
+        if result.settled, settledAt[stepId] == nil { settledAt[stepId] = result.settledAt }
+        // A retake replaces the first screenshot even when it did not settle (the existing retake rule).
         if again {
             guard (try? FileManager.default.replaceItemAt(url, withItemAt: out)) != nil else {
                 try? FileManager.default.removeItem(at: out)
