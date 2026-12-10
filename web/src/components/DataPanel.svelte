@@ -175,6 +175,7 @@
                       <span class="pill mono {statusTone(e.status)}">{e.status}</span>
                       {#if e.edited}<span class="pill neutral">{t('uitests.dataEdited')}</span>{/if}
                     </button>
+                    <div class="ctrl">
                     <select class="bg field" aria-label={t('uitests.bgLabel', { endpoint: bgKey })} title={t('uitests.bgHint')}
                             value={bgChoice(overrides, bgKey)} disabled={locked || saving}
                             onchange={(ev) => setBackground(bgKey, ev.currentTarget.value as BgChoice)}>
@@ -191,6 +192,7 @@
                       <button class="switch" role="switch" aria-checked={mocked.includes(key)} aria-label={t('uitests.mockSwitchFor', { key })} title={key}
                               disabled={locked || saving} onclick={() => mock([key], !mocked.includes(key))}><span class="knob"></span></button>
                     {/if}
+                    </div>
                   </li>
                 {/each}
               </ul>
@@ -250,7 +252,9 @@
   ul { margin: 0; padding: 0; list-style: none; }
   .mockbar { display: flex; align-items: center; gap: 8px; }
   .mockbar span { flex: 1; }
-  .item { display: flex; align-items: center; gap: 6px; }
+  .item { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+  /* The controls wrap under the name when the list is too narrow for both on one line. */
+  .ctrl { display: flex; align-items: center; gap: 6px; margin-left: auto; padding-right: 4px; }
   .calls, .lock { flex: none; }
   .bg { flex: none; width: auto; height: 28px; padding: 0 6px; font-size: 12px; }
   .lock { display: inline-flex; color: var(--text-2); }
@@ -264,7 +268,7 @@
   .knob { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--on-accent); transition: transform 120ms; }
   .switch[aria-checked='true'] .knob { transform: translateX(14px); }
   .row {
-    display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 36px; padding: 4px 8px;
+    display: flex; align-items: center; gap: 6px; flex: 1 1 220px; min-width: 0; min-height: 36px; padding: 4px 8px;
     border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-1); text-align: left; cursor: pointer;
   }
   .row:hover:not(.selected) { background: var(--surface-raised); }
