@@ -23,6 +23,7 @@ import {
   setBgChoice,
   isBackground,
   DEFAULT_SETTINGS,
+  settleLabel,
 } from '../src/lib/ui.ts'
 import type { DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
@@ -254,4 +255,12 @@ test('isBackground lets overrides win', () => {
 test('restoredSettings keeps the background overrides', () => {
   const changed = { ...DEFAULT_SETTINGS, stepTimeout: 99, backgroundOverrides: { 'gql:Ping': true } }
   assert.deepEqual(restoredSettings(changed), { ...DEFAULT_SETTINGS, backgroundOverrides: { 'gql:Ping': true } })
+})
+
+test('settleLabel names the reason and falls back for old runs', () => {
+  const rs = (settleReason?: 'appBusy' | 'screenMoving'): RunStep =>
+    ({ stepId: 's', status: 'passed', settled: false, screenshot: true, requests: [], events: [], settleReason })
+  assert.equal(settleLabel(rs('appBusy')), 'Not settled: app still busy')
+  assert.equal(settleLabel(rs('screenMoving')), 'Not settled: screen kept moving')
+  assert.equal(settleLabel(rs()), 'Not settled')
 })

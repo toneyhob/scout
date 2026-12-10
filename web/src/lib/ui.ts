@@ -88,6 +88,15 @@ export function stepNode(result: RunStep | undefined, hasRun: boolean, current =
   }
 }
 
+/** The pill text on a step that passed but did not settle: names the reason, or the plain label for runs without one. */
+export function settleLabel(result: RunStep): string {
+  switch (result.settleReason) {
+    case 'appBusy': return t('uitests.unsettledBusy')
+    case 'screenMoving': return t('uitests.unsettledMoving')
+    default: return t('uitests.nodeUnsettled')
+  }
+}
+
 /** The recording banner: the app relaunches first, then QA uses it in Simulator. */
 export function recordingText(connected: boolean): string {
   return connected ? t('common.recordingHint') : t('common.openingApp')
@@ -235,5 +244,5 @@ export function isBackground(overrides: Record<string, boolean> | undefined, aut
 
 /** What the Host applies to a test without settings. */
 export const DEFAULT_SETTINGS: TestSettings = {
-  stepTimeout: 10, quiet: 0.3, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [], mockEndpoints: [],
+  stepTimeout: 10, quiet: 0.3, stableFor: 0.4, idleHorizon: 1.5, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [], mockEndpoints: [],
 }

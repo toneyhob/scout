@@ -10,9 +10,11 @@
 
   /** The Host's list when a test leaves it empty. */
   const VOLATILE_DEFAULTS = ['_', 't', 'ts', 'timestamp', 'nonce', 'cb', 'cachebuster', 'rand', 'random']
-  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey }[] = [
+  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'stableFor' | 'idleHorizon' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey }[] = [
     { key: 'stepTimeout', text: 'uitests.setStepTimeout' },
     { key: 'quiet', text: 'uitests.setQuiet' },
+    { key: 'stableFor', text: 'uitests.setStableFor' },
+    { key: 'idleHorizon', text: 'uitests.setIdleHorizon' },
     { key: 'selectGap', text: 'uitests.setSelectGap' },
     { key: 'launchTimeout', text: 'uitests.setLaunchTimeout' },
     { key: 'focusRecheck', text: 'uitests.setFocusRecheck' },

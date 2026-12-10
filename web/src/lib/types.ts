@@ -188,6 +188,10 @@ export interface StepScreen {
 export interface TestSettings {
   stepTimeout: number
   quiet: number
+  /** Seconds the screen must stay unchanged to count as settled. */
+  stableFor: number
+  /** Seconds ahead the app's pending timers are counted as busy. */
+  idleHorizon: number
   selectGap: number
   launchTimeout: number
   focusRecheck: number
@@ -318,6 +322,8 @@ export interface RunStep {
   /** Recorded mode: calls the recorded data did not answer that then failed on the real API. */
   dataMisses?: RunRequest[]
   settledAt?: number
+  /** Why the step did not settle: the app stayed busy, or the screen kept moving. */
+  settleReason?: 'appBusy' | 'screenMoving'
   api?: ApiDiff
 }
 

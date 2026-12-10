@@ -6,7 +6,7 @@
   import { checkLine, failLine } from '../lib/addcheck'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
-  import { joinRun, recordingText, stepNode, type StepNode } from '../lib/ui'
+  import { joinRun, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
   import type { Check, CheckResult, RunRequest, RunStep, Step, TestRun, UITestCase } from '../lib/types'
@@ -262,7 +262,7 @@
           <div class="body">
             <div class="line">
               <span class="mono desc">{node === 'number' ? '' : `#${i + 1} `}{describeStep(step)}</span>
-              {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'neutral' : 'warn'} small">{nodeLabel(node)}</span>{/if}
+              {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'neutral' : 'warn'} small">{node === 'unsettled' && result ? settleLabel(result) : nodeLabel(node)}</span>{/if}
               {#if result?.durationMs != null}<span class="mono small muted dur">{duration(result.durationMs)}</span>{/if}
             </div>
 
