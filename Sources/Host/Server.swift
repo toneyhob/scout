@@ -65,6 +65,17 @@ struct LeadFailedAnswer: ResponseEncodable {
     /// The first saved step (1-based) the recording replaces.
     var from: Int
 }
+
+extension LeadFailedAnswer {
+    /// What a re-record answers after its lead-in; nil when the lead-in did not fail.
+    /// A lead-in that failed with no failed step stopped on the opening screen's checks.
+    init?(lead: TestRun, keep: Int) {
+        guard lead.status == .failed else { return nil }
+        let at = lead.steps.firstIndex(where: { $0.status == .failed })
+            .map { "step \($0 + 1): \(lead.steps[$0].error ?? "")" } ?? "the opening screen: A check failed"
+        self.init(leadFailed: at, from: keep + 1)
+    }
+}
 struct RunStartRequest: Decodable { var udid: String; var bundleId: String; var testIds: [String]?; var firebaseDebug: Bool? }
 
 /// The app could not be launched for a recording; wraps the launcher's own error.
@@ -466,13 +477,10 @@ enum Server {
                 try await mapTestError {
                     try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep)
                 }
-                guard lead.status == .failed, let n = lead.steps.firstIndex(where: { $0.status == .failed }) else {
-                    return Response(status: .noContent)
-                }
+                guard let answer = LeadFailedAnswer(lead: lead, keep: keep) else { return Response(status: .noContent) }
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"
-                let body = try JSONEncoder().encode(
-                    LeadFailedAnswer(leadFailed: "step \(n + 1): \(lead.steps[n].error ?? "")", from: keep + 1))
+                let body = try JSONEncoder().encode(answer)
                 return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: body)))
             }
             do {

@@ -1319,4 +1319,58 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(signals.snapshotCalls, 0)
         XCTAssertEqual(run.status, .passed)
     }
+
+    func testStopDuringFailingLaunchChecksIsStopped() async throws {
+        var test = try makeTest([step("a", .down), step("b", .down)])
+        test.launchChecks = [textCheck("Watch Now")]
+        signals.set(snapshots: [snapshot("Play")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver, isStopped: { true })
+
+        XCTAssertEqual(run.status, .stopped)
+        XCTAssertEqual(driver.keys, [])
+        XCTAssertEqual(run.steps.map(\.status), [.skipped, .skipped])
+    }
+
+    func testLeadZeroStepsSkipsLaunchChecks() async throws {
+        var test = try makeTest([step("a", .down)])
+        test.launchChecks = [textCheck("Watch Now")]
+        signals.set(snapshots: [snapshot("Play")])
+        let launcher = FakeLauncher()
+        let run = try await runLead(makeRunner(launcher: launcher), test, steps: 0, factory: FakeDriverFactory())
+
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(launcher.calls, 1)
+        XCTAssertEqual(signals.snapshotCalls, 0)
+        XCTAssertEqual(run.launch?.checks, [])
+    }
+
+    func testLaunchChecksRunWhilePlaying() async throws {
+        var test = try makeTest([])
+        test.launchChecks = [textCheck("Home")]
+        let runner = makeRunner()
+        let phases = PhaseLog()
+        let sig = signals!
+        signals.set(snapshots: [snapshot("Home")])
+        signals.onSnapshot = { phases.mark() }
+        let log = RunProgressLog()
+        phases.source = log
+        try await startQueue(runner, [test], factory: FakeDriverFactory(), log: log)
+        try await waitForEnd(log)
+
+        XCTAssertEqual(phases.seen, [.playing])
+        XCTAssertEqual(sig.snapshotCalls, 1)
+    }
+}
+
+/// The run phase reported last whenever a snapshot was read.
+final class PhaseLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _seen: [RunPhase] = []
+    var source: RunProgressLog?
+    var seen: [RunPhase] { lock.withLock { _seen } }
+    func mark() {
+        guard let p = source?.all.last??.phase else { return }
+        lock.withLock { _seen.append(p) }
+    }
 }

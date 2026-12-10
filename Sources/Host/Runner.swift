@@ -245,6 +245,7 @@ actor Runner {
                                                   deadline: now() + s.launchTimeout, settings: s)
         var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
                                settled: launched.settled, settleReason: launched.reason)
+        update { $0.phase = .playing }
         // A lead-in of no steps only relaunches.
         if !test.launchChecks.isEmpty, leadSteps != 0 {
             let done = await runChecks(test.launchChecks, test: test, recorded: baseline.launch, udid: udid,
@@ -263,9 +264,9 @@ actor Runner {
         if launch.checks.contains(where: { !$0.passed }) {
             await closeWindow(&run, bucket: nil, from: launchFrom, to: now(), settings: s, baseline: baseline)
             skip(&run, from: 0, onUpdate: onUpdate)
-            return finish(&run, .failed, save: save, onUpdate: onUpdate)
+            // A stop while the checks polled ends the run as a stop, as it would before any step.
+            return finish(&run, await isStopped() ? .stopped : .failed, save: save, onUpdate: onUpdate)
         }
-        update { $0.phase = .playing }
 
         let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
                                      capture: save, isStopped: isStopped, onUpdate: onUpdate,
