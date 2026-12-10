@@ -757,6 +757,38 @@ final class RecorderTests: XCTestCase {
         XCTAssertTrue(try imageExists(saved.steps[0].id))
     }
 
+    func testPressDuringBusyLaunchKeepsElementsOfTheScreenOnShow() async throws {
+        // The app connects before it draws anything: the first read finds no elements. The picker then appears
+        // while the app is still busy, and QA presses before it is idle.
+        try allowLaunchSettle()
+        screens.snapshot = AXSnapshot(nodes: [], focus: nil)
+        screens.inFlight = 1
+        try await startRecording()
+        try await Task.sleep(for: .milliseconds(100))
+        screens.snapshot = playNode
+        try await Task.sleep(for: .milliseconds(800))
+        await recorder.press(udid: udid, key: .select, target: nil, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertEqual(launch.snapshot?.nodes.count, 1)
+    }
+
+    func testPressDuringBusyStepKeepsElementsOfTheScreenOnShow() async throws {
+        // The press shows a page that fills in before the screen settles; QA presses again before it does.
+        let slow = Recorder(store: store, link: link, shots: SlowShots(delay: .milliseconds(1500)), screens: screens,
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200), match: Self.bytesMatch, onChange: { _ in })
+        recorder = slow
+        screens.snapshot = AXSnapshot(nodes: [], focus: nil)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: Date().timeIntervalSince1970)
+        try await Task.sleep(for: .milliseconds(100))
+        screens.snapshot = playNode
+        try await Task.sleep(for: .milliseconds(800))
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(try screenOf(saved.steps[0].id).snapshot?.nodes.count, 1)
+    }
+
     func testFocusChangeBeforeFirstPressRetakesOpeningScreen() async throws {
         try allowLaunchSettle()
         // The first settle sees frame 1 twice; the retake after the focus change sees frame 2.

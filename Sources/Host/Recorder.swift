@@ -88,6 +88,8 @@ actor Recorder {
     private var captures: [String: Task<Void, Never>] = [:]
     /// AX snapshots waiting for their step's window to close, by step id (`LaunchScreen.id` for the launch screen).
     private var snapshots: [String: AXSnapshot] = [:]
+    /// The newest snapshot read while a screen settles, by screen id; taken when its capture ends.
+    private var fallbacks: [String: AXSnapshot] = [:]
     /// The test's settings for this session, read at `start` / `takeOver`.
     private var settings = TestSettings()
     /// Where each step's first settle attempt ended, by step id (`LaunchScreen.id` for the launch): when it settled,
@@ -420,8 +422,23 @@ actor Recorder {
         return task
     }
 
+    /// How often the fallback snapshot is read again while a screen settles.
+    static let fallbackEvery: Duration = .milliseconds(500)
+
+    /// Reads the fallback snapshot of a screen still on show; false once it is not (stop refreshing).
+    private func refreshFallback(id: String, udid: String, bundleId: String, mine: UUID,
+                                 current: @Sendable (isolated Recorder) -> Bool) async -> Bool {
+        guard session == mine, current(self) else { return false }
+        let snapshot = await screens.axSnapshot(udid: udid, bundleId: bundleId)
+        // A press during the read: the snapshot may show the next screen. A read that outlives its capture
+        // (the screen settled) is dropped rather than waited for.
+        guard session == mine, current(self), !Task.isCancelled else { return false }
+        if let snapshot { fallbacks[id] = snapshot }
+        return true
+    }
+
     private func capture(id: String, again: Bool, after: Double, deadline: Double,
-                         current: (isolated Recorder) -> Bool, mine: UUID) async {
+                         current: @escaping @Sendable (isolated Recorder) -> Bool, mine: UUID) async {
         defer { captures[id] = nil }
         guard session == mine, let s = state,
               let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: id)
@@ -436,16 +453,22 @@ actor Recorder {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch { return }
-        // Fallback snapshot, read where the debounce ends while the screen is still current: a press
-        // that cuts the settle short skips the post-frame read, and the screen keeps this one. A retake
-        // never falls back; a cut-short retake keeps the first capture.
-        var fallback: AXSnapshot?
-        if !again, current(self) {
-            fallback = await screens.axSnapshot(udid: s.udid, bundleId: s.bundleId)
-            if session != mine || !current(self) { fallback = nil }
+        // Fallback snapshot, read again and again while the screen settles and is still current: a press
+        // that cuts the settle short skips the post-frame read, and the screen keeps the newest one, so its
+        // elements are those of the page on show then, not of the half-drawn page the settle began on. A
+        // retake never falls back; a cut-short retake keeps the first capture.
+        fallbacks[id] = nil
+        let refresher: Task<Void, Never>? = again || !current(self) ? nil : Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, await self.refreshFallback(id: id, udid: s.udid, bundleId: s.bundleId,
+                                                           mine: mine, current: current) else { return }
+                try? await Task.sleep(for: Self.fallbackEvery)
+            }
         }
         let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out,
                                                 after: after, deadline: deadline, settings: settings)
+        refresher?.cancel()
+        let fallback = fallbacks.removeValue(forKey: id)
         guard session == mine, state != nil else {
             try? FileManager.default.removeItem(at: out)
             return
