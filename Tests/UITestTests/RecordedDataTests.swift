@@ -67,7 +67,7 @@ final class RecordedDataTests: XCTestCase {
 
     func testExcludedHostsUseDefaultsWhenEmpty() {
         XCTAssertTrue(DataRules.isExcluded(host: "IAM.example.com", list: []))
-        XCTAssertTrue(DataRules.isExcluded(host: "identity-internal-api.example.com", list: []))
+        XCTAssertTrue(DataRules.isExcluded(host: "identity-api.example.com", list: []))
         XCTAssertFalse(DataRules.isExcluded(host: "iam.example.com", list: ["auth."]))
         XCTAssertFalse(DataRules.isExcluded(host: "graph.example.com", list: []))
     }

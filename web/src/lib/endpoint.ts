@@ -7,7 +7,7 @@ export function endpointKey(method: string, host: string, path: string, op: stri
 }
 
 /** The Host's excluded host prefixes when a test leaves the list empty. */
-export const EXCLUDE_DEFAULTS = ['iam.', 'identity-internal-api.']
+export const EXCLUDE_DEFAULTS = ['iam.', 'identity']
 
 /** Hosts that always use the real API: login and token services. */
 export function isExcludedHost(host: string, list: string[]): boolean {

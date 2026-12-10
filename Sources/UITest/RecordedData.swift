@@ -43,7 +43,7 @@ public struct RecordedData: Codable, Sendable, Equatable {
 
 public enum DataRules {
     /// Login, token and refresh hosts: never recorded, never answered.
-    public static let defaultExcludeHosts = ["iam.", "identity-internal-api."]
+    public static let defaultExcludeHosts = ["iam.", "identity"]
     public static let defaultVolatileParams = ["_", "t", "ts", "timestamp", "nonce", "cb", "cachebuster", "rand", "random"]
     /// Session secrets, matched by exact name.
     public static let secretNames: Set<String> = ["access_token", "refresh_token", "id_token", "password", "otp"]
