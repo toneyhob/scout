@@ -41,6 +41,23 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(answer.leadFailed, "step 2: Focus isn't on the recorded element")
     }
 
+    /// A re-record from step 1 captures the opening screen, from when the lead-in launched the app.
+    func testReRecordFromStepOneCapturesOpeningScreen() {
+        var a = RunStep(stepId: "a"); a.status = .skipped
+        let failedAtLaunch = lead([a], status: .failed,
+                                  launchChecks: [CheckResult(checkId: "c-00000001", passed: false, expected: "x", actual: "y")])
+        XCTAssertEqual(openingScreenStart(lead: failedAtLaunch, keep: Runner.keep(after: failedAtLaunch)), 1)
+        let fromStepOne = lead([], status: .passed)
+        XCTAssertEqual(openingScreenStart(lead: fromStepOne, keep: Runner.keep(after: fromStepOne)), 1)
+    }
+
+    /// A take-over from a later step keeps the test's opening screen.
+    func testReRecordFromLaterStepKeepsOpeningScreen() {
+        var a = RunStep(stepId: "a"); a.status = .passed
+        let run = lead([a], status: .passed)
+        XCTAssertNil(openingScreenStart(lead: run, keep: Runner.keep(after: run)))
+    }
+
     func testPassedLeadHasNoFailedAnswer() {
         var a = RunStep(stepId: "a"); a.status = .passed
         let run = lead([a], status: .passed)

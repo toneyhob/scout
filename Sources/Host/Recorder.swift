@@ -104,6 +104,8 @@ actor Recorder {
     private var probeOld = false
     /// API responses of this session, in arrival order.
     private var captured: [CapturedResponse] = []
+    /// This session captures the opening screen: a plain recording, or a take-over from step 1.
+    private var openingScreen = false
     /// The session began with `takeOver` (re-record), not `start`.
     private var tookOver = false
 
@@ -124,6 +126,7 @@ actor Recorder {
         session = mine
         probeOld = false
         captured = []
+        openingScreen = true
         tookOver = false
         let saved = try? store.load(bundleId: bundleId, id: testId)
         settings = saved?.settings ?? TestSettings()
@@ -165,13 +168,14 @@ actor Recorder {
         if session == mine { settleLaunch() }
     }
 
-    /// Captures the launch screen of a plain recording of a test without steps (the only one that keeps a launch
-    /// screen), like a step's, until the first press; unless a capture is already in flight. Once it has a
-    /// screenshot it is only captured again (a retake). A zero `launchTimeout` (tests only) skips it.
+    /// Captures the launch screen of a plain recording of a test without steps, or of a take-over from step 1 (the
+    /// only ones that keep a launch screen), like a step's, until the first press; unless a capture is already in
+    /// flight. Once it has a screenshot it is only captured again (a retake). A zero `launchTimeout` (tests only)
+    /// skips it.
     @discardableResult
     private func settleLaunch() -> Task<Void, Never>? {
         if let inFlight = captures[LaunchScreen.id] { return inFlight }
-        guard !stopping, !tookOver, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart,
+        guard !stopping, openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart,
               settings.launchTimeout > 0 else { return nil }
         let started = Date().timeIntervalSince1970
         // The first attempt waits for the app to open; a retake waits like a step's.
@@ -198,14 +202,20 @@ actor Recorder {
     }
 
     /// Takes over an app that is already running and connected (re-record after a replay): the
-    /// probe said hello long ago, so there is no hello to wait for.
-    func takeOver(udid: String, bundleId: String, testId: String, keep: Int) async throws {
+    /// probe said hello long ago, so there is no hello to wait for. With `openingScreen` (a take-over from step 1,
+    /// whose lead-in has just relaunched the app) it captures the opening screen too, from `launchStart`.
+    func takeOver(udid: String, bundleId: String, testId: String, keep: Int,
+                  openingScreen: Bool = false, launchStart: Double? = nil) async throws {
         guard state == nil else { throw RecorderError.alreadyRecording }
         session = UUID()
         probeOld = false
         captured = []
+        self.openingScreen = openingScreen
         tookOver = true
-        launchStart = nil
+        self.launchStart = openingScreen ? launchStart : nil
+        launchShot = false
+        settledAt[LaunchScreen.id] = nil
+        snapshots[LaunchScreen.id] = nil
         settings = (try? store.load(bundleId: bundleId, id: testId))?.settings ?? TestSettings()
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
         onChange(state)
@@ -213,6 +223,7 @@ actor Recorder {
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.data.off")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
+        settleLaunch()
     }
 
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
@@ -296,9 +307,10 @@ actor Recorder {
         return try saved.get()
     }
 
-    /// The launch's screen: what happened before the first press, for a plain recording of a test without steps.
+    /// The launch's screen: what happened before the first press, for a plain recording of a test without steps or
+    /// a take-over from step 1.
     private func launchWindow(_ session: RecordingState) async -> StepScreen? {
-        guard !tookOver, session.keep == 0, let start = launchStart, let first = session.steps.first else { return nil }
+        guard openingScreen, session.keep == 0, let start = launchStart, let first = session.steps.first else { return nil }
         let snapshot = snapshots.removeValue(forKey: LaunchScreen.id)
         let activity = await screens.stepActivity(udid: session.udid, from: start, to: first.ts)
         // A settle the first press cut short ended at that press.
@@ -309,7 +321,8 @@ actor Recorder {
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
     /// Each belongs to the last session step pressed before its request started; earlier ones are the launch,
-    /// taken only by a plain recording of a test without steps (else the test's first launch data stays).
+    /// taken only by a plain recording of a test without steps (else the test's first launch data stays). A take-over
+    /// keeps it even from step 1: the launch's responses came during the lead-in, before this session.
     private func recordedData(old: RecordedData, test: UITestCase, session: RecordingState) -> RecordedData {
         let exclude = test.settings?.dataExcludeHosts ?? []
         var ids = Set(old.entries.map(\.id))

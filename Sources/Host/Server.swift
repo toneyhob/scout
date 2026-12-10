@@ -76,6 +76,11 @@ extension LeadFailedAnswer {
         self.init(leadFailed: at, from: keep + 1)
     }
 }
+/// When a re-record's take-over captures the opening screen afresh: from step 1 only, whose lead-in has just
+/// relaunched the app, from the lead-in's start. Nil for a take-over from a later step, which keeps it.
+func openingScreenStart(lead: TestRun, keep: Int) -> Double? {
+    keep == 0 ? lead.startedAt : nil
+}
 struct RunStartRequest: Decodable { var udid: String; var bundleId: String; var testIds: [String]?; var firebaseDebug: Bool? }
 
 /// The app could not be launched for a recording; wraps the launcher's own error.
@@ -474,8 +479,10 @@ enum Server {
                 }
                 // After a failed lead-in, QA's catch-up presses replace the saved steps from the first one not replayed.
                 let keep = Runner.keep(after: lead)
+                let launchStart = openingScreenStart(lead: lead, keep: keep)
                 try await mapTestError {
-                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep)
+                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep,
+                                                openingScreen: launchStart != nil, launchStart: launchStart)
                 }
                 guard let answer = LeadFailedAnswer(lead: lead, keep: keep) else { return Response(status: .noContent) }
                 var headers = HTTPFields()

@@ -862,6 +862,33 @@ final class RecorderTests: XCTestCase {
         XCTAssertTrue(saved.launchScreenshot)
     }
 
+    /// A re-record from step 1 has just relaunched the app: it captures the opening screen afresh, keeping its checks.
+    func testTakeOverFromStepOneCapturesOpeningScreen() async throws {
+        try allowLaunchSettle()
+        try saveSteps(1)
+        var t = try store.load(bundleId: bundle, id: test.id)
+        t.launchChecks = [Check(id: "c-00000001", kind: .noApiErrors)]
+        t.launchScreenshot = false
+        try store.save(t)
+        let url = try launchImage
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([7]).write(to: url)
+        try store.saveLaunchScreen(StepScreen(snapshot: nil, settledAt: 1), bundleId: bundle, testId: test.id)
+        screens.snapshot = playNode
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: 0,
+                                    openingScreen: true, launchStart: Date().timeIntervalSince1970)
+        let shot = await poll { (try? Data(contentsOf: url)) != Data([7]) }
+        XCTAssertTrue(shot)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let saved = try await recorder.stop()
+        XCTAssertNotEqual(try Data(contentsOf: url), Data([7]))
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertNotNil(launch.snapshot)
+        XCTAssertEqual(launch.focused?.label, "Play")
+        XCTAssertTrue(saved.launchScreenshot)
+        XCTAssertEqual(saved.launchChecks, [Check(id: "c-00000001", kind: .noApiErrors)])
+    }
+
     func testStopWritesLaunchScreenBeforeFirstPress() async throws {
         let clock = Clock(0.5)
         recorder = clocked(clock)
@@ -1005,6 +1032,19 @@ extension RecorderTests {
         let saved = try await recorder.stop()
         XCTAssertEqual(try dataPaths(), ["/launch", "/old0", "/new"])
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries.last?.step, saved.steps[1].id)
+    }
+
+    /// The launch's responses came during the lead-in, before the take-over's session: its launch data stays.
+    func testTakeOverFromStepOneKeepsOldLaunchData() async throws {
+        try saveSteps(1)
+        try store.saveData(RecordedData(entries: [oldEntry("d-00000001", step: nil, path: "/launch"),
+                                                   oldEntry("d-00000002", step: "old0", path: "/old0")]), bundleId: bundle, testId: test.id)
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: 0, openingScreen: true, launchStart: 1)
+        await capture("/late", ts: 9)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        await capture("/new", ts: 10.5)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), ["/launch", "/new"])
     }
 
     func testPlainRecordOnTestWithStepsKeepsFirstLaunch() async throws {
