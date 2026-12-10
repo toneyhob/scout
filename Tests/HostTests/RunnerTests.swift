@@ -78,6 +78,8 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     }
 }
 
+extension FakeSignals: ScreenSource {}
+
 final class FakeLauncher: AppRelauncher, @unchecked Sendable {
     private let lock = NSLock()
     private var _launches: [(dataFile: URL?, recordBodies: Bool)] = []
@@ -1125,5 +1127,54 @@ final class RunnerTests: XCTestCase {
 
         XCTAssertLessThan(try XCTUnwrap(run.steps[0].settledAt), testClock() + 50)
         XCTAssertEqual(run.steps[0].api?.extra, [])
+    }
+    /// Recorded then replayed: the launch and a step cut short by the next press both keep a cut, so calls QA's app
+    /// made while QA sat on a settled screen are not expected again.
+    func testRecordingCutsLaunchAndCutShortStepForReplay() async throws {
+        var test = try makeTest([])
+        try store.save(test)
+        let rec = FakeSignals()
+        rec.set(timed: [req("/seed", ts: 0)])
+        rec.set(inFlight: 1)
+        let recorder = Recorder(store: store, link: FakeLink(), shots: shots, screens: rec, settle: .milliseconds(30),
+                                helloTimeout: .milliseconds(200), match: Self.sameBytes, onChange: { _ in })
+        let u = udid, b = bundle, id = test.id
+        let starting = Task { try await recorder.start(udid: u, bundleId: b, testId: id, launch: {}) }
+        for _ in 0..<100 where await recorder.state == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await recorder.probeHello(udid: u, bundleId: b, supportsCommands: true)
+        try await starting.value
+        rec.addTimed(req("/config"))
+        rec.set(inFlight: 0)
+        try await Task.sleep(for: .milliseconds(200))
+        // QA looks at the settled home screen; the app makes a lazy call meanwhile.
+        rec.addTimed(req("/lazy"))
+        rec.set(inFlight: 1)
+        let pressA = testClock()
+        await recorder.press(udid: u, key: .down, target: nil, ts: pressA)
+        rec.addTimed(req("/a"))
+        try await Task.sleep(for: .milliseconds(50))
+        // QA presses again before step a settled.
+        let pressB = testClock()
+        await recorder.press(udid: u, key: .right, target: nil, ts: pressB)
+        rec.set(inFlight: 0)
+        rec.addTimed(req("/b"))
+        try await Task.sleep(for: .milliseconds(150))
+        test = try await recorder.stop()
+        XCTAssertEqual(test.steps.count, 2)
+
+        let sig = signals!
+        sig.set(timed: [req("/seed", ts: 0)])
+        let launcher = FakeLauncher()
+        launcher.set(onRelaunch: { sig.addTimed(self.req("/config")) })
+        let driver = FakeDriver()
+        driver.onPress = { key in sig.addTimed(self.req(key == .down ? "/a" : "/b")) }
+        let run = await play(test, driver: driver, launcher: launcher)
+
+        XCTAssertEqual(run.status, .passed)
+        XCTAssertEqual(run.launch?.api?.cut, true)
+        XCTAssertEqual(run.launch?.api?.missing, [])
+        XCTAssertEqual(run.steps[0].api?.cut, true)
+        XCTAssertEqual(run.steps[0].api?.missing, [])
+        XCTAssertEqual(run.steps[1].api?.missing, [])
     }
 }

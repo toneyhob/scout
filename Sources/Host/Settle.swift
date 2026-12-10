@@ -103,7 +103,8 @@ struct Settler: Sendable {
             last = (slot, at)
         }
 
-        if last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
+        // Only a caller that keeps the frame needs one taken now.
+        if url != nil, last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
         var image = false
         if let url, let last {
             try? fm.removeItem(at: url)

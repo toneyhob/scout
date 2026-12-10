@@ -221,4 +221,12 @@ final class SettleTests: XCTestCase {
         XCTAssertFalse(Snapshot.framesMatch(png(400, box: nil), png(400, box: CGRect(x: 10, y: 10, width: 40, height: 40))))
         XCTAssertFalse(Snapshot.framesMatch(png(400, box: nil), png(300, box: nil)))
     }
+    /// Nothing keeps the frame, so a settle that ends before its first frame takes none.
+    func testNoFrameTakenAtTheEndWithoutAnOutput() async {
+        shots = FrameShots(frames: [1])
+        let settler = Settler(signals: signals, shots: shots, match: { _, _ in true })
+        let r = await settler.settledFrame(udid: "U", bundleId: "b", to: nil, after: clock(), deadline: clock(), settings: s)
+        XCTAssertFalse(r.settled)
+        XCTAssertEqual(shots.calls, 0)
+    }
 }

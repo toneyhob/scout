@@ -110,7 +110,8 @@ final class RecorderTests: XCTestCase {
                             settle: .milliseconds(30), helloTimeout: .milliseconds(200), match: Self.bytesMatch,
                             onChange: { c.add($0) })
         test = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
-        test.settings = TestSettings(stepTimeout: 0.5, quiet: 0.02, stableFor: 0.02, idleHorizon: 0.5)
+        // No launch settle (it would add frames to every shot count); the launch tests set their own.
+        test.settings = TestSettings(stepTimeout: 0.5, quiet: 0.02, launchTimeout: 0, stableFor: 0.02, idleHorizon: 0.5)
         try store.save(test)
     }
 
@@ -665,9 +666,59 @@ final class RecorderTests: XCTestCase {
         let ok = await poll { (try? self.store.stepScreen(bundleId: self.bundle, testId: self.test.id, stepId: ids[0])) != nil }
         XCTAssertTrue(ok)
         let screen = try store.stepScreen(bundleId: bundle, testId: test.id, stepId: ids[0])
-        XCTAssertNil(screen.settledAt)
+        // The attempt ended at the next press: the recording is cut there, like replay cuts at its deadline.
+        let at = try XCTUnwrap(screen.settledAt)
+        let steps = await recorder.state?.steps ?? []
+        XCTAssertGreaterThanOrEqual(at, steps[0].ts)
+        XCTAssertLessThanOrEqual(at, steps[1].ts)
         screens.inFlight = 0
         _ = try await recorder.stop()
+    }
+
+    func testUnsettledStepKeepsWhenTheAttemptEnded() async throws {
+        screens.inFlight = 1
+        try await startRecording()
+        let pressTs = Date().timeIntervalSince1970
+        await recorder.press(udid: udid, key: .down, target: nil, ts: pressTs)
+        let shot = await poll { (try? self.imageExists(await self.firstStepId())) == true }
+        XCTAssertTrue(shot)
+        let saved = try await recorder.stop()
+        let screen = try store.stepScreen(bundleId: bundle, testId: test.id, stepId: saved.steps[0].id)
+        let at = try XCTUnwrap(screen.settledAt)
+        // Busy until stepTimeout (0.5 s): the step is cut where the attempt gave up.
+        XCTAssertGreaterThanOrEqual(at, pressTs + 0.4)
+    }
+
+    private func allowLaunchSettle() throws {
+        test.settings?.launchTimeout = 5
+        try store.save(test)
+    }
+
+    func testLaunchScreenKeepsSettledAt() async throws {
+        try allowLaunchSettle()
+        let before = Date().timeIntervalSince1970
+        try await startRecording()
+        try await Task.sleep(for: .milliseconds(150))
+        let pressTs = Date().timeIntervalSince1970
+        await recorder.press(udid: udid, key: .down, target: nil, ts: pressTs)
+        _ = try await recorder.stop()
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        let at = try XCTUnwrap(launch.settledAt)
+        XCTAssertGreaterThanOrEqual(at, before)
+        XCTAssertLessThanOrEqual(at, pressTs)
+        XCTAssertEqual(ApiCompare.baseline(launch: launch, steps: [], overrides: [:]).launch?.cut, true)
+    }
+
+    func testFirstPressCutsLaunchSettleShort() async throws {
+        try allowLaunchSettle()
+        screens.inFlight = 1
+        try await startRecording()
+        let pressTs = Date().timeIntervalSince1970
+        await recorder.press(udid: udid, key: .down, target: nil, ts: pressTs)
+        screens.inFlight = 0
+        _ = try await recorder.stop()
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertEqual(launch.settledAt, pressTs)
     }
 
     func testStopWritesLaunchScreenBeforeFirstPress() async throws {

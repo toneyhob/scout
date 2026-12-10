@@ -87,10 +87,15 @@ actor Recorder {
     private var snapshots: [String: AXSnapshot] = [:]
     /// The test's settings for this session, read at `start` / `takeOver`.
     private var settings = TestSettings()
-    /// When each step first settled, by step id; a step that never settled has none.
+    /// Where each step's first settle attempt ended, by step id: when it settled, else when it gave up or was cut
+    /// short. Replay cuts its windows the same way. Retakes never move it.
     private var settledAt: [String: Double] = [:]
     /// When the launch began; the launch window ends at the first press.
     private var launchStart: Double?
+    /// Settles the launch screen; the first press cancels it.
+    private var launchTask: Task<Void, Never>?
+    /// Where the launch's settle attempt ended, like `settledAt` for steps.
+    private var launchSettledAt: Double?
     /// Steps whose window has closed; each one has a task writing its screen file.
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
@@ -125,6 +130,7 @@ actor Recorder {
                                keep: saved?.steps.count ?? 0)
         onChange(state)
         launchStart = now()
+        launchSettledAt = nil
         do {
             try await launch()
         } catch {
@@ -152,6 +158,22 @@ actor Recorder {
                 throw old ? RecorderError.probeTooOld : RecorderError.appDidNotConnect
             }
         }
+        settleLaunch(mine)
+    }
+
+    /// Settles the launch screen of a plain recording of a test without steps (the only one that keeps a launch screen).
+    private func settleLaunch(_ mine: UUID) {
+        guard session == mine, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart else { return }
+        let settler = settler, settings = settings
+        launchTask = Task { [weak self] in
+            let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: nil, after: start,
+                                                    deadline: start + settings.launchTimeout, settings: settings)
+            await self?.launchSettled(result.settledAt ?? Date().timeIntervalSince1970, mine: mine)
+        }
+    }
+
+    private func launchSettled(_ at: Double, mine: UUID) {
+        if session == mine { launchSettledAt = at }
     }
 
     /// `supportsCommands` is false for a probe built before the command channel: it would
@@ -191,6 +213,8 @@ actor Recorder {
 
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
         guard state?.udid == udid else { return }
+        // The first press cuts the launch's settle short.
+        launchTask?.cancel()
         if let prev = state?.steps.last {
             // The next press cuts the settle short: the capture keeps its last frame.
             captures[prev.id]?.cancel()
@@ -220,6 +244,9 @@ actor Recorder {
         defer { stopping = false }
         settleTask?.cancel()
         await settleTask?.value
+        launchTask?.cancel()
+        await launchTask?.value
+        launchTask = nil
         while let inFlight = captures.values.first { await inFlight.value }
         if let last = state?.steps.last {
             // The screen QA is looking at when they stop is the step's screen at rest.
@@ -256,6 +283,7 @@ actor Recorder {
         }
         snapshots = [:]
         settledAt = [:]
+        launchSettledAt = nil
         windowed = []
         captured = []
         state = nil
@@ -268,7 +296,8 @@ actor Recorder {
     private func launchWindow(_ session: RecordingState) async -> StepScreen? {
         guard !tookOver, session.keep == 0, let start = launchStart, let first = session.steps.first else { return nil }
         let activity = await screens.stepActivity(udid: session.udid, from: start, to: first.ts)
-        return StepScreen(requests: activity.requests, events: activity.events)
+        // A settle the first press cut short ended at that press.
+        return StepScreen(requests: activity.requests, events: activity.events, settledAt: launchSettledAt.map { min($0, first.ts) })
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
@@ -301,6 +330,8 @@ actor Recorder {
         guard session == mine, state != nil else { return }
         settleTask?.cancel()
         settleTask = nil
+        launchTask?.cancel()
+        launchTask = nil
         captures.values.forEach { $0.cancel() }
         captures = [:]
         screenTasks.forEach { $0.cancel() }
@@ -382,6 +413,8 @@ actor Recorder {
             try? FileManager.default.removeItem(at: out)
             return
         }
+        // The first attempt decides the step's cut, settled or not; `writeScreen` caps it at the window's end.
+        if !again, settledAt[stepId] == nil { settledAt[stepId] = result.settledAt ?? Date().timeIntervalSince1970 }
         // Preferred snapshot: read after the frame, so both describe the same moment; it only describes
         // this step's screen while the step is still the last one and no newer press has happened.
         var snapshot: AXSnapshot?
@@ -409,7 +442,6 @@ actor Recorder {
             try? FileManager.default.removeItem(at: out)
             return
         }
-        if result.settled, settledAt[stepId] == nil { settledAt[stepId] = result.settledAt }
         // A retake replaces the first screenshot even when it did not settle (the existing retake rule).
         if again {
             guard (try? FileManager.default.replaceItemAt(url, withItemAt: out)) != nil else {
@@ -441,8 +473,9 @@ actor Recorder {
         guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else { return }
         let next = state?.steps.dropFirst(idx + 1).first
         let focused = next?.target ?? snapshot?.focus.map { AXMatch.target(forFocus: $0, in: snapshot?.nodes ?? []) }
+        // A settle the next press cut short ended at that press.
         let screen = StepScreen(snapshot: snapshot, focused: focused, requests: activity.requests, events: activity.events,
-                                settledAt: settledAt[stepId])
+                                settledAt: settledAt[stepId].map { min($0, end) })
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true
         onChange(state)
