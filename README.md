@@ -190,6 +190,15 @@ Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS
 
 ## Changelog
 
+### 0.3.0
+
+- UI Tests wait for the screen to settle before each screenshot: the app reports pending timers, animations and loads, and two matching frames confirm it. A step that never settles gets a "not settled" warning instead of a wrong screenshot
+- The opening screen is captured like a step: it has its own screenshot and checks, played before step 1
+- API calls are split by step, and each step can be compared with the recording ("APIs match the recording"); endpoints the app calls on its own are grouped as background
+- Add check picks the check type from a list and lists the elements on the step's screen
+- Recorded API data can be switched between recorded and real responses for each endpoint
+- When a press comes before a screen settles, the step keeps the elements of the screen on show
+
 ### 0.2.2
 
 - The npm page links to this GitHub repository (source, docs and issues)
