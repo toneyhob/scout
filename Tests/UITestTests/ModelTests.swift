@@ -153,4 +153,19 @@ final class ModelTests: XCTestCase {
         let old = #"{"stepId":"s1","status":"passed","settled":false,"screenshot":false,"requests":[],"events":[]}"#
         XCTAssertNil(try JSONDecoder().decode(RunStep.self, from: Data(old.utf8)).settleReason)
     }
+
+    func testTargetFollowsTextCheckOnItsLabel() {
+        let frame = Rect(x: 0, y: 0, w: 10, h: 10)
+        let target = StepTarget(label: "Profile1", frame: frame)
+        func text(_ kind: CheckKind, _ label: String, _ to: String?) -> Check {
+            Check(id: "c-00000001", kind: kind, element: StepTarget(label: label, frame: frame), text: to)
+        }
+        XCTAssertEqual(target.renamed(by: [text(.textIs, "Profile1", "Profile2")]).label, "Profile2")
+        // Only a check that expects this element's label to read otherwise renames it.
+        XCTAssertEqual(target.renamed(by: [text(.textIs, "abc", "Profile2")]).label, "Profile1")
+        XCTAssertEqual(target.renamed(by: [text(.textContains, "Profile1", "Profile")]).label, "Profile1")
+        XCTAssertEqual(target.renamed(by: [text(.textIs, "Profile1", "")]).label, "Profile1")
+        XCTAssertEqual(target.renamed(by: []), target)
+        XCTAssertEqual(StepTarget(label: nil, frame: frame).renamed(by: [text(.textIs, "Profile1", "Profile2")]).label, nil)
+    }
 }

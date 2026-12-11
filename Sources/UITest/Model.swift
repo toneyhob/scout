@@ -54,6 +54,17 @@ public struct StepTarget: Codable, Sendable, Equatable {
         self.identifier = identifier; self.label = label; self.frame = frame
     }
 
+    /// This target as replay finds it after the checks of the screen before its press: a text check there that
+    /// expects this element's label to read otherwise (QA changed it, say in recorded data) renames it.
+    public func renamed(by checks: [Check]) -> StepTarget {
+        guard let label, let check = checks.last(where: {
+            $0.kind == .textIs && $0.element?.label == label && !($0.text ?? "").isEmpty
+        }) else { return self }
+        var renamed = self
+        renamed.label = check.text
+        return renamed
+    }
+
     /// Identifier when both sides have one, else label when this one has one, else frame within 4 points.
     /// Labels also match when they differ only in time text (countdowns, clock times).
     public func sameElement(as actual: StepTarget) -> Bool {

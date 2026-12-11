@@ -1237,6 +1237,35 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id), run)
     }
 
+    private func renameCheck(_ from: String, to: String) -> Check {
+        Check(id: "c-00000002", kind: .textIs, element: StepTarget(label: from, frame: focus), text: to)
+    }
+
+    func testFocusFollowsOpeningScreenTextCheck() async throws {
+        // Recorded data renamed the profile: the opening screen's check expects the new name, and step 1's focus
+        // check follows it.
+        var test = try makeTest([step("a", .select, label: "Profile1")])
+        test.launchChecks = [renameCheck("Profile1", to: "Profile2")]
+        signals.set(snapshots: [snapshot("Profile2")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed])
+        XCTAssertEqual(driver.keys, [.select])
+    }
+
+    func testFocusFollowsPreviousStepTextCheck() async throws {
+        let test = try makeTest([Step(id: "a", action: .press(.down), target: StepTarget(label: "Home", frame: focus),
+                                      checks: [renameCheck("Watch Now", to: "Play now")]),
+                                 step("b", .select, label: "Watch Now")])
+        signals.set(snapshots: [snapshot("Home"), snapshot("Play now")])
+        let driver = FakeDriver()
+        let run = await play(test, driver: driver)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
+        XCTAssertEqual(driver.keys, [.down, .select])
+    }
+
     func testFailedLaunchCheckStopsBeforeStepOne() async throws {
         var test = try makeTest([step("a", .down), step("b", .down)])
         test.launchChecks = [textCheck("Watch Now")]

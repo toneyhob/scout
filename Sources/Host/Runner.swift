@@ -477,7 +477,11 @@ actor Runner {
                          focusReady: () async -> Void) async -> Double? {
         guard case .press(let key) = step.action else { return nil }
 
-        if let target = step.target {
+        // The checks of the screen before this press: a text check there that renames the target (QA changed the
+        // recorded data) sets the name the focus must have now.
+        let index = test.steps.firstIndex(where: { $0.id == step.id })
+        let before = index.map { $0 == 0 ? test.launchChecks : test.steps[$0 - 1].checks } ?? []
+        if let target = step.target?.renamed(by: before) {
             let deadline = now() + s.focusRecheck
             var snap: AXSnapshot?
             var actual: StepTarget?
