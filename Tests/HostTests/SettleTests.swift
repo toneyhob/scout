@@ -76,12 +76,12 @@ final class SettleTests: XCTestCase {
     private func clock() -> Double { Date().timeIntervalSince1970 }
 
     private func settle(frames: [UInt8], failOn: Set<Int> = [], idle: [IdleReport?]? = nil,
-                        deadline: Double = 1) async -> SettleResult {
+                        deadline: Double = 1, prev: URL? = nil) async -> SettleResult {
         shots = FrameShots(frames: frames, failOn: failOn)
         if let idle { signals = FakeSettleSignals(idle: idle) }
         let settler = Settler(signals: signals, shots: shots,
                               match: { (try? Data(contentsOf: $0)) == (try? Data(contentsOf: $1)) })
-        return await settler.settledFrame(udid: "U", bundleId: "b", to: url, after: clock(),
+        return await settler.settledFrame(udid: "U", bundleId: "b", to: url, prev: prev, after: clock(),
                                           deadline: clock() + deadline, settings: s)
     }
 
@@ -208,6 +208,42 @@ final class SettleTests: XCTestCase {
         let r = await task.value
         XCTAssertLessThan(Date().timeIntervalSince(cancelledAt), 1)
         XCTAssertEqual(r.reason, .appBusy); XCTAssertTrue(r.image)
+    }
+
+    func testUnsettledKeepsPreviousFrame() async throws {
+        let prev = url.deletingLastPathComponent().appendingPathComponent("prev-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: prev) }
+        let r = await settle(frames: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], deadline: 0.5, prev: prev)
+        XCTAssertFalse(r.settled)
+        let kept = try Data(contentsOf: url), before = try Data(contentsOf: prev)
+        XCTAssertNotEqual(kept, before)
+    }
+
+    func testSettledRemovesStalePreviousFrame() async throws {
+        let prev = url.deletingLastPathComponent().appendingPathComponent("prev-\(UUID().uuidString).png")
+        try Data([9]).write(to: prev)
+        defer { try? FileManager.default.removeItem(at: prev) }
+        let r = await settle(frames: [1, 1], prev: prev)
+        XCTAssertTrue(r.settled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prev.path))
+    }
+
+    func testBusyTimeoutTakesSecondFrame() async throws {
+        let prev = url.deletingLastPathComponent().appendingPathComponent("prev-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: prev) }
+        signals.set(inFlight: 1)
+        let r = await settle(frames: [1, 2], deadline: 0.3, prev: prev)
+        XCTAssertEqual(r.reason, .appBusy)
+        XCTAssertEqual(shots.calls, 2)
+        XCTAssertEqual(try Data(contentsOf: prev), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: url), Data([2]))
+    }
+
+    func testNoPrevArgumentBehavesAsBefore() async {
+        signals.set(inFlight: 1)
+        let r = await settle(frames: [1, 2], deadline: 0.3)
+        XCTAssertEqual(r.reason, .appBusy)
+        XCTAssertEqual(shots.calls, 1)
     }
 
     private func png(_ size: Int, box: CGRect?) -> URL {

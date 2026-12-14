@@ -56,8 +56,9 @@ struct Settler: Sendable {
     private static let poll = Duration.milliseconds(50)
 
     /// Settles the screen of `bundleId` on `udid`. The last frame is left at `url` (when given), also
-    /// when the step did not settle by `deadline` or the task was cancelled.
-    func settledFrame(udid: String, bundleId: String, to url: URL?, after: Double, deadline: Double,
+    /// when the step did not settle by `deadline` or the task was cancelled. A step that did not settle also
+    /// leaves the frame taken before it at `prev` (when given); a settled one leaves nothing there.
+    func settledFrame(udid: String, bundleId: String, to url: URL?, prev: URL? = nil, after: Double, deadline: Double,
                       settings: TestSettings) async -> SettleResult {
         let fm = FileManager.default
         let scratch = fm.temporaryDirectory.appendingPathComponent("scout-settle-\(UUID().uuidString)")
@@ -66,6 +67,8 @@ struct Settler: Sendable {
         let slots = [scratch.appendingPathComponent("a.png"), scratch.appendingPathComponent("b.png")]
 
         var last: (slot: Int, at: Double)?
+        // The slot holding the frame taken before `last`, while that frame still exists.
+        var older: Int?
         var cleared = false
         var settledAt: Double?
         // The previous frame is kept across a busy spell, but the next one is taken `stableFor` after the gate clears again.
@@ -93,10 +96,12 @@ struct Settler: Sendable {
             let slot = last.map { 1 - $0.slot } ?? 0
             let at = now()
             guard await capture(udid: udid, to: slots[slot]) else {
+                older = nil
                 try? await Task.sleep(for: Self.poll)
                 continue
             }
-            if let prev = last, match(slots[prev.slot], slots[slot]) {
+            older = last?.slot
+            if let before = last, match(slots[before.slot], slots[slot]) {
                 last = (slot, at)
                 settledAt = now()
                 break
@@ -106,6 +111,18 @@ struct Settler: Sendable {
 
         // Only a caller that keeps the frame needs one taken now.
         if url != nil, last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
+        // One frame is no comparison; take a second at once, without the `stableFor` wait.
+        if prev != nil, url != nil, settledAt == nil, older == nil, let only = last {
+            let slot = 1 - only.slot
+            if await capture(udid: udid, to: slots[slot]) {
+                older = only.slot
+                last = (slot, now())
+            }
+        }
+        if let prev {
+            try? fm.removeItem(at: prev)
+            if settledAt == nil, let older { try? fm.moveItem(at: slots[older], to: prev) }
+        }
         var image = false
         if let url, let last {
             try? fm.removeItem(at: url)
