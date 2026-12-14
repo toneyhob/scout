@@ -422,3 +422,26 @@ export interface RunProgress {
   /** Keyed by test id. */
   finished: Record<string, RunSummary>
 }
+
+export type PrefType = 'string' | 'integer' | 'real' | 'bool' | 'date' | 'data' | 'array' | 'dict'
+
+/** One UserDefaults key. `value` is the text shown and edited, `json` the pretty-printed form of data, arrays and dicts. */
+export interface PrefEntry {
+  key: string
+  type: PrefType
+  value?: string
+  json?: string
+  size?: number
+  editable: boolean
+}
+
+export interface PrefFile {
+  id: string
+  label: string
+}
+
+/** Staged edits: `set` holds the new text of each changed key. */
+export interface PrefChange {
+  set: Record<string, string>
+  delete: string[]
+}

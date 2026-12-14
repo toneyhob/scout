@@ -1,4 +1,4 @@
-import type { AppBuild, AppStatus, DataEntrySummary, Detail, InstalledApp, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
+import type { AppBuild, AppStatus, DataEntrySummary, Detail, InstalledApp, PrefChange, PrefEntry, PrefFile, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
@@ -38,6 +38,18 @@ export const api = {
     const res = await fetch('/api/har', post({ ids, mask }))
     if (!res.ok) throw new Error(await res.text())
     return res.blob()
+  },
+  prefs: {
+    files: (udid: string, bundleId: string) =>
+      request<{ items: PrefFile[] }>(`/api/prefs/files?udid=${enc(udid)}&bundleId=${enc(bundleId)}`).then((r) => r.items),
+    read: (udid: string, bundleId: string, fileId: string) =>
+      request<{ items: PrefEntry[] }>(`/api/prefs?udid=${enc(udid)}&bundleId=${enc(bundleId)}&file=${enc(fileId)}`).then((r) => r.items),
+    save: (udid: string, bundleId: string, fileId: string, change: PrefChange) =>
+      request<{ items: PrefEntry[] }>(`/api/prefs?udid=${enc(udid)}&bundleId=${enc(bundleId)}&file=${enc(fileId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(change),
+      }).then((r) => r.items),
   },
   tests: {
     list: (bundleId: string) => request<{ items: TestSummary[] }>(`/api/tests?bundleId=${enc(bundleId)}`).then((r) => r.items),
