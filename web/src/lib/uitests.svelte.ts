@@ -121,6 +121,38 @@ class UITests {
     }
   }
 
+  /** The screen pass of a run finished: refetch it when it is the one shown, and refresh the run list's counts. */
+  async runScreens(bundleId: string, testId: string, runId: string) {
+    const t = this.current
+    if (!t || t.bundleId !== bundleId || t.id !== testId) return
+    try {
+      if (this.report?.id === runId) await this.openRun(runId)
+      const runs = await api.tests.runs(bundleId, testId)
+      if (this.current?.id === testId) this.runs = runs
+    } catch (e) {
+      this.error = message(e)
+    }
+  }
+
+  /** Makes one step's played image the baseline, or every differing one without `stepId`. The Host's message
+   *  (unknown step, run still queued) is shown as it came back; true when accepted. */
+  async accept(stepId?: string): Promise<boolean> {
+    const t = this.current
+    const r = this.report
+    if (!t || !r) return false
+    this.error = ''
+    try {
+      const next = await api.tests.accept(t.bundleId, t.id, r.id, stepId)
+      if (this.report?.id === next.id) this.report = next
+      const runs = await api.tests.runs(t.bundleId, t.id)
+      if (this.current?.id === t.id) this.runs = runs
+      return true
+    } catch (e) {
+      this.error = message(e)
+      return false
+    }
+  }
+
   async create(name: string) {
     if (!this.bundleId || !this.udid) return
     this.error = ''

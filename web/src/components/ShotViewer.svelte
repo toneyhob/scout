@@ -1,21 +1,54 @@
 <script lang="ts">
   import { t } from '../lib/i18n'
+  import { spotText } from '../lib/screen'
+  import { uitests as u } from '../lib/uitests.svelte'
+  import type { ScreenSpot } from '../lib/types'
   import Icon from './Icon.svelte'
 
-  /** Image URLs of one step: as recorded, and from the selected run. A missing one shows a neutral box. */
-  let { recorded, played, onclose }: { recorded?: string; played?: string; onclose: () => void } = $props()
+  /** Image URLs of one step: as recorded (the baseline, when the run compared screens), and from the selected run.
+   *  A missing one shows a neutral box. `spots` are drawn on both images; `overlay` is the changed-pixels image;
+   *  `onAccept` makes the played image the baseline and answers whether it worked. */
+  let { recorded, played, spots = [], overlay, onAccept, onclose }: {
+    recorded?: string
+    played?: string
+    spots?: ScreenSpot[]
+    overlay?: string
+    onAccept?: () => Promise<boolean>
+    onclose: () => void
+  } = $props()
 
   let dlg = $state<HTMLDialogElement>()
+  let showChanged = $state(false)
+  /** The Host has no overlay for this step. */
+  let noOverlay = $state(false)
+  let accepting = $state(false)
+  let failed = $state(false)
+
+  async function accept() {
+    if (!onAccept) return
+    accepting = true
+    failed = false
+    const ok = await onAccept()
+    accepting = false
+    if (ok) dlg?.close()
+    else failed = true
+  }
 
   // A modal dialog: the page behind is inert, focus starts on the close button and Esc closes it.
   $effect(() => { dlg?.showModal() })
 </script>
 
-{#snippet shot(caption: string, src?: string)}
+{#snippet shot(caption: string, src?: string, over?: string)}
   <figure>
     <figcaption class="small muted">{caption}</figcaption>
     {#if src}
-      <img {src} alt={caption} />
+      <div class="frame">
+        <img {src} alt={caption} />
+        {#if over}<img class="overlay" src={over} alt="" onerror={() => (noOverlay = true)} />{/if}
+        {#each spots as s, i}
+          <span class="spot" style="left: {s.x * 100}%; top: {s.y * 100}%; width: {s.w * 100}%; height: {s.h * 100}%"><span class="num">{i + 1}</span></span>
+        {/each}
+      </div>
     {:else}
       <div class="none small muted">{t('uitests.shotNone')}</div>
     {/if}
@@ -31,8 +64,25 @@
     </div>
     <div class="shots">
       {@render shot(t('uitests.shotRecorded'), recorded)}
-      {@render shot(t('uitests.shotPlayed'), played)}
+      {@render shot(t('uitests.shotPlayed'), played, showChanged && !noOverlay ? overlay : undefined)}
     </div>
+    {#if overlay && !noOverlay}
+      <label class="small toggle"><input type="checkbox" bind:checked={showChanged} /> {t('uitests.showChanged')}</label>
+    {/if}
+    {#if spots.length}
+      <ol class="spots">
+        {#each spots as s, i}
+          {@const x = spotText(s)}
+          <li>{t(x.key, x.vars)}</li>
+        {/each}
+      </ol>
+    {/if}
+    {#if onAccept}
+      <div class="accept">
+        <button class="btn sm primary" onclick={accept} disabled={accepting}>{t('uitests.acceptBaseline')}</button>
+        {#if failed && u.error}<span class="note err" role="alert">{u.error}</span>{/if}
+      </div>
+    {/if}
   </div>
 </dialog>
 
@@ -52,9 +102,19 @@
   .bar { display: flex; justify-content: flex-end; }
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   figure { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .frame { position: relative; }
   img, .none {
-    display: block; width: 100%; aspect-ratio: 16 / 9; max-height: calc(100dvh - 140px); object-fit: contain;
+    display: block; width: 100%;
     border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised);
   }
-  .none { display: grid; place-items: center; }
+  .none { aspect-ratio: 16 / 9; display: grid; place-items: center; }
+  .overlay { position: absolute; inset: 0; height: 100%; border-color: transparent; background: transparent; pointer-events: none; }
+  .spot { position: absolute; box-sizing: border-box; border: 2px solid var(--warn-fg); pointer-events: none; }
+  .num {
+    position: absolute; top: -2px; left: -2px; min-width: 18px; padding: 0 4px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+    background: var(--warn-bg); color: var(--warn-fg);
+  }
+  .toggle { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .spots { margin: 8px 0 0; padding-left: 20px; font-size: 13px; }
+  .accept { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
 </style>

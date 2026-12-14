@@ -10,7 +10,8 @@
 
   /** The Host's list when a test leaves it empty. */
   const VOLATILE_DEFAULTS = ['_', 't', 'ts', 'timestamp', 'nonce', 'cb', 'cachebuster', 'rand', 'random']
-  const NUMBERS: { key: 'stepTimeout' | 'quiet' | 'stableFor' | 'idleHorizon' | 'selectGap' | 'launchTimeout' | 'focusRecheck'; text: MessageKey; hint?: MessageKey }[] = [
+  type NumberKey = 'stepTimeout' | 'quiet' | 'stableFor' | 'idleHorizon' | 'selectGap' | 'launchTimeout' | 'focusRecheck' | 'screenMaxDiffPercent' | 'screenMinSpotPercent'
+  const NUMBERS: { key: NumberKey; text: MessageKey; hint?: MessageKey; percent?: boolean }[] = [
     { key: 'stepTimeout', text: 'uitests.setStepTimeout' },
     { key: 'quiet', text: 'uitests.setQuiet' },
     { key: 'stableFor', text: 'uitests.setStableFor', hint: 'uitests.setStableForHint' },
@@ -18,7 +19,10 @@
     { key: 'selectGap', text: 'uitests.setSelectGap' },
     { key: 'launchTimeout', text: 'uitests.setLaunchTimeout' },
     { key: 'focusRecheck', text: 'uitests.setFocusRecheck' },
+    { key: 'screenMaxDiffPercent', text: 'uitests.settingMaxDiff', percent: true },
+    { key: 'screenMinSpotPercent', text: 'uitests.settingMinSpot', percent: true },
   ]
+  const stored = (st: TestSettings, key: NumberKey) => (st[key] ?? DEFAULT_SETTINGS[key]) as number
 
   let draft = $state<Record<string, number | null>>({})
   let ignore = $state('')
@@ -30,7 +34,7 @@
   /** Refill the form from the open test whenever it, or its stored settings, change. */
   $effect(() => {
     const st = test.settings ?? DEFAULT_SETTINGS
-    draft = Object.fromEntries(NUMBERS.map((n) => [n.key, st[n.key]]))
+    draft = Object.fromEntries(NUMBERS.map((n) => [n.key, stored(st, n.key)]))
     ignore = st.waitIgnore.join('\n')
     exclude = (st.dataExcludeHosts ?? []).join('\n')
     volatile = (st.volatileParams ?? []).join('\n')
@@ -39,15 +43,15 @@
   /** Unsaved edits: the popover asks before closing over them. */
   $effect(() => {
     const st = test.settings ?? DEFAULT_SETTINGS
-    dirty = NUMBERS.some((n) => draft[n.key] !== st[n.key]) || ignore !== st.waitIgnore.join('\n')
+    dirty = NUMBERS.some((n) => draft[n.key] !== stored(st, n.key)) || ignore !== st.waitIgnore.join('\n')
       || exclude !== (st.dataExcludeHosts ?? []).join('\n')
       || volatile !== (st.volatileParams ?? []).join('\n')
   })
 
-  const valid = $derived(NUMBERS.every((n) => typeof draft[n.key] === 'number'))
+  const valid = $derived(NUMBERS.every((n) => typeof draft[n.key] === 'number' && (!n.percent || (draft[n.key] as number) >= 0)))
 
   function save() {
-    const st = Object.fromEntries(NUMBERS.map((n) => [n.key, draft[n.key]])) as Pick<TestSettings, (typeof NUMBERS)[number]['key']>
+    const st = Object.fromEntries(NUMBERS.map((n) => [n.key, draft[n.key]])) as Pick<TestSettings, NumberKey>
     u.saveSettings(mergedSettings(test.settings, { ...st, waitIgnore: lines(ignore), dataExcludeHosts: lines(exclude), volatileParams: lines(volatile) }))
   }
 </script>
@@ -55,7 +59,7 @@
 <div class="settings">
   <strong class="head">{t('uitests.settingsTitle')}</strong>
   <div class="grid">
-    {#each NUMBERS as n (n.key)}
+    {#each NUMBERS.filter((n) => !n.percent) as n (n.key)}
       <label class="lbl">
         <span>{t('uitests.setSeconds', { label: t(n.text) })}</span>
         <input class="field mono" type="number" step="any" bind:value={draft[n.key]} disabled={locked} />
@@ -73,6 +77,12 @@
     <details class="advanced">
       <summary class="small muted">{t('uitests.setAdvanced')}</summary>
       <div class="grid">
+        {#each NUMBERS.filter((n) => n.percent) as n (n.key)}
+          <label class="lbl">
+            <span>{t(n.text)}</span>
+            <input class="field mono" type="number" step="any" min="0" bind:value={draft[n.key]} disabled={locked} />
+          </label>
+        {/each}
         <label class="lbl">
           <span>{t('uitests.setExclude')}</span>
           <textarea class="field mono" rows="3" bind:value={exclude} placeholder={EXCLUDE_DEFAULTS.join('\n')} disabled={locked}></textarea>

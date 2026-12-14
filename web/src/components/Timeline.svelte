@@ -6,10 +6,11 @@
   import { checkLine, failLine } from '../lib/addcheck'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
+  import { baselineKey, screenLine } from '../lib/screen'
   import { joinRun, LAUNCH_ID, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
-  import type { Check, CheckResult, RunRequest, RunStep, Step, TestRun, UITestCase } from '../lib/types'
+  import type { Check, CheckResult, RunRequest, RunStep, ScreenResult, Step, TestRun, UITestCase } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
   import Icon from './Icon.svelte'
   import ShotViewer from './ShotViewer.svelte'
@@ -43,6 +44,7 @@
     failed: shown.steps.filter((x) => x.status === 'failed').length,
     unsettled: shown.steps.filter((x) => x.status === 'passed' && !x.settled).length,
   })
+  const summary = $derived(shown ? u.runs.find((r) => r.id === shown.id) : undefined)
   const mismatch = $derived(!!shown && (shown.device !== test.device || shown.osVersion !== test.osVersion))
   const checkById = $derived(new Map<string, Check>([...test.launchChecks, ...test.steps.flatMap((x) => x.checks ?? [])].map((c) => [c.id, c])))
 
@@ -137,13 +139,18 @@
   }
 
   /** The open image viewer and the control that opened it, which gets focus back. */
-  let viewer = $state<{ recorded?: string; played?: string; opener: HTMLElement } | null>(null)
+  let viewer = $state<{ recorded?: string; played?: string; screen?: ScreenResult; stepId: string; opener: HTMLElement } | null>(null)
 
   /** `recorded` and `played` say which images exist; `stepId` may be `LAUNCH_ID`. */
-  function openViewer(e: MouseEvent, stepId: string, recorded: boolean, played?: boolean) {
+  function openViewer(e: MouseEvent, stepId: string, recorded: boolean, played?: boolean, screen?: ScreenResult) {
+    // A run that compared screens shows its baseline on the recorded side; the baseline is the recording until one is accepted.
+    const compared = !!shown && !!screen && (screen.status === 'differs' || screen.status === 'newBaseline')
     viewer = {
-      recorded: recorded ? api.tests.stepImage(test.bundleId, test.id, stepId) : undefined,
+      recorded: compared ? api.tests.baselineImage(test.bundleId, test.id, baselineKey(shown.device, shown.osVersion), stepId)
+        : recorded ? api.tests.stepImage(test.bundleId, test.id, stepId) : undefined,
       played: shown && played ? api.tests.runImage(shown.bundleId, shown.testId, shown.id, stepId) : undefined,
+      screen: compared ? screen : undefined,
+      stepId,
       opener: e.currentTarget as HTMLElement,
     }
   }
@@ -279,6 +286,18 @@
   {/if}
 {/snippet}
 
+{#snippet screenRow(screen: ScreenResult | undefined, played: boolean, stepId: string, recorded: boolean)}
+  {@const line = screenLine(screen, !!shown?.screensPending && !screen && played)}
+  {#if line}
+    {#if screen && (screen.status === 'differs' || screen.status === 'newBaseline')}
+      <button class="screen {line.tone}" onclick={(e) => openViewer(e, stepId, recorded, played, screen)}>{t(line.key, { n: line.n ?? 0 })}</button>
+      {#if screen.status === 'differs' && screen.realApi}<p class="small muted no-api">{t('uitests.screenRealApi')}</p>{/if}
+    {:else}
+      <span class="screen {line.tone}">{t(line.key, { n: line.n ?? 0 })}</span>
+    {/if}
+  {/if}
+{/snippet}
+
 <div class="tl">
   {#if live}
     <div class="banner" role="status">
@@ -296,6 +315,10 @@
       <span class="pill {RUN_STATUS[shown.status].pill}">{RUN_STATUS[shown.status].text}</span>
       <span class="small muted">{t('uitests.runCounts', { passed: counts.passed, failed: counts.failed, unsettled: counts.unsettled })}</span>
       {#if launchNode === 'failed'}<span class="small err-text">{t('uitests.launchFailed')}</span>{/if}
+      {#if summary && (summary.screensMatch || summary.screensDiffer)}
+        <span class="small muted">{t('uitests.screensSummary', { match: summary.screensMatch ?? 0, differ: summary.screensDiffer ?? 0 })}</span>
+        {#if summary.screensDiffer}<button class="btn sm" onclick={() => u.accept()} disabled={u.busy || shown.status === 'running' || shown.screensPending}>{t('uitests.acceptAll')}</button>{/if}
+      {/if}
     </div>
     {#if mismatch}
       <div class="note warn">{t('uitests.deviceMismatch', { recorded: `${test.device} ${test.osVersion}`, played: `${shown.device} ${shown.osVersion}` })}</div>
@@ -347,6 +370,8 @@
             </div>
 
             {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
+
+            {@render screenRow(l?.screen, played, LAUNCH_ID, test.launchScreenshot)}
 
             {#if l && !failed}{@render traffic({ ...l, played: true })}{/if}
 
@@ -403,6 +428,8 @@
 
             {@render checkChips(step.id, step.checks ?? [], results, saved)}
 
+            {@render screenRow(result?.screen, !!result?.screenshot, step.id, step.screenshot)}
+
             {#if result && !failed}{@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}{/if}
 
             {#if saved}
@@ -451,7 +478,10 @@
 </div>
 
 {#if viewer}
-  <ShotViewer recorded={viewer.recorded} played={viewer.played} onclose={closeViewer} />
+  {@const v = viewer}
+  <ShotViewer recorded={v.recorded} played={v.played} spots={v.screen?.spots ?? []}
+              overlay={v.screen?.status === 'differs' && shown ? api.tests.overlayImage(shown.bundleId, shown.testId, shown.id, v.stepId) : undefined}
+              onAccept={v.screen?.status === 'differs' ? () => u.accept(v.stepId) : undefined} onclose={closeViewer} />
 {/if}
 
 <style>
@@ -468,6 +498,11 @@
 
   .run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .stale { margin: 0; }
+  .screen { align-self: flex-start; padding: 2px 8px; border: 0; border-radius: var(--radius-md); font-size: 12px; text-align: left; }
+  .screen.ok { background: var(--ok-bg); color: var(--ok-fg); }
+  .screen.warn { background: var(--warn-bg); color: var(--warn-fg); }
+  .screen.muted { background: transparent; padding-left: 0; color: var(--fg-3); }
+  button.screen { cursor: pointer; text-decoration: underline; }
 
   .rows { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
   .row {

@@ -275,4 +275,5 @@ export function isBackground(overrides: Record<string, boolean> | undefined, aut
 /** What the Host applies to a test without settings. */
 export const DEFAULT_SETTINGS: TestSettings = {
   stepTimeout: 10, quiet: 0.3, stableFor: 0.4, idleHorizon: 1.5, selectGap: 0.3, launchTimeout: 30, focusRecheck: 15, waitIgnore: [], mockEndpoints: [],
+  screenMaxDiffPercent: 0.1, screenMinSpotPercent: 0.002,
 }

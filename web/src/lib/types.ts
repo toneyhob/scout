@@ -205,6 +205,10 @@ export interface TestSettings {
   dataExcludeHosts?: string[]
   /** Query parameters left out when matching; empty means the Host's defaults. */
   volatileParams?: string[]
+  /** Most pixels (%) that may differ from the baseline before a screen counts as differing. */
+  screenMaxDiffPercent?: number
+  /** Smallest changed region (% of the screen) that counts as a spot. */
+  screenMinSpotPercent?: number
 }
 
 /** One recorded response as the data list shows it; `step` null is the app's launch. */
@@ -312,6 +316,38 @@ export interface RunLaunch {
   screenshot: boolean
   settled: boolean
   settleReason?: 'appBusy' | 'screenMoving'
+  screen?: ScreenResult
+}
+
+export type SpotKind = 'focusMoved' | 'moved' | 'missing' | 'appeared' | 'relabeled' | 'changed'
+
+/** One region of a screen that differs from its baseline. */
+export interface ScreenSpot {
+  /** Fractions 0..1 of the image, top-left origin. */
+  x: number
+  y: number
+  w: number
+  h: number
+  changedPercent: number
+  kind: SpotKind
+  a?: string
+  b?: string
+  /** Points, after minus before. */
+  dx?: number
+  dy?: number
+}
+
+export interface ScreenResult {
+  status: 'match' | 'differs' | 'skipped' | 'noBaseline' | 'newBaseline'
+  skip?: 'editedData' | 'renamed' | 'notPlayed'
+  diffPercent?: number
+  maskedPercent?: number
+  spots: ScreenSpot[]
+  sizeMismatch: boolean
+  /** The step used the real API, so its data may have changed by itself. */
+  realApi: boolean
+  /** "recording", or the id of the run the baseline came from. */
+  baseline?: string
 }
 
 export interface RunStep {
@@ -334,6 +370,9 @@ export interface RunStep {
   /** Why the step did not settle: the app stayed busy, or the screen kept moving. */
   settleReason?: 'appBusy' | 'screenMoving'
   api?: ApiDiff
+  screen?: ScreenResult
+  frameSettled?: boolean
+  frameCopied?: boolean
 }
 
 export interface RunSummary {
@@ -346,6 +385,8 @@ export interface RunSummary {
   unsettled: number
   /** A check on the opening screen failed; `failed` counts steps only. */
   launchFailed?: boolean
+  screensMatch?: number
+  screensDiffer?: number
 }
 
 export interface TestRun {
@@ -363,6 +404,8 @@ export interface TestRun {
   error?: string
   launch?: RunLaunch
   steps: RunStep[]
+  /** Screens are still being compared with their baselines. */
+  screensPending?: boolean
 }
 
 export type RunPhase = 'preparing' | 'launching' | 'playing'

@@ -47,7 +47,7 @@ class NetState {
     }
   }
 
-  private handle(msg: { t: string; rows?: Row[]; probes?: ProbeInfo[]; udid?: string; events?: AnaEvent[]; states?: AnaState[]; recording?: RecordingState | null; run?: RunProgress | null }) {
+  private handle(msg: { t: string; rows?: Row[]; probes?: ProbeInfo[]; udid?: string; events?: AnaEvent[]; states?: AnaState[]; recording?: RecordingState | null; run?: RunProgress | null; screens?: { testId: string; bundleId: string; runId: string } }) {
     switch (msg.t) {
       case 'snapshot':
         this.rows = msg.rows ?? []
@@ -80,6 +80,9 @@ class NetState {
         break
       case 'run':
         uitests.setRun(msg.run ?? null)
+        break
+      case 'runScreens':
+        if (msg.screens) uitests.runScreens(msg.screens.bundleId, msg.screens.testId, msg.screens.runId)
         break
       case 'probes':
         this.probes = msg.probes ?? []
