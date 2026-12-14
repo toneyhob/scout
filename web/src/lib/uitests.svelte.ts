@@ -33,6 +33,10 @@ class UITests {
   leadNote = $state('')
   /** Recorded responses of the open test. */
   dataCount = $state(0)
+  /** Screens of the open test with a baseline on its recording device; null until loaded. */
+  baselines = $state<string[] | null>(null)
+  /** Bumped when a screen pass or an accept may have changed the open test's recorded images. */
+  images = $state(0)
 
   private bundleId = ''
   private udid = ''
@@ -84,7 +88,20 @@ class UITests {
     this.runs = []
     this.report = null
     this.dataCount = 0
+    this.baselines = null
     this.loadDataCount()
+  }
+
+  /** Reloads which screens of the open test have a baseline. */
+  async loadBaselines() {
+    const t = this.current
+    if (!t) return
+    try {
+      const ids = await api.tests.baselines(t.bundleId, t.id)
+      if (this.current?.id === t.id) this.baselines = ids
+    } catch (e) {
+      this.error = message(e)
+    }
   }
 
   /** Recounts the open test's recorded responses. */
@@ -107,6 +124,7 @@ class UITests {
       const runs = await api.tests.runs(t.bundleId, t.id)
       if (this.current?.id !== t.id) return
       this.runs = runs
+      await this.loadBaselines()
       if (runs[0]) await this.openRun(runs[0].id)
       else this.report = null
     } catch (e) {
@@ -133,6 +151,8 @@ class UITests {
       if (this.report?.id === runId) await this.openRun(runId)
       const runs = await api.tests.runs(bundleId, testId)
       if (this.current?.id === testId) this.runs = runs
+      this.images++
+      await this.loadBaselines()
     } catch (e) {
       this.error = message(e)
     }
@@ -149,6 +169,7 @@ class UITests {
     try {
       const next = await api.tests.accept(t.bundleId, t.id, r.id, stepId)
       this.accepts++
+      this.loadBaselines()
       if (this.report?.id === next.id) this.report = next
       const runs = await api.tests.runs(t.bundleId, t.id)
       if (this.current?.id === t.id) this.runs = runs
@@ -362,7 +383,9 @@ class UITests {
       const bundleId = ended.bundleId
       api.tests.get(bundleId, ended.testId).then((t) => {
         if (this.current?.id === t.id) this.current = t
+        this.images++
         this.loadDataCount()
+        this.loadBaselines()
         return this.load(this.bundleId, this.udid)
       }).catch((e) => (this.error = message(e)))
     }

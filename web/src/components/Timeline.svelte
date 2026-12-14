@@ -6,7 +6,7 @@
   import { checkLine, failLine } from '../lib/addcheck'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
-  import { acceptable, anyAcceptable, baselineKey, screenLine, screenVersion, viewerMode } from '../lib/screen'
+  import { acceptable, anyAcceptable, baselineKey, readiness, screenLine, screenVersion, viewerMode } from '../lib/screen'
   import { joinRun, LAUNCH_ID, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
@@ -49,6 +49,7 @@
   const checkById = $derived(new Map<string, Check>([...test.launchChecks, ...test.steps.flatMap((x) => x.checks ?? [])].map((c) => [c.id, c])))
 
   const opening = $derived(openingRow(test))
+  const ready = $derived(live ? null : readiness(test, u.baselines, shown))
   /** The opening screen's node: its checks and settling in the shown run, or a plain node with no run. */
   const launchNode = $derived.by((): StepNode => {
     if (!shown) return 'number'
@@ -152,7 +153,7 @@
     viewer = {
       recorded: mode === 'compare' && shown
         ? api.tests.baselineImage(test.bundleId, test.id, baselineKey(shown.device, shown.osVersion), stepId, version)
-        : recorded && !mode ? api.tests.stepImage(test.bundleId, test.id, stepId) : undefined,
+        : recorded && !mode ? api.tests.stepImage(test.bundleId, test.id, stepId, u.images) : undefined,
       played: shown && played ? api.tests.runImage(shown.bundleId, shown.testId, shown.id, stepId) : undefined,
       playedOnly: mode === 'played',
       screen: mode ? screen : undefined,
@@ -316,6 +317,13 @@
     </div>
   {/if}
 
+  {#if ready && ready.total}
+    <p class="ready"><span class="pill {ready.missing.size ? 'neutral' : 'ok'} small">
+      {ready.missing.size ? t('uitests.screenSettingUp', { ready: ready.ready, total: ready.total })
+        : `✓ ${t('uitests.screenReady', { ready: ready.ready, total: ready.total })}`}
+    </span></p>
+  {/if}
+
   {#if shown && counts}
     <div class="run-meta">
       <span class="pill {RUN_STATUS[shown.status].pill}">{RUN_STATUS[shown.status].text}</span>
@@ -362,7 +370,7 @@
           {#if test.launchScreenshot || played}
             <button class="thumb" aria-label={t('uitests.viewShotShort')} title={t('uitests.viewShotShort')} onclick={(e) => openViewer(e, LAUNCH_ID, test.launchScreenshot, played)}>
               {#if test.launchScreenshot}
-                <img src={api.tests.stepImage(test.bundleId, test.id, LAUNCH_ID)} alt="" loading="lazy" />
+                <img src={api.tests.stepImage(test.bundleId, test.id, LAUNCH_ID, u.images)} alt="" loading="lazy" />
               {:else}
                 <span class="no-img">{t('uitests.shotNone')}</span>
               {/if}
@@ -375,6 +383,7 @@
             <div class="line">
               <span class="desc">{t('uitests.launchBucket')}</span>
               {#if launchNode === 'unsettled' && l}<span class="pill warn small">{settleLabel(l)}</span>{/if}
+              {#if ready?.missing.has(LAUNCH_ID)}<span class="pill neutral small">{t('uitests.noBaselineYet')}</span>{/if}
             </div>
 
             {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
@@ -418,7 +427,7 @@
           {#if hasShot}
             <button class="thumb" aria-label={t('uitests.viewShot', { n: i + 1 })} title={t('uitests.viewShotShort')} onclick={(e) => openViewer(e, step.id, step.screenshot, result?.screenshot)}>
               {#if step.screenshot}
-                <img src={api.tests.stepImage(test.bundleId, test.id, step.id)} alt="" loading="lazy" />
+                <img src={api.tests.stepImage(test.bundleId, test.id, step.id, u.images)} alt="" loading="lazy" />
               {:else}
                 <span class="no-img">{t('uitests.shotNone')}</span>
               {/if}
@@ -431,6 +440,7 @@
             <div class="line">
               <span class="mono desc">{node === 'number' ? '' : `#${i + 1} `}{describeStep(step)}</span>
               {#if node === 'skipped' || node === 'unsettled'}<span class="pill {node === 'skipped' ? 'neutral' : 'warn'} small">{node === 'unsettled' && result ? settleLabel(result) : nodeLabel(node)}</span>{/if}
+              {#if saved && ready?.missing.has(step.id)}<span class="pill neutral small">{t('uitests.noBaselineYet')}</span>{/if}
               {#if result?.durationMs != null}<span class="mono small muted dur">{duration(result.durationMs)}</span>{/if}
             </div>
 
@@ -505,6 +515,7 @@
   .btn.stop:hover:not(:disabled) { background: var(--surface); border-color: var(--err-fg); }
 
   .run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .ready { margin: 0; }
   .stale { margin: 0; }
   .screen { align-self: flex-start; padding: 2px 8px; border: 0; border-radius: var(--radius-md); font-size: 12px; text-align: left; }
   .screen.ok { background: var(--ok-bg); color: var(--ok-fg); }

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptable, anyAcceptable, baselineKey, screenLine, screenVersion, spotText, viewerMode } from '../src/lib/screen.ts'
-import type { RunStep, ScreenResult, ScreenSpot, TestRun } from '../src/lib/types.ts'
+import { acceptable, anyAcceptable, baselineKey, readiness, screenLine, screenVersion, spotText, viewerMode } from '../src/lib/screen.ts'
+import type { RunStep, ScreenResult, ScreenSpot, Step, TestRun, UITestCase } from '../src/lib/types.ts'
 
 const res = (over: Partial<ScreenResult>): ScreenResult => ({ status: 'match', spots: [], sizeMismatch: false, realApi: false, ...over })
 const spot = (over: Partial<ScreenSpot>): ScreenSpot => ({ x: 0, y: 0, w: 0.1, h: 0.1, changedPercent: 1, kind: 'changed', ...over })
@@ -79,4 +79,32 @@ test('screenVersion: changes with the baseline and with each accept', () => {
   assert.notEqual(a, screenVersion(res({ status: 'match', baseline: 'r-00000001' }), 0))
   assert.notEqual(a, screenVersion(res({ status: 'differs', baseline: 'recording' }), 1))
   assert.equal(a, screenVersion(res({ status: 'differs', baseline: 'recording' }), 0))
+})
+
+const rtest = (ids: string[], launch = true): UITestCase =>
+  ({ launchScreenshot: launch, steps: ids.map((id) => ({ id, screenshot: true }) as Step) }) as UITestCase
+const rrun = (skips: Record<string, ScreenResult['skip']>): TestRun =>
+  ({ steps: Object.entries(skips).map(([stepId, skip]) => ({ stepId, screen: res({ status: 'skipped', skip }) }) as RunStep) }) as TestRun
+
+test('readiness: counts the opening screen and steps that have a baseline', () => {
+  const r = readiness(rtest(['s1', 's2', 's3']), ['launch', 's2'], null)
+  assert.equal(r.ready, 2)
+  assert.equal(r.total, 4)
+  assert.deepEqual([...r.missing], ['s1', 's3'])
+})
+
+test('readiness: an old test has no opening screen to count', () => {
+  const r = readiness(rtest(['s1'], false), ['s1'], null)
+  assert.deepEqual({ ready: r.ready, total: r.total }, { ready: 1, total: 1 })
+})
+
+test('readiness: screens never compared (edited data, a renaming check) are left out', () => {
+  const r = readiness(rtest(['s1', 's2', 's3']), ['launch'], rrun({ s1: 'editedData', s2: 'renamed', s3: 'notPlayed' }))
+  assert.equal(r.total, 2)
+  assert.equal(r.ready, 1)
+  assert.deepEqual([...r.missing], ['s3'])
+})
+
+test('readiness: nothing to count without a list', () => {
+  assert.equal(readiness(rtest(['s1']), null, null), null)
 })

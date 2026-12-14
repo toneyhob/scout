@@ -96,6 +96,18 @@ struct ScreenPass: Sendable {
         var sameDeviceAsRecording: Bool
     }
 
+    /// The opening screen and steps, in order, that have a baseline on the test's own device and OS: an accepted or
+    /// seeded one, or the recording frame when it was taken settled.
+    func screensWithBaseline(_ test: UITestCase) -> [String] {
+        let key = store.baselineKey(device: test.device, osVersion: test.osVersion)
+        return ([LaunchScreen.id] + test.steps.map(\.id)).filter { id in
+            if let url = try? store.baselineURL(bundleId: test.bundleId, testId: test.id, key: key, stepId: id), exists(url) { return true }
+            guard (try? store.stepScreen(bundleId: test.bundleId, testId: test.id, stepId: id))?.settled == true,
+                  let url = try? store.stepImageURL(bundleId: test.bundleId, testId: test.id, stepId: id) else { return false }
+            return exists(url)
+        }
+    }
+
     private func context(_ run: TestRun, _ test: UITestCase) -> Context {
         let s = test.settings ?? TestSettings()
         let inputs = run.screenInputs ?? ScreenInputs(editedEndpoints: editedEndpoints(test), maxDiffPercent: s.screenMaxDiffPercent,

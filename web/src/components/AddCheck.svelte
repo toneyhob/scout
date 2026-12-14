@@ -177,7 +177,7 @@
     <div class="shot-col">
       {#if hasShot}
         <div class="shot">
-          <img src={host.tests.stepImage(bundleId, testId, stepId)} alt="" />
+          <img src={host.tests.stepImage(bundleId, testId, stepId, u.images)} alt="" />
           {#if box}<div class="hl" style="left: {box.left}%; top: {box.top}%; width: {box.width}%; height: {box.height}%"></div>{/if}
         </div>
         <div class="cap">{launch ? t('uitests.whenLaunch') : t('uitests.screenAfter', { n })}</div>

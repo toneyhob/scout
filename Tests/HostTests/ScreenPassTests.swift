@@ -244,6 +244,25 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "s1")), before)
     }
 
+    func testScreensWithABaselineOnTheRecordingDevice() async throws {
+        let t = try makeTest(steps: ["s1", "s2", "s3"])
+        try record(t, LaunchScreen.id, settled: false)
+        try record(t, "s1", settled: true)
+        try record(t, "s2", settled: false)
+        try record(t, "s3", settled: nil)
+        XCTAssertEqual(pass().screensWithBaseline(t), ["s1"])
+
+        // A run seeds the opening screen and s2; one on another device seeds nothing for the recording's device.
+        let run = makeRun(t, steps: [played("s2")], launch: RunLaunch(screenshot: true, settled: true))
+        try play(run, LaunchScreen.id)
+        try play(run, "s2")
+        _ = await pass().compare(run)
+        let other = makeRun(t, steps: [played("s3")], device: "Apple TV")
+        try play(other, "s3")
+        _ = await pass().compare(other)
+        XCTAssertEqual(pass().screensWithBaseline(t), [LaunchScreen.id, "s1", "s2"])
+    }
+
     func testOldTestFirstRunSeedsBaselines() async throws {
         // Recorded before M4: no `settled` flag on the recording, no baselines.
         let t = try makeTest(steps: ["s1", "s2"])

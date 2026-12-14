@@ -1,5 +1,5 @@
 import type { MessageKey } from './messages/index.ts'
-import type { ScreenResult, ScreenSpot, TestRun } from './types'
+import type { ScreenResult, ScreenSpot, TestRun, UITestCase } from './types'
 
 export interface ScreenLine {
   tone: 'ok' | 'warn' | 'muted'
@@ -59,3 +59,25 @@ export const anyAcceptable = (run: TestRun) => acceptable(run.launch?.screen) ||
 
 /** Cache key for a screen's baseline and overlay images: changes when its baseline does and after every accept. */
 export const screenVersion = (r: ScreenResult | undefined, accepts: number) => `${r?.baseline ?? ''}.${accepts}`
+
+export interface Readiness {
+  ready: number
+  total: number
+  /** Screens still waiting for a baseline, in timeline order. */
+  missing: Set<string>
+}
+
+/** How many of a test's screens (the opening screen, then each step with a screenshot) can be compared, from the ids
+ *  that have a baseline on the recording's device. Screens the shown run did not compare on purpose (edited data, a
+ *  check that renames) never get one, so they are left out. Null while the list is unknown. */
+export function readiness(test: UITestCase, withBaseline: string[] | null, run: TestRun | null | undefined): Readiness | null {
+  if (!withBaseline) return null
+  const never = new Set([run?.launch && { stepId: 'launch', screen: run.launch.screen }, ...(run?.steps ?? [])]
+    .filter((x) => x?.screen?.status === 'skipped' && (x.screen.skip === 'editedData' || x.screen.skip === 'renamed'))
+    .map((x) => x!.stepId))
+  const ids = [...(test.launchScreenshot ? ['launch'] : []), ...test.steps.filter((x) => x.screenshot).map((x) => x.id)]
+    .filter((id) => !never.has(id))
+  const have = new Set(withBaseline)
+  const missing = new Set(ids.filter((id) => !have.has(id)))
+  return { ready: ids.length - missing.size, total: ids.length, missing }
+}

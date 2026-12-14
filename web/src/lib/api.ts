@@ -46,8 +46,11 @@ export const api = {
     save: (t: UITestCase) =>
       request<void>(testPath(t.bundleId, t.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }),
     remove: (bundleId: string, id: string) => request<void>(testPath(bundleId, id), { method: 'DELETE' }),
-    /** Step ids are unique, so the URL never needs a cache buster. */
-    stepImage: (bundleId: string, id: string, stepId: string) => `${testPath(bundleId, id)}/steps/${enc(stepId)}`,
+    /** A screen pass can replace an unsettled recording image with a settled played one: `version` keeps the browser
+     *  from showing a cached one. */
+    stepImage: (bundleId: string, id: string, stepId: string, version = 0) => `${testPath(bundleId, id)}/steps/${enc(stepId)}?v=${version}`,
+    /** The opening screen and steps that have a baseline on the device and OS the test was recorded on. */
+    baselines: (bundleId: string, id: string) => request<{ ids: string[] }>(`${testPath(bundleId, id)}/baselines`).then((r) => r.ids),
     stepScreen: (bundleId: string, id: string, stepId: string) => request<StepScreen>(`${testPath(bundleId, id)}/steps/${enc(stepId)}/screen`),
     /** Newest first. */
     runs: (bundleId: string, id: string) => request<{ items: RunSummary[] }>(`${testPath(bundleId, id)}/runs`).then((r) => r.items),

@@ -246,6 +246,9 @@ private func pngResponse(_ data: Data) -> Response {
     return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
 }
 
+/// Screens of a test that have a baseline on the device and OS it was recorded on.
+struct ScreenBaselines: Codable, Sendable, ResponseEncodable { var ids: [String] }
+
 struct AcceptRequest: Decodable { var stepId: String? }
 
 /// The step an accept request names; nil (accept all) only for an empty body or one without `stepId`.
@@ -659,6 +662,11 @@ enum Server {
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             let key = try ctx.parameters.require("key"), stepId = try ctx.parameters.require("stepId")
             return pngResponse(try screenImageData(baselineOf: store, bundleId: bundleId, testId: id, key: key, stepId: stepId))
+        }
+        api.get("tests/:bundleId/:id/baselines") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let test = try await mapTestError { try store.load(bundleId: bundleId, id: id) }
+            return ScreenBaselines(ids: pass.screensWithBaseline(test))
         }
         api.post("tests/:bundleId/:id/runs/:runId/accept") { req, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
