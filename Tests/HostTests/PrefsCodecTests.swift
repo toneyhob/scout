@@ -65,4 +65,20 @@ final class PrefsCodecTests: XCTestCase {
         XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["dict": "[]"], delete: []), toPlist: src))
         XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["d": "yesterday"], delete: []), toPlist: src))
     }
+
+    func testNullNonFiniteAndHugeIntegersAreRefusedCleanly() throws {
+        let src = try plist(["arr": [1], "dict": ["k": 1], "nan": [Double.nan], "i": 1])
+        XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["arr": "[null]"], delete: []), toPlist: src)) {
+            XCTAssertTrue($0 is PrefsError)
+        }
+        XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["dict": "{\"a\":null}"], delete: []), toPlist: src)) {
+            XCTAssertTrue($0 is PrefsError)
+        }
+        XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["i": "99999999999999999999"], delete: []), toPlist: src)) {
+            XCTAssertEqual("\($0)", "i is too large")
+        }
+        XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["nan": "[1]"], delete: []), toPlist: src))
+        let e = try PrefsCodec.entries(fromPlist: src).first { $0.key == "nan" }
+        XCTAssertEqual(e?.editable, false); XCTAssertNil(e?.json)
+    }
 }

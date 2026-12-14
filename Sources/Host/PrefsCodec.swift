@@ -81,7 +81,7 @@ enum PrefsCodec {
 
     private static func prettyJSON(_ obj: Any) -> String? {
         let opts: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .fragmentsAllowed]
-        guard let d = try? JSONSerialization.data(withJSONObject: obj, options: opts) else { return nil }
+        guard JSONSerialization.isValidJSONObject(obj), let d = try? JSONSerialization.data(withJSONObject: obj, options: opts) else { return nil }
         return String(decoding: d, as: UTF8.self)
     }
 
@@ -104,7 +104,7 @@ enum PrefsCodec {
             e.size = d.count
             if let obj = jsonContainer(d) { e.json = prettyJSON(obj) } else { e.editable = false }
         case .array, .dict:
-            if containsBinary(value) { e.editable = false } else { e.json = prettyJSON(value) }
+            if !containsBinary(value), let j = prettyJSON(value) { e.json = j } else { e.editable = false }
         }
         return e
     }
@@ -115,9 +115,10 @@ enum PrefsCodec {
         case .string:
             return text
         case .integer:
-            guard text.range(of: #"^-?\d+$"#, options: .regularExpression) != nil, let n = Int(text) else {
+            guard text.range(of: #"^-?\d+$"#, options: .regularExpression) != nil else {
                 throw PrefsError.invalid(key: key, reason: "isn't a whole number")
             }
+            guard let n = Int(text) else { throw PrefsError.invalid(key: key, reason: "is too large") }
             return NSNumber(value: n)
         case .real:
             guard let d = Double(text), d.isFinite else { throw PrefsError.invalid(key: key, reason: "isn't a number") }
@@ -137,8 +138,12 @@ enum PrefsCodec {
             let obj = try parseJSON(key: key, text: text, like: .array, orObject: true)
             return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
         case .array, .dict:
-            if containsBinary(old) { throw PrefsError.notEditable(key) }
-            return try parseJSON(key: key, text: text, like: type, orObject: false)
+            if containsBinary(old) || !JSONSerialization.isValidJSONObject(old) { throw PrefsError.notEditable(key) }
+            let obj = try parseJSON(key: key, text: text, like: type, orObject: false)
+            guard PropertyListSerialization.propertyList(obj, isValidFor: .xml) else {
+                throw PrefsError.invalid(key: key, reason: "can't hold null")
+            }
+            return obj
         }
     }
 
