@@ -6,13 +6,15 @@
   import type { PrefEntry } from '../lib/types'
   import Icon from './Icon.svelte'
 
-  let { entry, staged, deleted, revealed, onedit, ondelete, onundelete, ontoggle, onclose }: {
+  let { entry, staged, deleted, revealed, onedit, onvalid, ondelete, onundelete, ontoggle, onclose }: {
     entry: PrefEntry
     /** The staged new text of this key, if any. */
     staged: string | undefined
     deleted: boolean
     revealed: boolean
     onedit: (text: string) => void
+    /** Whether the editor holds text that can be saved; Save waits until it does. */
+    onvalid: (ok: boolean) => void
     ondelete: () => void
     onundelete: () => void
     ontoggle: () => void
@@ -32,8 +34,11 @@
   function input(text: string) {
     draft = text
     error = checkEdit(entry, text) as MessageKey | null
+    onvalid(!error)
     if (!error) onedit(text)
   }
+  // Leaving the pane drops the unsaved draft, so it no longer blocks Save.
+  $effect(() => () => onvalid(true))
 </script>
 
 <section class="detail" aria-label={entry.key}>
@@ -59,7 +64,11 @@
       <p class="small muted">{t('storage.hidden')}</p>
     {:else if !entry.editable}
       <p class="small muted">{t('storage.readOnly')}</p>
-      <pre class="code">{original}</pre>
+      {#if entry.type === 'data' && entry.json == null}
+        <p class="small mono">{t('storage.binary', { n: entry.size ?? 0 })}</p>
+      {:else}
+        <pre class="code">{original}</pre>
+      {/if}
     {:else}
       {#if json}
         <textarea class="field mono area" aria-label={t('storage.value')} aria-invalid={error != null} spellcheck="false" value={draft}

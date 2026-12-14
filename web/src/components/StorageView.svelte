@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
   import { isSdkKey, isSecretKey } from '../lib/prefs'
@@ -25,6 +25,9 @@
   let staged = $state<Record<string, PrefChange>>({})
   let saving = $state(false)
   let saveError = $state('')
+  /** The key whose editor holds text that can't be saved; Save waits for it. */
+  let invalidKey = $state<string | null>(null)
+  let sdkOpen = $state(false)
   /** Bumped on every reload so the detail pane rebuilds its editor from the fresh values. */
   let gen = $state(0)
   let loadId = 0
@@ -33,7 +36,8 @@
   const change = $derived(staged[fileId])
   const count = $derived(change ? Object.keys(change.set).length + change.delete.length : 0)
   const busyTest = $derived(!!uitests.recording || !!uitests.run)
-  const canSave = $derived(!!udid && !!bundleId && !busyTest && !saving)
+  const canSave = $derived(!!udid && !!bundleId && !busyTest && !saving && invalidKey == null)
+  const rkey = (key: string) => `${fileId}:${key}`
 
   const matching = $derived.by(() => {
     const q = search.toLowerCase()
@@ -41,10 +45,13 @@
   })
   const appKeys = $derived(matching.filter((e) => !isSdkKey(e.key)))
   const sdkKeys = $derived(matching.filter((e) => isSdkKey(e.key)))
+  /** The rows on screen in order, for the arrow keys; SDK keys only while their group is open. */
+  const navRows = $derived(sdkOpen ? [...appKeys, ...sdkKeys] : appKeys)
+  const rowId = (key: string) => `pref-row-${navRows.findIndex((e) => e.key === key)}`
   const selected = $derived(entries.find((e) => e.key === selectedKey))
 
   function shortValue(e: PrefEntry): string {
-    if (isSecretKey(e.key) && !revealed[e.key]) return '••••'
+    if (isSecretKey(e.key) && !revealed[rkey(e.key)]) return '••••'
     const edited = change?.set[e.key]
     const text = edited ?? textOf(e)
     if (edited === undefined && e.type === 'data' && e.json == null) return t('storage.bytes', { n: e.size ?? 0 })
@@ -132,7 +139,7 @@
         return
       }
       prev = next
-      void load(false)
+      void load(true)
     })
   })
 
@@ -184,17 +191,18 @@
 
   async function save() {
     if (!canSave || !change) return
+    const saveFile = fileId
     const body = $state.snapshot(change)
     saving = true
     saveError = ''
     try {
-      await api.prefs.save(udid, bundleId, fileId, body)
+      await api.prefs.save(udid, bundleId, saveFile, body)
     } catch (e) {
       saveError = e instanceof Error ? e.message : String(e)
       saving = false
       return
     }
-    delete staged[fileId]
+    delete staged[saveFile]
     try {
       await api.launch({ udid, bundleId, clear: session.clearOnLaunch, firebaseDebug: session.firebaseDebug })
     } catch (e) {
@@ -202,6 +210,18 @@
     }
     saving = false
     await loadEntries()
+  }
+
+  function onlistkey(e: KeyboardEvent) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    // Under the narrow detail overlay the list is inert; it must not change the selection.
+    if ((e.currentTarget as HTMLElement).closest('[inert]')) return
+    e.preventDefault()
+    const i = navRows.findIndex((r) => r.key === selectedKey)
+    const next = navRows[Math.min(navRows.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))]
+    if (!next) return
+    selectedKey = next.key
+    tick().then(() => document.getElementById(rowId(next.key))?.scrollIntoView({ block: 'nearest' }))
   }
 
   let view = $state<DOMRectReadOnly>()
@@ -217,11 +237,11 @@
 
 {#snippet row(e: PrefEntry)}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div class="row item" class:selected={e.key === selectedKey} class:gone={isDeleted(e.key)} role="row" tabindex="-1"
+  <div id={rowId(e.key)} class="row item" class:selected={e.key === selectedKey} class:gone={isDeleted(e.key)} role="row" tabindex="-1"
        aria-selected={e.key === selectedKey} onclick={() => (selectedKey = selectedKey === e.key ? null : e.key)}>
     <span class="mono key" title={e.key}>{e.key}</span>
     <span class="chip mono">{e.type}</span>
-    <span class="mono val" title={isSecretKey(e.key) && !revealed[e.key] ? '' : shortValue(e)}>{shortValue(e)}</span>
+    <span class="mono val" title={isSecretKey(e.key) && !revealed[rkey(e.key)] ? '' : shortValue(e)}>{shortValue(e)}</span>
     {#if isDeleted(e.key)}<span class="tag del">{t('storage.deleted')}</span>
     {:else if change && e.key in change.set}<span class="tag">{t('storage.edited')}</span>{/if}
   </div>
@@ -229,22 +249,24 @@
 
 <div class="st cols-area" bind:contentRect={view}>
   <div class="tbar">
-    <select class="field file" aria-label={t('storage.file')} value={fileId} onchange={pickFile} disabled={!files.length}>
+    <select class="field file" aria-label={t('storage.file')} value={fileId} onchange={pickFile} disabled={!files.length || saving}>
       {#each files as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
     </select>
     <label class="search">
       <Icon name="search" size={16} />
       <input class="field" type="search" placeholder={t('storage.search')} aria-label={t('storage.search')} bind:value={search} />
     </label>
-    <button class="btn sm" onclick={refresh} disabled={!udid || !bundleId || loading}>{t('storage.refresh')}</button>
+    <button class="btn sm" onclick={refresh} disabled={!udid || !bundleId || loading || saving}>{t('storage.refresh')}</button>
   </div>
 
   <div class="cols">
     <div class="col-main" inert={narrow && selected != null}>
       <div class="row head" role="row">
-        <span role="columnheader">Key</span><span role="columnheader">{t('storage.type')}</span><span role="columnheader">{t('storage.value')}</span>
+        <span role="columnheader">{t('storage.key')}</span><span role="columnheader">{t('storage.type')}</span><span role="columnheader">{t('storage.value')}</span>
       </div>
-      <div class="rows" role="grid" aria-label={t('storage.listLabel')}>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="rows" role="grid" tabindex="0" onkeydown={onlistkey} aria-activedescendant={selectedKey ? rowId(selectedKey) : undefined}
+           aria-label={t('storage.listLabel')}>
         {#if error}
           <p class="note err" role="alert">{error}</p>
         {:else if loading && !entries.length}
@@ -254,7 +276,7 @@
         {:else}
           {#each appKeys as e (e.key)}{@render row(e)}{/each}
           {#if sdkKeys.length}
-            <details class="sdk">
+            <details class="sdk" open={sdkOpen} ontoggle={(e) => (sdkOpen = e.currentTarget.open)}>
               <summary>{t('storage.sdkKeys', { n: sdkKeys.length })}</summary>
               {#each sdkKeys as e (e.key)}{@render row(e)}{/each}
             </details>
@@ -266,9 +288,9 @@
     {#if selected}
       <div class="col-detail">
         {#key `${selected.key}:${gen}`}
-          <PrefDetail entry={selected} staged={change?.set[selected.key]} deleted={isDeleted(selected.key)} revealed={!!revealed[selected.key]}
-                      onedit={(text) => edit(selected, text)} ondelete={() => remove(selected)} onundelete={() => undelete(selected)}
-                      ontoggle={() => (revealed[selected.key] = !revealed[selected.key])} onclose={() => (selectedKey = null)} />
+          <PrefDetail entry={selected} staged={change?.set[selected.key]} deleted={isDeleted(selected.key)} revealed={!!revealed[rkey(selected.key)]}
+                      onedit={(text) => edit(selected, text)} onvalid={(ok) => { const k = selected.key; if (ok) { if (invalidKey === k) invalidKey = null } else invalidKey = k }} ondelete={() => remove(selected)} onundelete={() => undelete(selected)}
+                      ontoggle={() => (revealed[rkey(selected.key)] = !revealed[rkey(selected.key)])} onclose={() => (selectedKey = null)} />
         {/key}
       </div>
     {/if}
@@ -277,6 +299,7 @@
   {#if count > 0 || saveError}
     <div class="bar">
       {#if count > 0}<strong>{t('storage.changes', { n: count })}</strong>{/if}
+      {#if invalidKey && count > 0}<span class="msg" role="alert">{t('storage.fixFirst', { key: invalidKey })}</span>{/if}
       {#if saveError}<span class="msg" role="alert">{saveError}</span>{/if}
       <span class="spacer"></span>
       {#if count > 0}
@@ -285,7 +308,7 @@
           {t(saving ? 'storage.saving' : 'storage.save')}
         </button>
       {:else}
-        <button class="btn sm" onclick={() => (saveError = '')}>{t('storage.closeDetail')}</button>
+        <button class="btn sm" onclick={() => (saveError = '')}>{t('storage.dismiss')}</button>
       {/if}
     </div>
   {/if}
