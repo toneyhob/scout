@@ -50,6 +50,12 @@
 
   const opening = $derived(openingRow(test))
   const ready = $derived(live ? null : readiness(test, u.baselines, shown))
+  /** The screens still missing a baseline, named as the timeline numbers them; the first five, then "…". */
+  const missingText = $derived.by(() => {
+    if (!ready) return ''
+    const names = [...ready.missing].map((id) => id === LAUNCH_ID ? t('uitests.openingShort') : `#${test.steps.findIndex((x) => x.id === id) + 1}`)
+    return names.length > 5 ? `${names.slice(0, 5).join(', ')}, …` : names.join(', ')
+  })
   /** The opening screen's node: its checks and settling in the shown run, or a plain node with no run. */
   const launchNode = $derived.by((): StepNode => {
     if (!shown) return 'number'
@@ -318,10 +324,15 @@
   {/if}
 
   {#if ready && ready.total}
-    <p class="ready"><span class="pill {ready.missing.size ? 'neutral' : 'ok'} small">
-      {ready.missing.size ? t('uitests.screenSettingUp', { ready: ready.ready, total: ready.total })
-        : `✓ ${t('uitests.screenReady', { ready: ready.ready, total: ready.total })}`}
-    </span></p>
+    {@const done = !ready.missing.size}
+    <section class="ready" class:done role="status">
+      <span class="ready-icon" aria-hidden="true">{done ? '✓' : `${ready.ready}/${ready.total}`}</span>
+      <div class="ready-text">
+        <strong>{done ? t('uitests.readyTitle') : t('uitests.settingUpTitle', { ready: ready.ready, total: ready.total })}</strong>
+        <span class="ready-bar" aria-hidden="true"><span style="width: {(ready.ready / ready.total) * 100}%"></span></span>
+        <span class="small">{done ? t('uitests.readyBody', { total: ready.total }) : t('uitests.settingUpBody', { list: missingText })}</span>
+      </div>
+    </section>
   {/if}
 
   {#if shown && counts}
@@ -515,7 +526,21 @@
   .btn.stop:hover:not(:disabled) { background: var(--surface); border-color: var(--err-fg); }
 
   .run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .ready { margin: 0; }
+  .ready {
+    display: flex; align-items: center; gap: 14px; padding: 12px 16px;
+    border: 1px solid var(--accent-fg); border-radius: 10px; background: var(--accent-soft); color: var(--text-1);
+  }
+  .ready.done { border-color: var(--ok-fg); background: var(--ok-bg); }
+  .ready-icon {
+    flex: none; display: grid; place-items: center; min-width: 44px; height: 44px; padding: 0 6px; border-radius: 22px;
+    background: var(--accent-fg); color: var(--surface); font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums;
+  }
+  .ready.done .ready-icon { background: var(--ok-fg); font-size: 20px; }
+  .ready-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+  .ready-text strong { font-size: 15px; }
+  .ready-bar { display: block; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+  .ready-bar > span { display: block; height: 100%; background: var(--accent-fg); }
+  .ready.done .ready-bar > span { background: var(--ok-fg); }
   .stale { margin: 0; }
   .screen { align-self: flex-start; padding: 2px 8px; border: 0; border-radius: var(--radius-md); font-size: 12px; text-align: left; }
   .screen.ok { background: var(--ok-bg); color: var(--ok-fg); }
