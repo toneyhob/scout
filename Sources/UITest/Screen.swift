@@ -72,16 +72,19 @@ public struct ScreenInputs: Codable, Sendable, Equatable {
 /// Decides whether a step's screen is left out of the comparison with its baseline.
 public enum ScreenSkip {
     /// `stepRequests` are already the step's window. `frame` is whether the step has a frame; `copied` whether that
-    /// frame was copied from the recording instead of captured.
+    /// frame is not the step's own. `previous` is the recorded snapshot of the screen `checksBefore` ran on, `recorded`
+    /// the step's own.
     public static func reason(stepRequests: [RunRequest], editedEndpoints: Set<String>, checksBefore: [Check],
-                              ownChecks: [Check], recorded: AXSnapshot?, frame: Bool, copied: Bool) -> ScreenSkipReason? {
+                              ownChecks: [Check], previous: AXSnapshot?, recorded: AXSnapshot?, frame: Bool,
+                              copied: Bool) -> ScreenSkipReason? {
         if !frame || copied { return .notPlayed }
-        if stepRequests.contains(where: {
-            editedEndpoints.contains(Endpoint.key(method: $0.method ?? "", host: $0.host ?? "", path: $0.path ?? "", op: $0.op))
-        }) { return .editedData }
-        if checksBefore.contains(where: {
-            guard $0.kind == .textIs, let label = $0.element?.label, let text = $0.text, !text.isEmpty else { return false }
-            return label != text
+        if stepRequests.contains(where: { editedEndpoints.contains($0.endpoint) }) { return .editedData }
+        if checksBefore.contains(where: { c in
+            guard c.kind == .textIs, let element = c.element, let label = element.label, let want = c.text,
+                  !want.isEmpty else { return false }
+            // The text the recording showed there (value first); without it, the element's label.
+            if let previous, let n = node(for: element, in: previous.nodes) { return text(of: n) != want }
+            return label != want
         }) { return .renamed }
         if let recorded, ownChecks.contains(where: { c in
             guard c.kind == .textIs, let want = c.text, !want.isEmpty, let element = c.element,

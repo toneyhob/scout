@@ -153,6 +153,39 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertTrue(r.realApi)
     }
 
+    func testBackgroundRequestWithoutMethodIsNotRealApi() async throws {
+        var t = try makeTest(steps: ["s1"])
+        var settings = TestSettings()
+        settings.backgroundOverrides = ["GET example.com/ping": true]
+        t.settings = settings
+        try store.save(t)
+        try record(t, "s1", settled: true)
+        let req = RunRequest(method: nil, host: "example.com", path: "/ping", served: false)
+        let run = makeRun(t, steps: [played("s1", requests: [req])])
+        try play(run, "s1")
+
+        let out = await pass().compare(run)
+        let r = try XCTUnwrap(out.steps[0].screen)
+        XCTAssertEqual(r.status, .match)
+        XCTAssertFalse(r.realApi)
+    }
+
+    func testValuedCheckBeforeIsComparedWithPreviousScreen() async throws {
+        // s1's check reads the value of "Price"; s1's recorded screen showed that value, so s2 is no rename.
+        let price = StepTarget(label: "Price", frame: Rect(x: 0, y: 0, w: 100, h: 40))
+        let t = try makeTest(steps: ["s1", "s2"], checks: [
+            "s1": [Check(id: "c-00000001", kind: .textIs, element: price, text: "100 THB")]])
+        let node = AXNode(label: "Price", value: "100 THB", identifier: nil, traits: 0, frame: price.frame)
+        try record(t, "s1", settled: true, snapshot: AXSnapshot(nodes: [node], focus: nil))
+        try record(t, "s2", settled: true)
+        let run = makeRun(t, steps: [played("s1"), played("s2")])
+        try play(run, "s1")
+        try play(run, "s2")
+
+        let out = await pass().compare(run)
+        XCTAssertEqual(out.steps.map { $0.screen?.status }, [.match, .match])
+    }
+
     func testUnsettledRecordingFrameIsNotABaseline() async throws {
         let t = try makeTest(steps: ["s1"])
         try record(t, "s1", settled: false)
@@ -255,6 +288,23 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertEqual(r.skip, .notPlayed)
     }
 
+    func testFailedStepFrameIsNotItsOwn() async throws {
+        // The focus check of s2 failed: its frame is the screen s1 left, marked as not its own.
+        let t = try makeTest(steps: ["s1", "s2"])
+        let run = makeRun(t, steps: [played("s1", copied: true), played("s2", copied: true)], status: .failed)
+        try play(run, "s1")
+        try play(run, "s2")
+
+        let out = await pass().compare(run)
+        XCTAssertEqual(out.steps.map { $0.screen?.skip }, [.notPlayed, .notPlayed])
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key(), stepId: "s2").path))
+        do {
+            _ = try await pass().accept(run: out, stepId: "s2")
+            XCTFail("expected noFrame")
+        } catch ScreenPassError.noFrame {}
+    }
+
     func testLaunchScreenMatches() async throws {
         let t = try makeTest(steps: [])
         try record(t, LaunchScreen.id, squares: [square], settled: true)
@@ -284,6 +334,28 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertEqual(saved, out)
         let runs = await seen.runs
         XCTAssertEqual(runs, [out])
+    }
+
+    func testResumePendingComparesRunsLeftPending() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        let left = makeRun(t, steps: [played("s1")])
+        try play(left, "s1")
+        try store.saveRun(left)
+        var done = makeRun(t, steps: [played("s1")])
+        done.screensPending = false
+        try play(done, "s1")
+        try store.saveRun(done)
+        let skipped = makeRun(t, steps: [played("s1")])
+        try store.saveRun(skipped)
+
+        let out = await pass().resumePending(skip: { $0.id == skipped.id })
+        XCTAssertEqual(out.map(\.id), [left.id])
+        let saved = try store.loadRun(bundleId: bundle, testId: t.id, runId: left.id)
+        XCTAssertFalse(saved.screensPending)
+        XCTAssertEqual(saved.steps[0].screen?.status, .match)
+        XCTAssertNil(try store.loadRun(bundleId: bundle, testId: t.id, runId: done.id).steps[0].screen)
+        XCTAssertTrue(try store.loadRun(bundleId: bundle, testId: t.id, runId: skipped.id).screensPending)
     }
 
     // MARK: - Accept
@@ -346,6 +418,22 @@ final class ScreenPassTests: XCTestCase {
         let out = try await p.acceptAll(run: compared)
         XCTAssertEqual(out.steps.map { $0.screen?.status }, [.match, .match, .match])
         XCTAssertEqual(out.steps.map { $0.screen?.baseline }, [run.id, "recording", run.id])
+    }
+
+    func testAcceptAllSkipsStepsDeletedFromTest() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        let run = makeRun(t, steps: [played("s1"), played("gone")])
+        try play(run, "s1", squares: [square])
+        try play(run, "gone")
+        var compared = await pass().compare(run)
+        XCTAssertEqual(compared.steps[0].screen?.status, .differs)
+        // A step deleted from the test after the run kept its differing result.
+        compared.steps[1].screen = ScreenResult(status: .differs)
+
+        let out = try await pass().acceptAll(run: compared)
+        XCTAssertEqual(out.steps[0].screen?.status, .match)
+        XCTAssertEqual(out.steps[0].screen?.baseline, run.id)
     }
 }
 

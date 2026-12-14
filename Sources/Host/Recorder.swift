@@ -290,8 +290,9 @@ actor Recorder {
             // A re-record that recorded nothing replaces nothing.
             if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
             if let launchScreen {
-                // A new launch screen (a recording from step 1) makes the launch's baselines stale.
-                try store.dropBaselines(bundleId: final.bundleId, testId: final.testId, stepId: LaunchScreen.id)
+                // A new launch screen (a recording from step 1) makes the launch's baselines stale. Failing to drop
+                // them must not lose the recording.
+                try? store.dropBaselines(bundleId: final.bundleId, testId: final.testId, stepId: LaunchScreen.id)
                 try store.saveLaunchScreen(launchScreen, bundleId: final.bundleId, testId: final.testId)
                 test.launchScreenshot = launchShot
             }

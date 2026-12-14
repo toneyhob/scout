@@ -709,6 +709,24 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(ApiCompare.baseline(launch: launch, steps: [], overrides: [:]).launch?.cut, true)
     }
 
+    func testBaselineIndexWriteErrorDoesNotFailSave() async throws {
+        try allowLaunchSettle()
+        // A launch baseline whose index cannot be rewritten: its folder is read-only.
+        let key = store.baselineKey(device: "Apple TV", osVersion: "18.0")
+        try store.saveBaselineIndex([LaunchScreen.id: BaselineInfo(source: "r-00000001", at: 1)],
+                                    bundleId: bundle, testId: test.id, key: key)
+        let dir = try store.baselineURL(bundleId: bundle, testId: test.id, key: key, stepId: LaunchScreen.id)
+            .deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.count, 1)
+        XCTAssertNotNil(store.launchScreen(bundleId: bundle, testId: test.id))
+    }
+
     func testFirstPressCutsLaunchSettleShort() async throws {
         try allowLaunchSettle()
         screens.inFlight = 1

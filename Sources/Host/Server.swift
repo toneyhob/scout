@@ -325,6 +325,9 @@ enum Server {
             guard let p = await runner.progress else { return false }
             return p.bundleId == bundleId && p.queue.contains(id)
         }
+        // Runs saved before SCOUT quit mid-queue still wait for their screen pass; finish them off the request path.
+        let resume = Task { await pass.resumePending(skip: { await isQueued(bundleId: $0.bundleId, id: $0.testId) }) }
+        defer { resume.cancel() }
 
         let router = Router(context: BasicWebSocketRequestContext.self)
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))

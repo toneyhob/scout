@@ -355,6 +355,22 @@ struct TestStore: Sendable {
             .sorted { $0.startedAt > $1.startedAt }
     }
 
+    /// Stored runs of every test whose screens were never compared (SCOUT quit before the pass ran).
+    func pendingScreenRuns() -> [TestRun] {
+        let fm = FileManager.default
+        let bundles = (try? fm.contentsOfDirectory(atPath: root.appendingPathComponent("tests").path)) ?? []
+        return bundles.flatMap { b -> [TestRun] in
+            let tests = (try? fm.contentsOfDirectory(atPath: bundleDir(b).path)) ?? []
+            return tests.flatMap { t -> [TestRun] in
+                guard let dir = try? testDir(b, t).appendingPathComponent("runs") else { return [] }
+                let ids = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+                return ids.compactMap { id in
+                    (try? loadRun(bundleId: b, testId: t, runId: id)).flatMap { $0.screensPending ? $0 : nil }
+                }
+            }
+        }
+    }
+
     func runImageURL(bundleId: String, testId: String, runId: String, stepId: String) throws -> URL {
         guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
         return try runDir(bundleId, testId, runId).appendingPathComponent("steps")

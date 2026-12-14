@@ -374,9 +374,11 @@ actor Runner {
             if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
                 deferred = i
             } else {
-                // A failed focus check or press has not settled yet: take the screen it failed on.
+                // A failed focus check or press has not settled yet: take the screen it failed on. That screen is
+                // the one before the press, not this step's, so it is never compared or made a baseline.
                 if capture, result.settledAt == nil {
                     result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s).image
+                    if result.screenshot { result.frameCopied = true }
                 }
                 let shown = capture ? await saveSnapshot(run, test, stepId: step.id, read: checkSnapshot, udid: udid) : nil
                 if let d = deferred {

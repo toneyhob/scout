@@ -447,7 +447,7 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var api: ApiDiff?
     /// Whether the frame of this step was settled; nil means the same as `settled`.
     public var frameSettled: Bool?
-    /// The frame was copied from the previous step's instead of captured.
+    /// The frame is not this step's own: copied from another step's, or the screen its focus check or press failed on.
     public var frameCopied: Bool = false
     public var screen: ScreenResult?
 

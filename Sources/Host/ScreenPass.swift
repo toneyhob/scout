@@ -27,7 +27,7 @@ struct ScreenPass: Sendable {
             if var launch = run.launch {
                 launch.screen = screen(LaunchScreen.id, run: run, ctx: ctx, frame: launch.screenshot, copied: false,
                                        settled: launch.settled, requests: launch.requests, checksBefore: [],
-                                       ownChecks: test.launchChecks)
+                                       previousId: nil, ownChecks: test.launchChecks)
                 run.launch = launch
             }
             let checks = Dictionary(test.steps.map { ($0.id, $0.checks) }, uniquingKeysWith: { a, _ in a })
@@ -35,20 +35,31 @@ struct ScreenPass: Sendable {
             for i in run.steps.indices {
                 let s = run.steps[i]
                 let before: [Check]
+                let previousId: String?
                 if let at = order.firstIndex(of: s.stepId) {
                     before = at == 0 ? test.launchChecks : test.steps[at - 1].checks
+                    previousId = at == 0 ? LaunchScreen.id : order[at - 1]
                 } else {
                     before = []
+                    previousId = nil
                 }
                 run.steps[i].screen = screen(s.stepId, run: run, ctx: ctx, frame: s.screenshot, copied: s.frameCopied,
                                              settled: s.frameSettled ?? s.settled, requests: s.requests,
-                                             checksBefore: before, ownChecks: checks[s.stepId] ?? [])
+                                             checksBefore: before, previousId: previousId, ownChecks: checks[s.stepId] ?? [])
             }
         }
         run.screensPending = false
         try? store.saveRun(run)
         await onRun(run)
         return run
+    }
+
+    /// Compares every stored run left with `screensPending`, except those `skip` names. Returns the compared runs.
+    @discardableResult
+    func resumePending(skip: @Sendable (TestRun) async -> Bool = { _ in false }) async -> [TestRun] {
+        var done: [TestRun] = []
+        for run in store.pendingScreenRuns() where !(await skip(run)) { done.append(await compare(run)) }
+        return done
     }
 
     /// Makes the played frame of `stepId` the baseline for the run's device and OS, then compares the run again.
@@ -58,11 +69,14 @@ struct ScreenPass: Sendable {
         return await compare(run)
     }
 
-    /// Accepts every screen that differs or has no baseline, then compares once.
+    /// Accepts every screen that differs or has no baseline, then compares once. Steps deleted from the test since
+    /// the run are left out.
     func acceptAll(run: TestRun) async throws -> TestRun {
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
         let wanted: Set<ScreenStatus> = [.differs, .noBaseline]
-        var ids = run.steps.filter { $0.screen.map { wanted.contains($0.status) } ?? false }.map(\.stepId)
+        let inTest = Set(test.steps.map(\.id))
+        var ids = run.steps.filter { inTest.contains($0.stepId) && ($0.screen.map { wanted.contains($0.status) } ?? false) }
+            .map(\.stepId)
         if let s = run.launch?.screen, wanted.contains(s.status) { ids.insert(LaunchScreen.id, at: 0) }
         for id in ids { try copyIn(run, test, stepId: id) }
         return await compare(run)
@@ -101,7 +115,8 @@ struct ScreenPass: Sendable {
 
     /// Nil when the screen has no played frame or its images cannot be read.
     private func screen(_ id: String, run: TestRun, ctx: Context, frame: Bool, copied: Bool, settled: Bool,
-                        requests: [RunRequest], checksBefore: [Check], ownChecks: [Check]) -> ScreenResult? {
+                        requests: [RunRequest], checksBefore: [Check], previousId: String?,
+                        ownChecks: [Check]) -> ScreenResult? {
         let b = run.bundleId, t = run.testId
         guard let played = try? store.runImageURL(bundleId: b, testId: t, runId: run.id, stepId: id) else { return nil }
         let overlay = try? store.runOverlayURL(bundleId: b, testId: t, runId: run.id, stepId: id)
@@ -109,14 +124,16 @@ struct ScreenPass: Sendable {
         guard frame, exists(played) else { return nil }
 
         let recorded = try? store.stepScreen(bundleId: b, testId: t, stepId: id)
+        let previous = previousId.flatMap { try? store.stepScreen(bundleId: b, testId: t, stepId: $0) }
         if let skip = ScreenSkip.reason(stepRequests: requests, editedEndpoints: ctx.edited, checksBefore: checksBefore,
-                                        ownChecks: ownChecks, recorded: recorded?.snapshot, frame: true, copied: copied) {
+                                        ownChecks: ownChecks, previous: previous?.snapshot, recorded: recorded?.snapshot,
+                                        frame: true, copied: copied) {
             return ScreenResult(status: .skipped, skip: skip)
         }
 
         let realApi = requests.contains { r in
             !DataRules.isExcluded(host: r.host ?? "", list: ctx.excludeHosts)
-                && !ctx.background.contains(Endpoint.key(method: r.method ?? "", host: r.host ?? "", path: r.path ?? "", op: r.op))
+                && !ctx.background.contains(r.endpoint)
                 && r.served != true
         }
 

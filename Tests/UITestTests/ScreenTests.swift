@@ -13,9 +13,10 @@ final class ScreenTests: XCTestCase {
     }
 
     private func reason(requests: [RunRequest] = [], edited: Set<String> = [], before: [Check] = [], own: [Check] = [],
-                        recorded: AXSnapshot? = nil, frame f: Bool = true, copied: Bool = false) -> ScreenSkipReason? {
+                        previous: AXSnapshot? = nil, recorded: AXSnapshot? = nil, frame f: Bool = true,
+                        copied: Bool = false) -> ScreenSkipReason? {
         ScreenSkip.reason(stepRequests: requests, editedEndpoints: edited, checksBefore: before, ownChecks: own,
-                          recorded: recorded, frame: f, copied: copied)
+                          previous: previous, recorded: recorded, frame: f, copied: copied)
     }
 
     func testEditedEndpointSkips() {
@@ -24,9 +25,29 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(reason(requests: [r], edited: [key]), .editedData)
     }
 
+    func testEditedEndpointWithoutMethodSkips() {
+        // A request with no method is a GET, as the edited endpoint keys count it.
+        let r = RunRequest(method: nil, host: "example.com", path: "/home")
+        let key = Endpoint.key(method: "GET", host: "example.com", path: "/home", op: nil)
+        XCTAssertEqual(reason(requests: [r], edited: [key]), .editedData)
+    }
+
     func testRenameCheckBeforePressSkips() {
         XCTAssertEqual(reason(before: [textCheck("Profile1", "Profile2")]), .renamed)
         XCTAssertNil(reason(before: [textCheck("Profile1", "Profile1")]))
+    }
+
+    func testValuedCheckBeforePressIsNotARename() {
+        // The check reads the value of "Price"; the previous screen recorded that same value.
+        let prev = AXSnapshot(nodes: [node("Price", frame, value: "100 THB")], focus: nil)
+        XCTAssertNil(reason(before: [textCheck("Price", "100 THB")], previous: prev))
+    }
+
+    func testCheckBeforePressDifferentFromPreviousScreenSkips() {
+        let prev = AXSnapshot(nodes: [node("Price", frame, value: "100 THB")], focus: nil)
+        XCTAssertEqual(reason(before: [textCheck("Price", "200 THB")], previous: prev), .renamed)
+        let named = AXSnapshot(nodes: [node("Profile1", frame)], focus: nil)
+        XCTAssertEqual(reason(before: [textCheck("Profile1", "Profile2")], previous: named), .renamed)
     }
 
     func testOwnTextCheckDifferentFromRecordingSkips() {

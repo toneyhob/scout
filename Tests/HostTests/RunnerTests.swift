@@ -1417,8 +1417,19 @@ final class RunnerTests: XCTestCase {
         signals.set(snapshots: [snapshot("Play")])
         let run = await play(test, driver: FakeDriver())
 
-        XCTAssertEqual(run.steps.map(\.frameCopied), [true, false])
-        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id).steps[0].frameCopied, true)
+        // b's focus check failed: its frame is the screen it failed on, a's, not b's own.
+        XCTAssertEqual(run.steps.map(\.frameCopied), [true, true])
+        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id).steps.map(\.frameCopied), [true, true])
+
+        // Neither frame is compared or becomes a baseline.
+        try store.save(test)
+        let out = await ScreenPass(store: store, onRun: { _ in }).compare(run)
+        XCTAssertEqual(out.steps.map { $0.screen?.skip }, [.notPlayed, .notPlayed])
+        let key = store.baselineKey(device: run.device, osVersion: run.osVersion)
+        for id in ["a", "b"] {
+            let url = try store.baselineURL(bundleId: bundle, testId: test.id, key: key, stepId: id)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), id)
+        }
     }
 
     private func savedSnapshot(_ run: TestRun, _ test: UITestCase, _ id: String) throws -> AXSnapshot? {
