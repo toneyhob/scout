@@ -199,6 +199,21 @@ final class SettleTests: XCTestCase {
         XCTAssertFalse(r.settled); XCTAssertEqual(shots.calls, 1); XCTAssertTrue(r.image)
     }
 
+    func testCancelledSettleKeepsTheFrameTakenBeforeThePress() async throws {
+        // Recording cancels the settle when QA presses the next button: a frame taken now would show the next
+        // screen (often a fade to black), so the frame from before the press is kept and no extra one is taken.
+        let prev = url.deletingLastPathComponent().appendingPathComponent("prev-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: prev) }
+        let task = Task { await settle(frames: [1, 2, 3], deadline: 30, prev: prev) }
+        try? await Task.sleep(for: .milliseconds(60))
+        task.cancel()
+        let r = await task.value
+        XCTAssertFalse(r.settled)
+        XCTAssertEqual(shots.calls, 1)
+        XCTAssertEqual(try Data(contentsOf: url), Data([1]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prev.path))
+    }
+
     func testCancelledTaskStopsAtOnceWithAFrame() async {
         signals.set(inFlight: 1)
         let task = Task { await settle(frames: [1], deadline: 30) }

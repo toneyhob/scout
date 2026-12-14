@@ -111,8 +111,9 @@ struct Settler: Sendable {
 
         // Only a caller that keeps the frame needs one taken now.
         if url != nil, last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
-        // One frame is no comparison; take a second at once, without the `stableFor` wait.
-        if prev != nil, url != nil, settledAt == nil, older == nil, let only = last {
+        // One frame is no comparison; take a second at once, without the `stableFor` wait. Not after a cancel:
+        // recording cancels when QA presses the next button, and a frame taken now would show the next screen.
+        if prev != nil, url != nil, settledAt == nil, older == nil, !Task.isCancelled, let only = last {
             let slot = 1 - only.slot
             if await capture(udid: udid, to: slots[slot]) {
                 older = only.slot

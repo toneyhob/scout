@@ -1166,7 +1166,8 @@ extension RecorderTests {
         let saved = try await recorder.stop()
         let id = saved.steps[0].id
         XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: test.id, stepId: id).settled, false)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: try prevURL(id).path))
+        // Only one frame was taken before the press; none is taken after it, so there is no previous frame.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try prevURL(id).path))
     }
 
     func testRetakeSettledReplacesFlag() async throws {
