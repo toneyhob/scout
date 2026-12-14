@@ -8,7 +8,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       message = JSON.parse(text).error?.message ?? text
     } catch {}
-    throw new Error(message || `${res.status} ${res.statusText}`)
+    throw Object.assign(new Error(message || `${res.status} ${res.statusText}`), { status: res.status })
   }
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>

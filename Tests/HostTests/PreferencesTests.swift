@@ -12,6 +12,7 @@ final class FakeSimRunner: SimRunner, @unchecked Sendable {
         get { lock.withLock { _plists } }
         set { lock.withLock { _plists = newValue } }
     }
+    var failContainer = false
     var dirs: [String: [String]] = [
         "/c/data/Library/Preferences": ["com.example.app.plist", "a.plist", "notes.txt"],
         "/c/group/Library/Preferences": ["group.com.example.app.plist"],
@@ -21,6 +22,7 @@ final class FakeSimRunner: SimRunner, @unchecked Sendable {
         lock.withLock { _calls.append(Call(args: args, stdin: stdin)) }
         switch args.first {
         case "get_app_container":
+            if failContainer && args.last == "data" { throw CommandError(description: "No such file or directory") }
             return Data((args.last == "data" ? "/c/data\n" : "group.com.example.app\t/c/group\n").utf8)
         case "spawn":
             let path = args[4]
@@ -97,6 +99,18 @@ final class PreferencesTests: XCTestCase {
                                                   change: PrefChange(set: [:], delete: []))
         XCTAssertFalse(runner.calls.contains { $0.args.contains("export") })
         XCTAssertTrue(runner.calls.contains { $0.args.prefix(4) == ["spawn", "U", "defaults", "import"] })
+    }
+
+    func testAppNotInstalledIsNotFound() async {
+        runner.failContainer = true
+        do {
+            _ = try await prefs().files(udid: "U", bundleId: "com.example.app")
+            XCTFail("expected an error")
+        } catch {
+            let mapped = prefsHTTPError(error)
+            XCTAssertEqual(mapped.status, .notFound)
+            XCTAssertEqual(mapped.body, "This app isn't installed on this Simulator")
+        }
     }
 
     func testPrefsErrorsMapToBadRequest() {

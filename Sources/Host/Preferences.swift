@@ -22,8 +22,14 @@ struct PrefFile: Codable, Sendable, Equatable {
 
 enum PreferencesError: Error, CustomStringConvertible {
     case unknownFile
+    case appNotInstalled
 
-    var description: String { "Unknown preferences file" }
+    var description: String {
+        switch self {
+        case .unknownFile: "Unknown preferences file"
+        case .appNotInstalled: "This app isn't installed on this Simulator"
+        }
+    }
 }
 
 /// Lists, reads and writes an app's preferences files through `simctl spawn … defaults export|import`.
@@ -87,7 +93,9 @@ struct Preferences: Sendable {
     }
 
     private func container(_ udid: String, _ bundleId: String, _ kind: String) async throws -> String {
-        let out = try await runner.simctl(["get_app_container", udid, bundleId, kind], stdin: nil)
+        guard let out = try? await runner.simctl(["get_app_container", udid, bundleId, kind], stdin: nil) else {
+            throw PreferencesError.appNotInstalled
+        }
         return String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

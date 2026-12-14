@@ -53,7 +53,7 @@
         <span>{t.label}</span>
         {#if t.count !== null}
           <span class="count">{t.count}</span>
-        {:else if badge}
+        {:else if t.id === 'uitests' && badge}
           <span class="pill {badge.tone}">
             {#if u.recording}<span class="rec" aria-hidden="true"></span>{/if}{badge.label}
           </span>

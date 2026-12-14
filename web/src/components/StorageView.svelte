@@ -85,7 +85,7 @@
       entries = []
       selectedKey = null
       const message = e instanceof Error ? e.message : String(e)
-      if (/container/i.test(message)) notInstalled = true
+      if ((e as { status?: number }).status === 404) notInstalled = true
       else error = message
     } finally {
       if (id === loadId) loading = false
@@ -115,7 +115,7 @@
       entries = []
       loading = false
       const message = e instanceof Error ? e.message : String(e)
-      if (/container/i.test(message)) notInstalled = true
+      if ((e as { status?: number }).status === 404) notInstalled = true
       else error = message
       return
     }
