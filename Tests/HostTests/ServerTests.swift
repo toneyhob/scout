@@ -161,4 +161,29 @@ final class ServerTests: XCTestCase {
         try write(store.baselineURL(bundleId: bundle, testId: t.id, key: other, stepId: "s1"), "explicit")
         XCTAssertEqual(try fetch(other), Data("explicit".utf8))
     }
+
+    // MARK: - Accept body
+
+    private func acceptBody(_ text: String) async throws -> String? {
+        let req = Request(head: HTTPRequest(method: .post, scheme: "http", authority: "127.0.0.1", path: "/"),
+                          body: RequestBody(buffer: ByteBuffer(string: text)))
+        return try await decodeAcceptStep(req)
+    }
+
+    func testAcceptEmptyBodyOrNoStepMeansAll() async throws {
+        let empty = try await acceptBody("")
+        XCTAssertNil(empty)
+        let none = try await acceptBody("{}")
+        XCTAssertNil(none)
+    }
+
+    func testAcceptBodyNamesOneStep() async throws {
+        let one = try await acceptBody(#"{"stepId":"s1"}"#)
+        XCTAssertEqual(one, "s1")
+    }
+
+    func testAcceptUnreadableBodyIsBadRequest() async {
+        await expectStatus(.badRequest) { _ = try await acceptBody(#"{"stepId":5}"#) }
+        await expectStatus(.badRequest) { _ = try await acceptBody("not json") }
+    }
 }

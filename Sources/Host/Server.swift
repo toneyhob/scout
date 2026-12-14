@@ -248,6 +248,18 @@ private func pngResponse(_ data: Data) -> Response {
 
 struct AcceptRequest: Decodable { var stepId: String? }
 
+/// The step an accept request names; nil (accept all) only for an empty body or one without `stepId`.
+/// A body that can't be read is refused, as accepting every screen can't be undone.
+func decodeAcceptStep(_ req: Request) async throws -> String? {
+    let buffer = try await req.body.collect(upTo: 64 * 1024)
+    if buffer.readableBytes == 0 { return nil }
+    do {
+        return try JSONDecoder().decode(AcceptRequest.self, from: buffer).stepId
+    } catch {
+        throw HTTPError(.badRequest, message: "Invalid data")
+    }
+}
+
 struct LauncherRelauncher: AppRelauncher {
     let hub: Hub
     let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
@@ -648,10 +660,10 @@ enum Server {
         api.post("tests/:bundleId/:id/runs/:runId/accept") { req, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             let runId = try ctx.parameters.require("runId")
-            // The body is optional: none accepts every differing or new screen.
-            let body = try? await req.decode(as: AcceptRequest.self, context: ctx)
+            // An empty body accepts every differing or new screen.
+            let stepId = try await decodeAcceptStep(req)
             return try await acceptScreens(store: store, pass: pass, queued: await isQueued(bundleId: bundleId, id: id),
-                                           bundleId: bundleId, testId: id, runId: runId, stepId: body?.stepId)
+                                           bundleId: bundleId, testId: id, runId: runId, stepId: stepId)
         }
         api.post("tests/:bundleId/:id/runs/:runId/compare") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
