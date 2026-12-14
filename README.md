@@ -186,11 +186,11 @@ Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches `let v
 | `web/` | Web UI (Svelte 5) |
 | `scripts/` | Build the probes, build the npm package, launch an app from the command line |
 | `assets/` | Images used by this README |
-| `licenses/` | Licenses of the bundled fonts |
+| `licenses/` | Licenses of the bundled fonts and CodeMirror |
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step and play on recorded API data. Snapshot checks and export/import are not done yet.
+Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Exporting and importing tests is not done yet.
 
 ## Changelog
 
@@ -200,4 +200,4 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 SCOUT is released under the [MIT License](LICENSE). Copyright (c) 2026 Damrongdech.
 
-The web UI bundles the fonts [IBM Plex Sans Thai](licenses/IBM-Plex-Sans-Thai-OFL.txt) and [JetBrains Mono](licenses/JetBrains-Mono-OFL.txt), which are under the SIL Open Font License 1.1.
+The web UI bundles the fonts [IBM Plex Sans Thai](licenses/IBM-Plex-Sans-Thai-OFL.txt) and [JetBrains Mono](licenses/JetBrains-Mono-OFL.txt), which are under the SIL Open Font License 1.1. It also bundles the [CodeMirror](licenses/CodeMirror-MIT.txt) editor and its dependencies, which are under the MIT License.

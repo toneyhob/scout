@@ -4,7 +4,7 @@
 #   share/scout/probes/{tvos,ios}/ScoutProbe.dylib
 #   share/scout/web                            the built Web UI
 #   share/scout/driver                         the XCUITest source the Host compiles for replay
-#   licenses/                                  the bundled fonts' licenses (SIL OFL 1.1)
+#   licenses/                                  licenses of the bundled fonts (SIL OFL 1.1) and CodeMirror (MIT)
 # The CLI finds share/scout next to its own binary, so `npx <name> run` works from any folder.
 # usage: [SCOUT_NPM_NAME=@scope/scout] scripts/package.sh
 set -eu
@@ -72,7 +72,7 @@ Requires a Mac with Apple silicon and Xcode with the tvOS or iOS Simulator. Run 
 
 Documentation, source and issues: https://github.com/toneyhob/scout
 
-SCOUT is MIT licensed. The bundled fonts, IBM Plex Sans Thai and JetBrains Mono, are under the SIL Open Font License 1.1: see \`licenses/\`.
+SCOUT is MIT licensed. The bundled fonts, IBM Plex Sans Thai and JetBrains Mono, are under the SIL Open Font License 1.1, and the bundled CodeMirror editor is under the MIT License: see \`licenses/\`.
 MD
 
 npm pack "./$OUT" --pack-destination dist >/dev/null
