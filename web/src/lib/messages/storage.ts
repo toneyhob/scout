@@ -49,12 +49,4 @@ export const storage = {
   'storage.badDate': { en: 'Enter a date like 2026-12-14T10:00:00Z', th: 'ใส่วันที่ในรูปแบบ เช่น 2026-12-14T10:00:00Z' },
   'storage.expandAll': { en: 'Expand all', th: 'ขยายทั้งหมด' },
   'storage.collapseAll': { en: 'Collapse all', th: 'ย่อทั้งหมด' },
-  'storage.expand': { en: 'Expand', th: 'ขยาย' },
-  'storage.collapse': { en: 'Collapse', th: 'ย่อ' },
-  'storage.edit': { en: 'Edit', th: 'แก้ไข' },
-  'storage.done': { en: 'Done', th: 'เสร็จ' },
-  'storage.oneKey': { en: '1 key', th: '1 key' },
-  'storage.nKeys': { en: '{n} keys', th: '{n} key' },
-  'storage.oneItem': { en: '1 item', th: '1 รายการ' },
-  'storage.nItems': { en: '{n} items', th: '{n} รายการ' },
 } satisfies Record<`storage.${string}`, Entry>
