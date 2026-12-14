@@ -30,6 +30,7 @@
   let error = $state<MessageKey | null>(null)
 
   let editor = $state<JsonEditor | null>(null)
+  let loadFailed = $state(false)
   // Loaded on first use so the other tabs don't carry the editor.
   function mountEditor(node: HTMLElement, readOnly: boolean) {
     let gone = false
@@ -38,7 +39,7 @@
       if (gone) return
       made = createJsonEditor(node, { doc: draft, readOnly, label: key, onchange: input })
       editor = made
-    })
+    }).catch(() => { loadFailed = true })
     return { destroy() { gone = true; made?.destroy(); editor = null } }
   }
 
@@ -57,11 +58,15 @@
 </script>
 
 {#snippet jsonEditor(readOnly: boolean)}
+  {#if loadFailed}
+    <pre class="code">{draft}</pre>
+  {:else}
   <div class="jsonbar">
     <button class="btn sm" disabled={!editor} onclick={() => editor?.expandAll()}>{t('storage.expandAll')}</button>
     <button class="btn sm" disabled={!editor} onclick={() => editor?.collapseAll()}>{t('storage.collapseAll')}</button>
   </div>
   <div class="editor" class:invalid={error != null} use:mountEditor={readOnly}></div>
+  {/if}
 {/snippet}
 
 <section class="detail" aria-label={entry.key}>
@@ -127,7 +132,9 @@
   .meta { flex: 1 1 0; min-width: 0; }
   .scroll { flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
   .jsonbar { display: flex; gap: 8px; }
-  .editor { border: 1px solid var(--ink-300); border-radius: var(--radius-lg); overflow: hidden; }
+  .editor { border: 1px solid var(--ink-300); border-radius: var(--radius-lg); }
+  .editor:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .editor :global(.cm-editor) { border-radius: calc(var(--radius-lg) - 1px); overflow: hidden; }
   .editor.invalid { border-color: var(--err-fg); }
   .scroll p { margin: 0; }
   .scroll .field { width: 100%; }

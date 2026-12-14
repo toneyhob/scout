@@ -23,7 +23,7 @@ const highlight = HighlightStyle.define([
 
 const theme = EditorView.theme({
   '&': { color: 'var(--text-1)', backgroundColor: 'var(--surface)', fontSize: '12px', maxHeight: '60vh' },
-  '&.cm-focused': { outline: '2px solid var(--focus)', outlineOffset: '2px' },
+  '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.5', overflow: 'auto' },
   '.cm-content': { caretColor: 'var(--text-1)', padding: '8px 0' },
   '.cm-cursor': { borderLeftColor: 'var(--text-1)' },
@@ -51,7 +51,7 @@ export function createJsonEditor(parent: HTMLElement, opts: { doc: string; readO
         keymap.of([...defaultKeymap, ...historyKeymap, ...foldKeymap]),
         EditorState.readOnly.of(opts.readOnly),
         EditorView.editable.of(!opts.readOnly),
-        EditorView.contentAttributes.of({ 'aria-label': opts.label }),
+        EditorView.contentAttributes.of(opts.readOnly ? { 'aria-label': opts.label, tabindex: '0' } : { 'aria-label': opts.label }),
         theme,
         EditorView.updateListener.of((u) => { if (u.docChanged) opts.onchange(u.state.doc.toString()) }),
       ],
