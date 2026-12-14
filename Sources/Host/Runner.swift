@@ -86,11 +86,14 @@ actor Runner {
     private(set) var progress: RunProgress?
     private var onProgress: (@Sendable (RunProgress?) -> Void)?
     private var stopped = false
+    /// Compares the screens of every run a queue saved, once the queue ended.
+    private let screens: (@Sendable ([TestRun]) async -> Void)?
 
     init(store: TestStore, signals: ReplaySignals, launcher: AppRelauncher, shots: Screenshotter,
          now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
-         match: @escaping @Sendable (URL, URL) -> Bool = { Snapshot.framesMatch($0, $1) }) {
-        self.store = store; self.signals = signals; self.launcher = launcher
+         match: @escaping @Sendable (URL, URL) -> Bool = { Snapshot.framesMatch($0, $1) },
+         screens: (@Sendable ([TestRun]) async -> Void)? = nil) {
+        self.store = store; self.signals = signals; self.launcher = launcher; self.screens = screens
         self.settler = Settler(signals: signals, shots: shots, now: now, match: match); self.now = now
     }
 
@@ -132,16 +135,21 @@ actor Runner {
             return
         }
 
+        var saved: [TestRun] = []
         for (i, test) in tests.enumerated() where !stopped {
             update { $0.index = i; $0.phase = .launching; $0.current = nil }
             // `play` runs on this actor and calls `onUpdate` synchronously, so the update can touch actor state.
             let run = await play(test: test, udid: udid, device: device, osVersion: osVersion,
                                  firebaseDebug: firebaseDebug, driver: driver, isStopped: { await self.stopped },
-                                 onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } })
+                                 onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } },
+                                 screensPending: screens != nil)
+            saved.append(run)
             update { $0.finished[test.id] = run.summary }
         }
         await driver.stop()
+        // The pass can take seconds: the queue has already ended for whoever watches its progress.
         end()
+        await screens?(saved)
     }
 
     /// Relaunches and plays the launch checks and the first `steps` steps of `test` with checks, stopping at the first
@@ -206,13 +214,15 @@ actor Runner {
     /// With `leadSteps` only that many steps are played, no screenshots are taken and the run is not saved.
     func play(test: UITestCase, udid: String, device: String, osVersion: String, firebaseDebug: Bool,
               driver: ReplayDriver, isStopped: @Sendable () async -> Bool,
-              onUpdate: @Sendable (TestRun) -> Void, leadSteps: Int? = nil) async -> TestRun {
+              onUpdate: @Sendable (TestRun) -> Void, leadSteps: Int? = nil, screensPending: Bool = false) async -> TestRun {
         let s = test.settings ?? TestSettings()
         let steps = leadSteps.map { Array(test.steps.prefix($0)) } ?? test.steps
         let save = leadSteps == nil
         var run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
                           device: device, osVersion: osVersion, startedAt: now(), status: .running,
                           steps: steps.map { RunStep(stepId: $0.id) })
+        run.screenInputs = screenInputs(test, settings: s)
+        run.screensPending = screensPending && save
         guard test.platform == "tvOS" else {
             return finish(&run, .error, error: "Replay supports tvOS first — iOS comes later", save: save, onUpdate: onUpdate)
         }
@@ -241,11 +251,13 @@ actor Runner {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }
         let launchImage = save ? runImage(run, test, stepId: LaunchScreen.id) : nil
-        let launched = await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: launchImage, after: now(),
-                                                  deadline: now() + s.launchTimeout, settings: s)
+        let launchPrev = save ? prevImage(run, test, stepId: LaunchScreen.id) : nil
+        let launched = await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: launchImage, prev: launchPrev,
+                                                  after: now(), deadline: now() + s.launchTimeout, settings: s)
         var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
                                settled: launched.settled, settleReason: launched.reason)
         update { $0.phase = .playing }
+        var launchSnapshot: AXSnapshot??
         // A lead-in of no steps only relaunches.
         if !test.launchChecks.isEmpty, leadSteps != 0 {
             let done = await runChecks(test.launchChecks, test: test, recorded: baseline.launch, udid: udid,
@@ -259,7 +271,9 @@ actor Runner {
                 launch.settleReason = again.reason
             }
             launch.checks = done.results
+            launchSnapshot = done.snapshot
         }
+        if save { await saveSnapshot(run, test, stepId: LaunchScreen.id, read: launchSnapshot, udid: udid) }
         run.launch = launch
         if launch.checks.contains(where: { !$0.passed }) {
             await closeWindow(&run, bucket: nil, from: launchFrom, to: now(), settings: s, baseline: baseline)
@@ -295,7 +309,10 @@ actor Runner {
         for (i, step) in steps.enumerated() {
             let stepStart = now()
             if await isStopped() {
-                if let d = deferred { _ = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s) }
+                if let d = deferred {
+                    run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s).settled
+                    await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
+                }
                 await close(at: now())
                 skip(&run, from: i, onUpdate: onUpdate)
                 return .stopped
@@ -303,13 +320,17 @@ actor Runner {
             var result = run.steps[i]
             result.startedAt = stepStart
             var flushTime = 0.0
+            /// The snapshot the step's checks read last; nil when they read none.
+            var checkSnapshot: AXSnapshot??
             let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
                                         settle: { await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s) },
-                                        focusReady: {
+                                        focusReady: { focusSnapshot in
                 if let d = deferred {
                     let t = now()
                     // The step's own settle decided settled/reason; this only refreshes its image.
-                    _ = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s)
+                    run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s).settled
+                    // The focus check just read the screen this image shows.
+                    await saveSnapshot(run, test, stepId: steps[d].id, read: .some(focusSnapshot), udid: udid)
                     deferred = nil
                     flushTime = now() - t
                 }
@@ -337,6 +358,7 @@ actor Runner {
                     }
                     result.checks = done.results
                     checked = done.activity
+                    checkSnapshot = done.snapshot
                     if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
                 }
                 let final: (requests: [RunRequest], events: [RunEvent])
@@ -356,9 +378,13 @@ actor Runner {
                 if capture, result.settledAt == nil {
                     result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s).image
                 }
+                let shown = capture ? await saveSnapshot(run, test, stepId: step.id, read: checkSnapshot, udid: udid) : nil
                 if let d = deferred {
                     // The next step's focus check failed: both steps show the screen it failed on.
-                    run.steps[d].screenshot = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
+                    let copied = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
+                    run.steps[d].screenshot = copied
+                    if copied { run.steps[d].frameCopied = true }
+                    await saveSnapshot(run, test, stepId: steps[d].id, read: .some(shown), udid: udid)
                     deferred = nil
                 }
             }
@@ -414,9 +440,40 @@ actor Runner {
     private func settle(_ run: TestRun, _ test: UITestCase, stepId: String?, afterPress: Bool = false, udid: String,
                         settings s: TestSettings) async -> SettleResult {
         let url = stepId.flatMap { runImage(run, test, stepId: $0) }
+        let prev = stepId.flatMap { prevImage(run, test, stepId: $0) }
         let t = now()
-        return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, after: afterPress ? t : 0, deadline: t + s.stepTimeout,
-                                          settings: s)
+        return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, prev: prev, after: afterPress ? t : 0,
+                                          deadline: t + s.stepTimeout, settings: s)
+    }
+
+    /// Where the frame before the kept one of `stepId` goes when the screen did not settle.
+    private func prevImage(_ run: TestRun, _ test: UITestCase, stepId: String) -> URL? {
+        try? store.runPrevURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId)
+    }
+
+    /// Saves the accessibility snapshot of the screen kept for `stepId`: `read` when one was read for it (even nil),
+    /// otherwise one read now. Writes nothing for nil. Returns the snapshot.
+    @discardableResult
+    private func saveSnapshot(_ run: TestRun, _ test: UITestCase, stepId: String, read: AXSnapshot??,
+                              udid: String) async -> AXSnapshot? {
+        let snap: AXSnapshot?
+        if let read { snap = read } else { snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId) }
+        guard let snap, let url = try? store.runSnapshotURL(bundleId: test.bundleId, testId: test.id, runId: run.id, stepId: stepId),
+              let data = try? JSONEncoder().encode(snap) else { return snap }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url)
+        return snap
+    }
+
+    /// The edited endpoints and thresholds this run compares its screens with.
+    private func screenInputs(_ test: UITestCase, settings s: TestSettings) -> ScreenInputs {
+        let data = (try? store.loadData(bundleId: test.bundleId, testId: test.id)) ?? RecordedData()
+        var keys: [String] = []
+        for e in data.entries where e.edited {
+            let k = Endpoint.key(method: e.method, url: e.url, op: e.op)
+            if !keys.contains(k) { keys.append(k) }
+        }
+        return ScreenInputs(editedEndpoints: keys, maxDiffPercent: s.screenMaxDiffPercent, minSpotPercent: s.screenMinSpotPercent)
     }
 
     /// The run image of `stepId`, with its folder made; nil when it has no valid path.
@@ -437,19 +494,22 @@ actor Runner {
     /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
     /// `noApiErrors` once over the final window. A passed `apiMatchesRecording` is not evaluated again. Results come in
     /// the order of `checks`; `waited` is true when it polled more than once. `recorded` is the baseline of the screen
-    /// being checked: a step's, or the launch's.
+    /// being checked: a step's, or the launch's. `snapshot` is the last one read; nil when none was read.
     private func runChecks(_ checks: [Check], test: UITestCase, recorded: StepBaseline?, udid: String, since: Double,
                            settings s: TestSettings, background: Set<String>)
-        async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent]), waited: Bool) {
+        async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent]), waited: Bool,
+                  snapshot: AXSnapshot??) {
         let deadline = now() + s.focusRecheck
         var results = [CheckResult?](repeating: nil, count: checks.count)
         var activity = (requests: [RunRequest](), events: [RunEvent]())
         var polls = 0
+        var last: AXSnapshot??
         let polled = checks.indices.filter { checks[$0].kind != .noApiErrors }
         if !polled.isEmpty {
             while true {
                 polls += 1
                 let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
+                last = .some(snap)
                 activity = await signals.stepActivity(udid: udid, from: since, to: now())
                 // A passed `apiMatchesRecording` stays passed: a late call while another check polls does not undo it.
                 for j in polled where !(checks[j].kind == .apiMatchesRecording && results[j]?.passed == true) {
@@ -466,15 +526,15 @@ actor Runner {
             results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events,
                                             baseline: recorded, background: background)
         }
-        return (results.compactMap { $0 }, activity, polls > 1)
+        return (results.compactMap { $0 }, activity, polls > 1, last)
     }
 
     /// Focus check, select gap, press and settle. A failure is left in `result.error`.
-    /// `focusReady` runs once the recorded focus is confirmed, before the press.
+    /// `focusReady` runs once the recorded focus is confirmed, before the press, with the snapshot that confirmed it.
     /// Returns when the press was sent (or tried); nil when the focus check failed first.
     private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
                          settings s: TestSettings, driver: ReplayDriver, settle: () async -> SettleResult,
-                         focusReady: () async -> Void) async -> Double? {
+                         focusReady: (AXSnapshot?) async -> Void) async -> Double? {
         guard case .press(let key) = step.action else { return nil }
 
         // The checks of the screen before this press: a text check there that renames the target (QA changed the
@@ -488,7 +548,7 @@ actor Runner {
             while true {
                 snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 actual = snap.flatMap { sn in sn.focus.map { AXMatch.target(forFocus: $0, in: sn.nodes) } }
-                if let actual, target.sameElement(as: actual) { await focusReady(); break }
+                if let actual, target.sameElement(as: actual) { await focusReady(snap); break }
                 if now() >= deadline {
                     result.error = snap == nil ? "Couldn't read the screen" : "Focus isn't on the recorded element"
                     result.expected = target.describe
