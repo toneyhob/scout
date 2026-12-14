@@ -177,6 +177,77 @@ func mapRunError<T>(_ body: () async throws -> T) async throws -> T {
 }
 
 /// Relaunches the app through `Launcher` for a replay and waits for the new run's probe.
+/// The stored run of a screen route; 404 when it is gone.
+private func storedRun(_ store: TestStore, _ bundleId: String, _ testId: String, _ runId: String) async throws -> TestRun {
+    do {
+        return try await mapTestError { try store.loadRun(bundleId: bundleId, testId: testId, runId: runId) }
+    } catch let e as HTTPError where e.status == .notFound {
+        throw HTTPError(.notFound, message: "Couldn't find this run")
+    }
+}
+
+/// Accepts one screen, or every differing or new one when `stepId` is nil. `queued` is true while the test is playing.
+func acceptScreens(store: TestStore, pass: ScreenPass, queued: Bool, bundleId: String, testId: String,
+                   runId: String, stepId: String?) async throws -> TestRun {
+    if queued { throw HTTPError(.conflict, message: "A test is playing — stop it first") }
+    let run = try await storedRun(store, bundleId, testId, runId)
+    do {
+        return try await mapTestError {
+            if let stepId { return try await pass.accept(run: run, stepId: stepId) }
+            return try await pass.acceptAll(run: run)
+        }
+    } catch ScreenPassError.unknownStep {
+        throw HTTPError(.notFound, message: "This step is no longer in the test")
+    } catch ScreenPassError.noFrame {
+        throw HTTPError(.notFound, message: "This run has no screen image for that step")
+    }
+}
+
+/// Runs the screen pass again on a stored run.
+func compareScreens(store: TestStore, pass: ScreenPass, queued: Bool, bundleId: String, testId: String,
+                    runId: String) async throws -> TestRun {
+    if queued { throw HTTPError(.conflict, message: "A test is playing — stop it first") }
+    return await pass.compare(try await storedRun(store, bundleId, testId, runId))
+}
+
+/// The overlay PNG of one screen of a run; 404 when none was written.
+func screenImageData(overlayOf store: TestStore, bundleId: String, testId: String, runId: String,
+                     stepId: String) throws -> Data {
+    let url = try mapTestErrorSync { try store.runOverlayURL(bundleId: bundleId, testId: testId, runId: runId, stepId: stepId) }
+    guard let data = try? Data(contentsOf: url) else { throw HTTPError(.notFound, message: "No overlay for this step") }
+    return data
+}
+
+/// The baseline PNG of one screen: the explicit baseline for `key`, else the recording frame when it is the implicit one.
+func screenImageData(baselineOf store: TestStore, bundleId: String, testId: String, key: String,
+                     stepId: String) throws -> Data {
+    let notFound = HTTPError(.notFound, message: "No baseline for this step")
+    let explicit = try mapTestErrorSync { try store.baselineURL(bundleId: bundleId, testId: testId, key: key, stepId: stepId) }
+    if let data = try? Data(contentsOf: explicit) { return data }
+    let test = try mapTestErrorSync { try store.load(bundleId: bundleId, id: testId) }
+    guard key == store.baselineKey(device: test.device, osVersion: test.osVersion) else { throw notFound }
+    let screen = stepId == LaunchScreen.id ? store.launchScreen(bundleId: bundleId, testId: testId)
+                                           : try? store.stepScreen(bundleId: bundleId, testId: testId, stepId: stepId)
+    guard screen?.settled == true else { throw notFound }
+    let frame = try mapTestErrorSync { try store.stepImageURL(bundleId: bundleId, testId: testId, stepId: stepId) }
+    guard let data = try? Data(contentsOf: frame) else { throw notFound }
+    return data
+}
+
+private func mapTestErrorSync<T>(_ body: () throws -> T) throws -> T {
+    do { return try body() }
+    catch TestStoreError.notFound { throw HTTPError(.notFound, message: "Couldn't find this test") }
+    catch TestStoreError.invalidId { throw HTTPError(.badRequest, message: "Invalid id") }
+}
+
+private func pngResponse(_ data: Data) -> Response {
+    var headers = HTTPFields()
+    headers[.contentType] = "image/png"
+    return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+}
+
+struct AcceptRequest: Decodable { var stepId: String? }
+
 struct LauncherRelauncher: AppRelauncher {
     let hub: Hub
     let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
@@ -227,12 +298,14 @@ enum Server {
         let drivers = SimulatorDriverFactory(driver: driver)
         // Like recording changes, run progress reaches the Hub through one stream to keep its order.
         let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
+        let pass = ScreenPass(store: store, onRun: { run in await hub.runScreens(run) })
         let runner = Runner(
             store: store, signals: hub,
             launcher: LauncherRelauncher(hub: hub, launch: { r in
                 try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
             }),
-            shots: SnapshotScreenshotter())
+            shots: SnapshotScreenshotter(),
+            screens: { runs in for r in runs { _ = await pass.compare(r) } })
         let runPump = Task { for await p in runChanges { await hub.runChanged(p) } }
         defer { runPump.cancel() }
         /// True when the test is in the running queue.
@@ -561,6 +634,30 @@ enum Server {
             var headers = HTTPFields()
             headers[.contentType] = "image/png"
             return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: data)))
+        }
+        api.get("tests/:bundleId/:id/runs/:runId/steps/:stepId/overlay") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId"), stepId = try ctx.parameters.require("stepId")
+            return pngResponse(try screenImageData(overlayOf: store, bundleId: bundleId, testId: id, runId: runId, stepId: stepId))
+        }
+        api.get("tests/:bundleId/:id/baselines/:key/:stepId") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let key = try ctx.parameters.require("key"), stepId = try ctx.parameters.require("stepId")
+            return pngResponse(try screenImageData(baselineOf: store, bundleId: bundleId, testId: id, key: key, stepId: stepId))
+        }
+        api.post("tests/:bundleId/:id/runs/:runId/accept") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId")
+            // The body is optional: none accepts every differing or new screen.
+            let body = try? await req.decode(as: AcceptRequest.self, context: ctx)
+            return try await acceptScreens(store: store, pass: pass, queued: await isQueued(bundleId: bundleId, id: id),
+                                           bundleId: bundleId, testId: id, runId: runId, stepId: body?.stepId)
+        }
+        api.post("tests/:bundleId/:id/runs/:runId/compare") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let runId = try ctx.parameters.require("runId")
+            return try await compareScreens(store: store, pass: pass, queued: await isQueued(bundleId: bundleId, id: id),
+                                            bundleId: bundleId, testId: id, runId: runId)
         }
 
         // Debug route for the command channel.

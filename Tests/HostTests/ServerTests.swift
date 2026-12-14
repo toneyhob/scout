@@ -63,4 +63,102 @@ final class ServerTests: XCTestCase {
         let run = lead([a], status: .passed)
         XCTAssertNil(LeadFailedAnswer(lead: run, keep: Runner.keep(after: run)))
     }
+
+    // MARK: - Screen routes
+
+    private var root: URL!
+    private var store: TestStore!
+    private let bundle = "com.example.app"
+
+    private func setUpStore() throws -> UITestCase {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("server-\(UUID().uuidString)")
+        store = TestStore(root: root)
+        var t = try store.create(name: "T", bundleId: bundle, platform: "tvOS", device: "Apple TV 4K", osVersion: "18.0")
+        t.steps = [Step(id: "s1", action: .press(.select), screenshot: true, screen: true)]
+        try store.save(t)
+        return t
+    }
+
+    private func saveRun(_ t: UITestCase) throws -> TestRun {
+        let run = TestRun(id: store.newRunId(), testId: t.id, bundleId: bundle, udid: "U", device: "Apple TV 4K",
+                          osVersion: "18.0", startedAt: 1, finishedAt: 2, status: .passed, steps: [RunStep(stepId: "s1")])
+        try store.saveRun(run)
+        return run
+    }
+
+    private func write(_ url: URL, _ bytes: String) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(bytes.utf8).write(to: url)
+    }
+
+    private func expectStatus(_ status: HTTPResponse.Status, _ body: () async throws -> Void,
+                              file: StaticString = #filePath, line: UInt = #line) async {
+        do { try await body(); XCTFail("expected \(status)", file: file, line: line) }
+        catch let e as HTTPError { XCTAssertEqual(e.status, status, file: file, line: line) }
+        catch { XCTFail("\(error)", file: file, line: line) }
+    }
+
+    func testAcceptForStepNoLongerInTestIsNotFound() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = try setUpStore()
+        let run = try saveRun(t)
+        let pass = ScreenPass(store: store, onRun: { _ in })
+        await expectStatus(.notFound) {
+            _ = try await acceptScreens(store: store, pass: pass, queued: false, bundleId: bundle, testId: t.id,
+                                        runId: run.id, stepId: "gone")
+        }
+        await expectStatus(.notFound) {
+            _ = try await acceptScreens(store: store, pass: pass, queued: false, bundleId: bundle, testId: t.id,
+                                        runId: "r-00000000", stepId: nil)
+        }
+    }
+
+    func testAcceptWhileQueuedIsConflict() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = try setUpStore()
+        let run = try saveRun(t)
+        let pass = ScreenPass(store: store, onRun: { _ in })
+        await expectStatus(.conflict) {
+            _ = try await acceptScreens(store: store, pass: pass, queued: true, bundleId: bundle, testId: t.id,
+                                        runId: run.id, stepId: "s1")
+        }
+        await expectStatus(.conflict) {
+            _ = try await compareScreens(store: store, pass: pass, queued: true, bundleId: bundle, testId: t.id, runId: run.id)
+        }
+    }
+
+    func testOverlayRouteServesPng() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = try setUpStore()
+        let run = try saveRun(t)
+        await expectStatus(.notFound) {
+            _ = try screenImageData(overlayOf: store, bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+        }
+        try write(store.runOverlayURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1"), "overlay")
+        let data = try screenImageData(overlayOf: store, bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+        XCTAssertEqual(data, Data("overlay".utf8))
+    }
+
+    func testBaselineRouteFallsBackToRecording() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = try setUpStore()
+        let key = store.baselineKey(device: t.device, osVersion: t.osVersion)
+        let other = store.baselineKey(device: "Apple TV HD", osVersion: "17.0")
+        func fetch(_ k: String) throws -> Data {
+            try screenImageData(baselineOf: store, bundleId: bundle, testId: t.id, key: k, stepId: "s1")
+        }
+        // No recording frame yet.
+        await expectStatus(.notFound) { _ = try fetch(key) }
+        try write(store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "s1"), "recorded")
+        // An unsettled recording frame is no baseline.
+        try store.saveStepScreen(StepScreen(settled: false), bundleId: bundle, testId: t.id, stepId: "s1")
+        await expectStatus(.notFound) { _ = try fetch(key) }
+        try store.saveStepScreen(StepScreen(settled: true), bundleId: bundle, testId: t.id, stepId: "s1")
+        XCTAssertEqual(try fetch(key), Data("recorded".utf8))
+        // Another device's key is not the recording's.
+        await expectStatus(.notFound) { _ = try fetch(other) }
+        // An explicit baseline wins.
+        try write(store.baselineURL(bundleId: bundle, testId: t.id, key: other, stepId: "s1"), "explicit")
+        XCTAssertEqual(try fetch(other), Data("explicit".utf8))
+    }
 }

@@ -22,6 +22,13 @@ struct ProbeInfo: Codable, Sendable {
     var idle: Bool = false
 }
 
+/// Which run just got its screen results; the Web fetches the run itself.
+struct ScreenPush: Encodable, Sendable {
+    var testId: String
+    var bundleId: String
+    var runId: String
+}
+
 /// Host → Web push message. Only row metadata is pushed; details are fetched on demand.
 struct UIEvent: Encodable {
     var t: String
@@ -32,8 +39,9 @@ struct UIEvent: Encodable {
     var states: [AnaState]? = nil
     var recording: RecordingState? = nil
     var run: RunProgress? = nil
+    var screens: ScreenPush? = nil
 
-    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording, run }
+    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording, run, screens }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -47,6 +55,7 @@ struct UIEvent: Encodable {
         if t == "recording" || t == "snapshot" { try c.encode(recording, forKey: .recording) }
         // So is an ended run queue.
         if t == "run" || t == "snapshot" { try c.encode(run, forKey: .run) }
+        if t == "runScreens" { try c.encode(screens, forKey: .screens) }
     }
 }
 
@@ -112,6 +121,11 @@ actor Hub {
     func recordingChanged(_ s: RecordingState?) {
         recording = s
         broadcast(UIEvent(t: "recording", recording: s))
+    }
+
+    /// Tells the Web that a run's screen results were written.
+    func runScreens(_ run: TestRun) {
+        broadcast(UIEvent(t: "runScreens", screens: ScreenPush(testId: run.testId, bundleId: run.bundleId, runId: run.id)))
     }
 
     func runChanged(_ p: RunProgress?) {

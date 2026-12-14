@@ -247,4 +247,22 @@ final class HubTests: XCTestCase {
         let q = await hub2.replayProbe(udid: "U", bundleId: "b")
         XCTAssertEqual(q?.replay, false)
     }
+
+    func testRunScreensEventEncodesIds() async throws {
+        let hub = Hub(logPath: nil)
+        let (id, stream) = await hub.addClient()
+        var it = stream.makeAsyncIterator()
+        _ = await it.next() // the snapshot
+        let run = TestRun(id: "r-00000001", testId: "t-00000002", bundleId: "com.example.app", udid: "U", device: "d",
+                          osVersion: "1", startedAt: 1, status: .passed, steps: [])
+        await hub.runScreens(run)
+        let next = await it.next()
+        let text = try XCTUnwrap(next)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        XCTAssertEqual(json["t"] as? String, "runScreens")
+        let screens = try XCTUnwrap(json["screens"] as? [String: String])
+        XCTAssertEqual(screens, ["testId": "t-00000002", "bundleId": "com.example.app", "runId": "r-00000001"])
+        XCTAssertNil(json["run"])
+        await hub.removeClient(id)
+    }
 }
