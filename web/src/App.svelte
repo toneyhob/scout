@@ -6,6 +6,7 @@
   import { uitests as u } from './lib/uitests.svelte'
   import Header from './components/Header.svelte'
   import FirebaseView from './components/FirebaseView.svelte'
+  import StorageView from './components/StorageView.svelte'
   import NetworkView from './components/NetworkView.svelte'
   import UITestsView from './components/UITestsView.svelte'
   import Sidebar from './components/Sidebar.svelte'
@@ -64,6 +65,8 @@
           <NetworkView udid={s.udid} bundleId={s.bundleId} />
         {:else if nav.tab === 'firebase'}
           <FirebaseView udid={s.udid} bundleId={s.bundleId} />
+        {:else if nav.tab === 'storage'}
+          <StorageView udid={s.udid} bundleId={s.bundleId} />
         {:else}
           <UITestsView />
         {/if}

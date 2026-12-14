@@ -17,6 +17,7 @@
   const tabs = $derived([
     { id: 'network', label: 'Network', icon: 'network', count: netCount },
     { id: 'firebase', label: 'Firebase', icon: 'flame', count: eventCount },
+    { id: 'storage', label: 'Storage', icon: 'database', count: null },
     { id: 'uitests', label: 'UI Tests', icon: 'checklist', count: null },
   ] as const)
 

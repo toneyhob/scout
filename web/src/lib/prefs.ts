@@ -52,7 +52,7 @@ export function checkEdit(e: PrefEntry, text: string): string | null {
     case 'integer':
       return /^-?\d+$/.test(text) ? null : 'storage.badInteger'
     case 'real':
-      return text.trim() === '' || Number.isNaN(Number(text)) ? 'storage.badReal' : null
+      return text.trim() === '' || !Number.isFinite(Number(text)) ? 'storage.badReal' : null
     case 'bool':
       return text === 'true' || text === 'false' ? null : 'storage.badBool'
     case 'data':
