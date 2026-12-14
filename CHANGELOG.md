@@ -10,6 +10,7 @@ All notable changes to SCOUT, newest first.
 - Differing spots are boxed on the image, and on tvOS named by the element they cover
 - The recording's settled frame is the first baseline; without one, the first settled run becomes it. "Use this as the baseline" and "Accept all differing" update baselines
 - Advanced settings "max changed %" (0.1) and "min spot %" (0.002) tune the comparison
+- Storage tab: see the app's UserDefaults (its own file, other files and App Group suites), edit strings, numbers, booleans, dates and JSON-encoded values, delete keys, then save and relaunch
 
 ## 0.3.0
 
