@@ -134,6 +134,7 @@ func prefsHTTPError(_ error: Error) -> HTTPError {
     switch error {
     case let e as PrefsError: return HTTPError(.badRequest, message: e.description)
     case PreferencesError.appNotInstalled: return HTTPError(.notFound, message: PreferencesError.appNotInstalled.description)
+    case PreferencesError.simulatorNotBooted: return HTTPError(.conflict, message: PreferencesError.simulatorNotBooted.description)
     case let e as PreferencesError: return HTTPError(.badRequest, message: e.description)
     case let e as CommandError: return HTTPError(.internalServerError, message: e.description)
     default: return HTTPError(.internalServerError, message: "Couldn't read the preferences")

@@ -74,6 +74,7 @@
       {#if json}
         <textarea class="field mono area" aria-label={t('storage.value')} aria-invalid={error != null} spellcheck="false" value={draft}
                   oninput={(e) => input(e.currentTarget.value)}></textarea>
+        {#if entry.type !== 'data'}<p class="small muted">{t('storage.jsonNumbersHint')}</p>{/if}
       {:else if entry.type === 'bool'}
         <select class="field" aria-label={t('storage.value')} value={draft} onchange={(e) => input(e.currentTarget.value)}>
           <option value="true">true</option>

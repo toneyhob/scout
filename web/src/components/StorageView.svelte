@@ -17,6 +17,7 @@
   let entries = $state<PrefEntry[]>([])
   let loading = $state(false)
   let notInstalled = $state(false)
+  let notBooted = $state(false)
   let error = $state('')
   let search = $state('')
   let selectedKey = $state<string | null>(null)
@@ -47,7 +48,9 @@
   const sdkKeys = $derived(matching.filter((e) => isSdkKey(e.key)))
   /** The rows on screen in order, for the arrow keys; SDK keys only while their group is open. */
   const navRows = $derived(sdkOpen ? [...appKeys, ...sdkKeys] : appKeys)
-  const rowId = (key: string) => `pref-row-${navRows.findIndex((e) => e.key === key)}`
+  /** Folded SDK rows keep their ids: the index is in the full list, not the visible one. */
+  const rowIndex = $derived(new Map([...appKeys, ...sdkKeys].map((e, i) => [e.key, i])))
+  const rowId = (key: string) => `pref-row-${rowIndex.get(key) ?? -1}`
   const selected = $derived(entries.find((e) => e.key === selectedKey))
 
   function shortValue(e: PrefEntry): string {
@@ -74,6 +77,7 @@
     loading = true
     error = ''
     notInstalled = false
+    notBooted = false
     try {
       const items = await api.prefs.read(udid, bundleId, fileId)
       if (id !== loadId) return
@@ -85,7 +89,9 @@
       entries = []
       selectedKey = null
       const message = e instanceof Error ? e.message : String(e)
-      if ((e as { status?: number }).status === 404) notInstalled = true
+      const status = (e as { status?: number }).status
+      if (status === 404) notInstalled = true
+      else if (status === 409) notBooted = true
       else error = message
     } finally {
       if (id === loadId) loading = false
@@ -104,6 +110,7 @@
     loading = true
     error = ''
     notInstalled = false
+    notBooted = false
     try {
       const list = await api.prefs.files(udid, bundleId)
       if (id !== loadId) return
@@ -115,7 +122,9 @@
       entries = []
       loading = false
       const message = e instanceof Error ? e.message : String(e)
-      if ((e as { status?: number }).status === 404) notInstalled = true
+      const status = (e as { status?: number }).status
+      if (status === 404) notInstalled = true
+      else if (status === 409) notBooted = true
       else error = message
       return
     }
@@ -234,6 +243,7 @@
   const emptyText = $derived(
     !udid || !bundleId ? t('storage.pickApp')
       : notInstalled ? t('storage.notInstalled')
+      : notBooted ? t('storage.notBooted')
       : entries.length === 0 ? t('storage.empty')
       : t('storage.noMatch'),
   )

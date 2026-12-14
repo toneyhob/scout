@@ -23,11 +23,13 @@ struct PrefFile: Codable, Sendable, Equatable {
 enum PreferencesError: Error, CustomStringConvertible {
     case unknownFile
     case appNotInstalled
+    case simulatorNotBooted
 
     var description: String {
         switch self {
         case .unknownFile: "Unknown preferences file"
         case .appNotInstalled: "This app isn't installed on this Simulator"
+        case .simulatorNotBooted: "This Simulator isn't running"
         }
     }
 }
@@ -76,8 +78,13 @@ struct Preferences: Sendable {
         let file = try await resolve(udid, bundleId, fileId)
         let current = fileExists(file.path) ? try await export(udid, file.path) : Data()
         let updated = try PrefsCodec.apply(change, toPlist: current)
+        let existing = Set(try PrefsCodec.entries(fromPlist: current).map(\.key))
         _ = try? await runner.simctl(["terminate", udid, bundleId], stdin: nil)
         _ = try await runner.simctl(["spawn", udid, "defaults", "import", file.path, "-"], stdin: updated)
+        // `defaults import` merges into the domain, so removed keys need their own delete.
+        for key in change.delete where existing.contains(key) {
+            _ = try await runner.simctl(["spawn", udid, "defaults", "delete", file.path, key], stdin: nil)
+        }
         return try PrefsCodec.entries(fromPlist: updated)
     }
 
@@ -93,10 +100,14 @@ struct Preferences: Sendable {
     }
 
     private func container(_ udid: String, _ bundleId: String, _ kind: String) async throws -> String {
-        guard let out = try? await runner.simctl(["get_app_container", udid, bundleId, kind], stdin: nil) else {
+        do {
+            let out = try await runner.simctl(["get_app_container", udid, bundleId, kind], stdin: nil)
+            return String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            let text = "\(error)"
+            if text.contains("current state") || text.contains("Shutdown") { throw PreferencesError.simulatorNotBooted }
             throw PreferencesError.appNotInstalled
         }
-        return String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func groups(_ udid: String, _ bundleId: String) async -> [(String, String)] {

@@ -73,6 +73,13 @@ enum PrefsCodec {
         return false
     }
 
+    private static func containsNonFinite(_ value: Any) -> Bool {
+        if let a = value as? [Any] { return a.contains(where: containsNonFinite) }
+        if let d = value as? [String: Any] { return d.values.contains(where: containsNonFinite) }
+        if value is String || value is Date || value is Data { return false }
+        return (value as? NSNumber).map { !$0.doubleValue.isFinite } ?? false
+    }
+
     private static func jsonContainer(_ data: Data) -> Any? {
         guard !data.isEmpty, let obj = try? JSONSerialization.jsonObject(with: data),
               obj is [Any] || obj is [String: Any] else { return nil }
@@ -80,9 +87,19 @@ enum PrefsCodec {
     }
 
     private static func prettyJSON(_ obj: Any) -> String? {
-        let opts: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .fragmentsAllowed]
+        let opts: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .fragmentsAllowed, .withoutEscapingSlashes]
         guard JSONSerialization.isValidJSONObject(obj), let d = try? JSONSerialization.data(withJSONObject: obj, options: opts) else { return nil }
         return String(decoding: d, as: UTF8.self)
+    }
+
+    /// A copy for display only: dates become ISO 8601 text, data "<n bytes>", non-finite reals their description.
+    private static func displayCopy(_ value: Any) -> Any {
+        if let d = value as? Date { return isoFormatter(fractional: true).string(from: d) }
+        if let d = value as? Data { return "<\(d.count) bytes>" }
+        if let a = value as? [Any] { return a.map(displayCopy) }
+        if let d = value as? [String: Any] { return d.mapValues(displayCopy) }
+        if kind(of: value) == .real, let n = value as? NSNumber, !n.doubleValue.isFinite { return "\(n.doubleValue)" }
+        return value
     }
 
     private static func isoFormatter(fractional: Bool) -> ISO8601DateFormatter {
@@ -104,7 +121,12 @@ enum PrefsCodec {
             e.size = d.count
             if let obj = jsonContainer(d) { e.json = prettyJSON(obj) } else { e.editable = false }
         case .array, .dict:
-            if !containsBinary(value), let j = prettyJSON(value) { e.json = j } else { e.editable = false }
+            if !containsBinary(value), !containsNonFinite(value), let j = prettyJSON(value) {
+                e.json = j
+            } else {
+                e.editable = false
+                e.json = prettyJSON(displayCopy(value))
+            }
         }
         return e
     }
@@ -136,7 +158,7 @@ enum PrefsCodec {
         case .data:
             guard jsonContainer(old as! Data) != nil else { throw PrefsError.notEditable(key) }
             let obj = try parseJSON(key: key, text: text, like: .array, orObject: true)
-            return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+            return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
         case .array, .dict:
             if containsBinary(old) || !JSONSerialization.isValidJSONObject(old) { throw PrefsError.notEditable(key) }
             let obj = try parseJSON(key: key, text: text, like: type, orObject: false)
@@ -155,8 +177,8 @@ enum PrefsCodec {
         let isArray = obj is [Any], isDict = obj is [String: Any]
         let ok = any ? (isArray || isDict) : (like == .array ? isArray : isDict)
         guard ok else {
-            let want = any ? "an array or object" : (like == .array ? "an array" : "an object")
-            throw PrefsError.invalid(key: key, reason: "must be JSON \(want)")
+            let want = any ? "array or object" : (like == .array ? "array" : "object")
+            throw PrefsError.invalid(key: key, reason: "must be a JSON \(want)")
         }
         return obj
     }

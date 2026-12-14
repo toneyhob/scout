@@ -79,6 +79,29 @@ final class PrefsCodecTests: XCTestCase {
         }
         XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["nan": "[1]"], delete: []), toPlist: src))
         let e = try PrefsCodec.entries(fromPlist: src).first { $0.key == "nan" }
-        XCTAssertEqual(e?.editable, false); XCTAssertNil(e?.json)
+        XCTAssertEqual(e?.editable, false)
+        XCTAssertTrue(e?.json?.contains("nan") == true)
+    }
+
+    func testReadOnlyContainerShowsDisplayJSON() throws {
+        let src = try plist(["c": ["when": Date(timeIntervalSince1970: 0), "blob": Data([1, 2]), "n": 1]])
+        let e = try PrefsCodec.entries(fromPlist: src).first { $0.key == "c" }
+        XCTAssertEqual(e?.editable, false)
+        XCTAssertTrue(e?.json?.contains("1970-01-01T00:00:00.000Z") == true, e?.json ?? "nil")
+        XCTAssertTrue(e?.json?.contains("<2 bytes>") == true)
+        XCTAssertTrue(e?.json?.contains("\"n\" : 1") == true)
+    }
+
+    func testJSONIsNotSlashEscapedAndGrammarIsFixed() throws {
+        let d = try JSONSerialization.data(withJSONObject: ["u": "https://a.b/c"])
+        let src = try plist(["d": d, "arr": [1]])
+        let e = try PrefsCodec.entries(fromPlist: src).first { $0.key == "d" }
+        XCTAssertTrue(e?.json?.contains("https://a.b/c") == true, e?.json ?? "nil")
+        XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["arr": "{}"], delete: []), toPlist: src)) {
+            XCTAssertEqual("\($0)", "arr must be a JSON array")
+        }
+        XCTAssertThrowsError(try PrefsCodec.apply(PrefChange(set: ["d": "5"], delete: []), toPlist: src)) {
+            XCTAssertEqual("\($0)", "d must be a JSON array or object")
+        }
     }
 }

@@ -7,6 +7,7 @@ export const storage = {
   'storage.refresh': { en: 'Refresh', th: 'โหลดใหม่' },
   'storage.pickApp': { en: 'Select a Simulator and an app first', th: 'เลือก Simulator และแอปก่อน' },
   'storage.notInstalled': { en: "This app isn't installed on this Simulator", th: 'Simulator เครื่องนี้ยังไม่ได้ติดตั้งแอปนี้' },
+  'storage.notBooted': { en: 'Start this Simulator to see its storage.', th: 'เปิด Simulator เครื่องนี้ก่อน แล้วจะเห็นค่าที่แอปเก็บไว้' },
   'storage.empty': { en: "The app hasn't saved anything yet", th: 'แอปยังไม่ได้เก็บค่าอะไรไว้เลย' },
   'storage.noMatch': { en: 'No key matches your search', th: 'ไม่มี key ที่ตรงกับคำค้นหา' },
   'storage.loading': { en: 'Loading…', th: 'กำลังโหลด…' },
@@ -44,5 +45,6 @@ export const storage = {
   'storage.badReal': { en: 'Enter a number, for example 3.14', th: 'ใส่ตัวเลข เช่น 3.14' },
   'storage.badBool': { en: 'Choose true or false', th: 'เลือก true หรือ false' },
   'storage.badJson': { en: "This isn't valid JSON", th: 'ข้อความนี้ไม่ใช่ JSON ที่ถูกต้อง' },
+  'storage.jsonNumbersHint': { en: 'Numbers like 2.0 are saved as 2.', th: 'ตัวเลขอย่าง 2.0 จะถูกบันทึกเป็น 2' },
   'storage.badDate': { en: 'Enter a date like 2026-12-14T10:00:00Z', th: 'ใส่วันที่ในรูปแบบ เช่น 2026-12-14T10:00:00Z' },
 } satisfies Record<`storage.${string}`, Entry>
