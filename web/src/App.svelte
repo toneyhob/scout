@@ -88,9 +88,12 @@
   }
   .side.rail { width: 48px; }
   /* Fills the height left by the top bar. Banners stay on top; the views below scroll inside `.body`. */
-  .content { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+  .content { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px; }
+  /* Same side edges as the views, which sit inside .body's 4 px padding. */
+  .banner, .lost { margin: 0 4px; }
   .banner { flex: none; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
-  .body { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  /* 4 px of the 16 px edge lives here, inside the scroll box, so focus rings (2 px + 2 px offset) aren't clipped. */
+  .body { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 4px; }
   .lost { flex: none; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .lost span { flex: 1 1 260px; }
   .relaunch { border: 0; background: var(--warn-solid); color: var(--on-warn-solid); }
