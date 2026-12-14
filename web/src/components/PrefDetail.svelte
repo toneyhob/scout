@@ -4,7 +4,9 @@
   import type { MessageKey } from '../lib/messages/index.ts'
   import { checkEdit, isSecretKey, timeHints } from '../lib/prefs'
   import type { PrefEntry } from '../lib/types'
+  import { type Json } from '../lib/jsontree'
   import Icon from './Icon.svelte'
+  import JsonTree from './JsonTree.svelte'
 
   let { entry, staged, deleted, revealed, onedit, onvalid, ondelete, onundelete, ontoggle, onclose }: {
     entry: PrefEntry
@@ -27,6 +29,12 @@
   const json = untrack(() => entry.type === 'data' || entry.type === 'array' || entry.type === 'dict')
   let draft = $state(untrack(() => staged ?? original))
   let error = $state<MessageKey | null>(null)
+
+  let editing = $state(false)
+  // What the tree shows: the staged text when it parses, else the original. Null falls back to plain text.
+  const tree = $derived.by((): { value: Json } | null => {
+    try { return { value: JSON.parse(draft) as Json } } catch { return null }
+  })
 
   const hidden = $derived(isSecretKey(entry.key) && !revealed)
   const hints = $derived(json ? {} : timeHints(draft))
@@ -67,14 +75,21 @@
       <p class="small muted">{t('storage.readOnly')}</p>
       {#if entry.type === 'data' && entry.json == null}
         <p class="small mono">{t('storage.binary', { n: entry.size ?? 0 })}</p>
+      {:else if json && tree}
+        <JsonTree value={tree.value} />
       {:else}
         <pre class="code">{original}</pre>
       {/if}
     {:else}
-      {#if json}
+      {#if json && !editing && tree}
+        <JsonTree value={tree.value}>
+          <button class="btn sm" onclick={() => (editing = true)}>{t('storage.edit')}</button>
+        </JsonTree>
+      {:else if json}
+        {#if tree}<div class="viewbar"><button class="btn sm" onclick={() => (editing = false)}>{t('storage.done')}</button></div>{/if}
         <textarea class="field mono area" aria-label={t('storage.value')} aria-invalid={error != null} spellcheck="false" value={draft}
                   oninput={(e) => input(e.currentTarget.value)}></textarea>
-        {#if entry.type !== 'data'}<p class="small muted">{t('storage.jsonNumbersHint')}</p>{/if}
+        <p class="small muted">{t('storage.jsonNumbersHint')}</p>
       {:else if entry.type === 'bool'}
         <select class="field" aria-label={t('storage.value')} value={draft} onchange={(e) => input(e.currentTarget.value)}>
           <option value="true">true</option>
@@ -103,6 +118,7 @@
   .acts { flex: none; padding: 4px 12px 8px; display: flex; gap: 8px; align-items: center; border-bottom: 1px solid var(--border); }
   .meta { flex: 1 1 0; min-width: 0; }
   .scroll { flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .viewbar { display: flex; justify-content: flex-end; }
   .scroll p { margin: 0; }
   .area { width: 100%; min-height: 220px; padding: 8px 10px; resize: vertical; font-size: 12px; line-height: 1.5; height: auto; }
   .scroll .field { width: 100%; }
