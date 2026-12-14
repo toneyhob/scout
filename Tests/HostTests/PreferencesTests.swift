@@ -1,4 +1,5 @@
 import XCTest
+import Hummingbird
 @testable import Host
 
 final class FakeSimRunner: SimRunner, @unchecked Sendable {
@@ -96,5 +97,20 @@ final class PreferencesTests: XCTestCase {
                                                   change: PrefChange(set: [:], delete: []))
         XCTAssertFalse(runner.calls.contains { $0.args.contains("export") })
         XCTAssertTrue(runner.calls.contains { $0.args.prefix(4) == ["spawn", "U", "defaults", "import"] })
+    }
+
+    func testPrefsErrorsMapToBadRequest() {
+        let invalid = prefsHTTPError(PrefsError.invalid(key: "i", reason: "isn't a whole number"))
+        XCTAssertEqual(invalid.status, .badRequest)
+        XCTAssertEqual(invalid.body, "i isn't a whole number")
+        let unknown = prefsHTTPError(PreferencesError.unknownFile)
+        XCTAssertEqual(unknown.status, .badRequest)
+        XCTAssertEqual(unknown.body, "Unknown preferences file")
+        let command = prefsHTTPError(CommandError(description: "x"))
+        XCTAssertEqual(command.status, .internalServerError)
+        XCTAssertEqual(command.body, "x")
+        let garbage = prefsHTTPError(NSError(domain: NSCocoaErrorDomain, code: 3840))
+        XCTAssertEqual(garbage.status, .internalServerError)
+        XCTAssertEqual(garbage.body, "Couldn't read the preferences")
     }
 }

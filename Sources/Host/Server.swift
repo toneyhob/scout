@@ -129,6 +129,23 @@ func decodeEntryEdit(_ req: Request) async throws -> EntryEditRequest {
     }
 }
 
+/// Maps preferences errors to HTTP answers: bad input is the caller's, anything else is the Host's.
+func prefsHTTPError(_ error: Error) -> HTTPError {
+    switch error {
+    case let e as PrefsError: return HTTPError(.badRequest, message: e.description)
+    case let e as PreferencesError: return HTTPError(.badRequest, message: e.description)
+    case let e as CommandError: return HTTPError(.internalServerError, message: e.description)
+    default: return HTTPError(.internalServerError, message: "Couldn't read the preferences")
+    }
+}
+
+struct PrefFileItem: Codable, Sendable { var id: String; var label: String }
+
+/// Maps preferences errors to HTTP answers.
+func mapPrefsError<T>(_ body: () async throws -> T) async throws -> T {
+    do { return try await body() } catch { throw prefsHTTPError(error) }
+}
+
 /// Maps store and recorder errors to the HTTP answers of the UI test API.
 func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
     do {
@@ -314,6 +331,7 @@ enum Server {
         // Like recording changes, run progress reaches the Hub through one stream to keep its order.
         let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
         let pass = ScreenPass(store: store, onRun: { run in await hub.runScreens(run) })
+        let preferences = Preferences()
         let runner = Runner(
             store: store, signals: hub,
             launcher: LauncherRelauncher(hub: hub, launch: { r in
@@ -396,6 +414,42 @@ enum Server {
             return AppStatus(booted: booted, running: pid != nil, pid: pid, probeConnected: probe != nil)
         }
         api.get("builds") { _, _ in Items(items: Simctl.findBuilds(in: opt.buildRoots)) }
+        // MARK: Storage
+        func prefsTarget(_ req: Request) throws -> (udid: String, bundleId: String) {
+            guard let udid = req.uri.queryParameters.get("udid"),
+                  let bundleId = req.uri.queryParameters.get("bundleId") else {
+                throw HTTPError(.badRequest, message: "A Simulator and an app are required")
+            }
+            return (udid, bundleId)
+        }
+        func prefsFile(_ req: Request) throws -> String {
+            guard let file = req.uri.queryParameters.get("file") else {
+                throw HTTPError(.badRequest, message: "A preferences file is required")
+            }
+            return file
+        }
+        api.get("prefs/files") { req, _ in
+            let t = try prefsTarget(req)
+            return try await mapPrefsError {
+                Items(items: try await preferences.files(udid: t.udid, bundleId: t.bundleId)
+                    .map { PrefFileItem(id: $0.id, label: $0.label) })
+            }
+        }
+        api.get("prefs") { req, _ in
+            let t = try prefsTarget(req), file = try prefsFile(req)
+            return try await mapPrefsError {
+                Items(items: try await preferences.read(udid: t.udid, bundleId: t.bundleId, fileId: file))
+            }
+        }
+        api.put("prefs") { req, ctx in
+            let t = try prefsTarget(req), file = try prefsFile(req)
+            let change: PrefChange
+            do { change = try await req.decode(as: PrefChange.self, context: ctx) }
+            catch { throw HTTPError(.badRequest, message: "Invalid data") }
+            return try await mapPrefsError {
+                Items(items: try await preferences.write(udid: t.udid, bundleId: t.bundleId, fileId: file, change: change))
+            }
+        }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
             return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
