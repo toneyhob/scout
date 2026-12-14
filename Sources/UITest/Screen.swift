@@ -83,8 +83,12 @@ public enum ScreenSkip {
             guard c.kind == .textIs, let element = c.element, let label = element.label, let want = c.text,
                   !want.isEmpty else { return false }
             // The text the recording showed there (value first); without it, the element's label.
-            if let previous, let n = node(for: element, in: previous.nodes) { return text(of: n) != want }
-            return label != want
+            var old = label
+            if let previous, let n = node(for: element, in: previous.nodes) { old = text(of: n) ?? label }
+            guard old != want else { return false }
+            // A rename changes this screen only if this screen showed the old text.
+            guard let recorded else { return true }
+            return recorded.nodes.contains { $0.label == old || $0.value == old }
         }) { return .renamed }
         if let recorded, ownChecks.contains(where: { c in
             guard c.kind == .textIs, let want = c.text, !want.isEmpty, let element = c.element,

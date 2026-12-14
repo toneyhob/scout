@@ -50,6 +50,19 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(reason(before: [textCheck("Profile1", "Profile2")], previous: named), .renamed)
     }
 
+    func testRenameBeforePressSkipsOnlyWhenThisScreenShowedTheOldText() {
+        let prev = AXSnapshot(nodes: [node("Profile1", frame)], focus: nil)
+        let check = [textCheck("Profile1", "Profile2")]
+        // The next screen never showed "Profile1": the rename cannot change it, so it is compared.
+        let home = AXSnapshot(nodes: [node("Watch Now", frame)], focus: nil)
+        XCTAssertNil(reason(before: check, previous: prev, recorded: home))
+        // The next screen showed it (as a label or a value): the rename may change it.
+        let header = AXSnapshot(nodes: [node("Profile1", frame)], focus: nil)
+        XCTAssertEqual(reason(before: check, previous: prev, recorded: header), .renamed)
+        let valued = AXSnapshot(nodes: [node("Account", frame, value: "Profile1")], focus: nil)
+        XCTAssertEqual(reason(before: check, previous: prev, recorded: valued), .renamed)
+    }
+
     func testOwnTextCheckDifferentFromRecordingSkips() {
         let snap = AXSnapshot(nodes: [node("Title", frame, value: "Old")], focus: nil)
         XCTAssertEqual(reason(own: [textCheck("Title", "New")], recorded: snap), .renamed)
