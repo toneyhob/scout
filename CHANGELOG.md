@@ -2,7 +2,7 @@
 
 All notable changes to SCOUT, newest first.
 
-## Unreleased
+## 0.4.0
 
 - Screens are compared to the recording after every run: differences are boxed and explained, moving parts are left out, and a played screen can become the new baseline
 - Each played screen (the opening screen and every step) is compared to its baseline for the same device and OS after a run or queue ends; steps with edited recorded data, a renaming text check, or a copied or missing frame are skipped
