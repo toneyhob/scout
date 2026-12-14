@@ -43,6 +43,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Play one test or all of them with "▶ Play": SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows each step's result with a screenshot
 - Recording also saves the app's API responses with the test. Set a test's "API data" to "Recorded" and it plays on those responses, so the screens look the same every run; open "API data" on a test card to see or edit a response
 - "Duplicate" copies a test with its steps, settings and recorded data
+- Screen compare: after a run or queue ends, each played screen is compared to its baseline for the same device and OS. Differing spots are boxed on the image (and named by element on tvOS), moving parts are masked, and a difference is a warning, never a failure. The recording's settled frame is the first baseline, otherwise the first settled run becomes it; "Use this as the baseline" and "Accept all differing" update baselines, and "max changed %" and "min spot %" in Advanced settings tune the comparison
 - Checks other than focus, export and iOS come in later milestones
 
 **Simulators**

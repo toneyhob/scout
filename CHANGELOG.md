@@ -2,6 +2,15 @@
 
 All notable changes to SCOUT, newest first.
 
+## Unreleased
+
+- Screens are compared to the recording after every run: differences are boxed and explained, moving parts are left out, and a played screen can become the new baseline
+- Each played screen (the opening screen and every step) is compared to its baseline for the same device and OS after a run or queue ends; steps with edited recorded data, a renaming text check, or a copied or missing frame are skipped
+- Frames that did not settle are masked, and differences are a warning, never a failure
+- Differing spots are boxed on the image, and on tvOS named by the element they cover
+- The recording's settled frame is the first baseline; without one, the first settled run becomes it. "Use this as the baseline" and "Accept all differing" update baselines
+- Advanced settings "max changed %" (0.1) and "min spot %" (0.002) tune the comparison
+
 ## 0.3.0
 
 - UI Tests wait for the screen to settle before each screenshot: the app reports pending timers, animations and loads, and two matching frames confirm it. A step that never settles gets a "not settled" warning instead of a wrong screenshot
