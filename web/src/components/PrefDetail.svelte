@@ -131,7 +131,9 @@
   .acts { flex: none; padding: 4px 12px 8px; display: flex; gap: 8px; align-items: center; border-bottom: 1px solid var(--border); }
   .meta { flex: 1 1 0; min-width: 0; }
   .scroll { flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-  .jsonbar { display: flex; gap: 8px; }
+  /* Sticks to the top of the scroll box so the buttons stay in view while the pane scrolls. */
+  .jsonbar { display: flex; gap: 8px; position: sticky; top: -12px; z-index: 1; margin: 0 -12px; padding: 12px 12px 4px; background: var(--surface); }
+  .jsonbar:first-child { margin-top: -12px; }
   .editor { border: 1px solid var(--ink-300); border-radius: var(--radius-lg); }
   .editor:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
   .editor :global(.cm-editor) { border-radius: calc(var(--radius-lg) - 1px); overflow: hidden; }

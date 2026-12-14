@@ -317,7 +317,7 @@
       {#if saveError}<span class="msg" role="alert">{saveError}</span>{/if}
       <span class="spacer"></span>
       {#if count > 0}
-        <button class="btn sm" onclick={() => { staged = {}; invalidKey = null }} disabled={saving}>{t('storage.discard')}</button>
+        <button class="btn sm" onclick={() => { staged = {}; invalidKey = null; gen++ }} disabled={saving}>{t('storage.discard')}</button>
         <button class="btn sm primary" onclick={save} disabled={!canSave} title={busyTest ? t('storage.busyTest') : ''}>
           {t(saving ? 'storage.saving' : 'storage.save')}
         </button>
