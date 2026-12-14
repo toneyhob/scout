@@ -218,8 +218,8 @@ final class RecorderTests: XCTestCase {
         XCTAssertTrue(ok)
         let s = await recorder.state!
         XCTAssertEqual(s.steps.map(\.action), [.press(.right), .press(.right)])
-        // Step 1 is cut short by the second press (one frame); step 2 settles (two frames).
-        XCTAssertEqual(shots.calls, 3)
+        // Step 1 is cut short by the second press (one frame, and one more for its previous frame); step 2 settles (two frames).
+        XCTAssertEqual(shots.calls, 4)
         XCTAssertTrue(try imageExists(s.steps[0].id))
         XCTAssertTrue(try imageExists(s.steps[1].id))
     }
@@ -1114,5 +1114,100 @@ extension RecorderTests {
         await capture("/x", ts: 0.5)
         _ = try await recorder.stop()
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+
+    // MARK: Settled flag and previous frame of the kept recording frame
+
+    private func prevURL(_ stepId: String) throws -> URL {
+        try store.stepPrevURL(bundleId: bundle, testId: test.id, stepId: stepId)
+    }
+
+    private func withFrames(_ frames: [UInt8]) {
+        recorder = Recorder(store: store, link: link, shots: FrameShots(frames: frames), screens: screens,
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200), match: Self.bytesMatch, onChange: { _ in })
+    }
+
+    func testSettledStepRecordsSettledTrue() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let shot = await poll { (try? self.imageExists(await self.firstStepId())) == true }
+        XCTAssertTrue(shot)
+        let saved = try await recorder.stop()
+        let id = saved.steps[0].id
+        XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: test.id, stepId: id).settled, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try prevURL(id).path))
+    }
+
+    func testPressDuringSettleRecordsSettledFalse() async throws {
+        recorder = Recorder(store: store, link: link, shots: SlowShots(delay: .milliseconds(150)), screens: screens,
+                            settle: .milliseconds(30), helloTimeout: .milliseconds(200), match: Self.bytesMatch, onChange: { _ in })
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        try await Task.sleep(for: .milliseconds(80))   // capture of step 1 in flight, not settled yet
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let saved = try await recorder.stop()
+        let id = saved.steps[0].id
+        XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: test.id, stepId: id).settled, false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try prevURL(id).path))
+    }
+
+    func testRetakeSettledReplacesFlag() async throws {
+        // Busy until the deadline: the first capture keeps frame 2 over frame 1. The retake sees frame 3 twice.
+        withFrames([1, 2, 3])
+        screens.inFlight = 1
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let id = await firstStepId()
+        let url = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: id)
+        let first = await poll { (try? Data(contentsOf: url)) == Data([2]) }
+        XCTAssertTrue(first)
+        XCTAssertEqual(try Data(contentsOf: prevURL(id)), Data([1]))
+        screens.inFlight = 0
+        await recorder.focusChanged(udid: udid)
+        let retook = await poll { (try? Data(contentsOf: url)) == Data([3]) }
+        XCTAssertTrue(retook)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: test.id, stepId: id).settled, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try prevURL(id).path))
+    }
+
+    func testUnsettledRetakeKeepsPrev() async throws {
+        // Busy throughout: each capture takes two frames at its deadline, the first one becoming its previous frame.
+        withFrames(Array(1...20))
+        screens.inFlight = 1
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let id = await firstStepId()
+        let url = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: id)
+        let first = await poll { (try? Data(contentsOf: url)) == Data([2]) }
+        XCTAssertTrue(first)
+        await recorder.focusChanged(udid: udid)
+        let retook = await poll { (try? Data(contentsOf: url)) == Data([4]) }
+        XCTAssertTrue(retook)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: test.id, stepId: id).settled, false)
+        XCTAssertEqual(try Data(contentsOf: prevURL(id)), Data([3]))
+        let files = try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+        XCTAssertTrue(files.filter { $0.contains("retake") || $0.contains(".new.") }.isEmpty)
+    }
+
+    func testReRecordFromStepOneDropsLaunchBaselines() async throws {
+        try allowLaunchSettle()
+        try saveSteps(1)
+        let dir = store.root.appendingPathComponent("tests/\(bundle)/\(test.id)/baselines/k")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let baseline = dir.appendingPathComponent("launch.png")
+        try Data([9]).write(to: baseline)
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: 0,
+                                    openingScreen: true, launchStart: Date().timeIntervalSince1970)
+        let url = try launchImage
+        let shot = await poll { FileManager.default.fileExists(atPath: url.path) }
+        XCTAssertTrue(shot)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        _ = try await recorder.stop()
+        XCTAssertNotNil(store.launchScreen(bundleId: bundle, testId: test.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: baseline.path))
     }
 }

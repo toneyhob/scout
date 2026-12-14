@@ -95,6 +95,8 @@ actor Recorder {
     /// Where each step's first settle attempt ended, by step id (`LaunchScreen.id` for the launch): when it settled,
     /// else when it gave up or was cut short. Replay cuts its windows the same way. Retakes never move it.
     private var settledAt: [String: Double] = [:]
+    /// Whether the frame finally kept for each screen settled (the first capture, or the retake that replaced it).
+    private var keptSettled: [String: Bool] = [:]
     /// When the launch began; the launch window ends at the first press.
     private var launchStart: Double?
     /// The launch screen has its screenshot (`steps/launch.png`) in this session.
@@ -288,6 +290,8 @@ actor Recorder {
             // A re-record that recorded nothing replaces nothing.
             if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
             if let launchScreen {
+                // A new launch screen (a recording from step 1) makes the launch's baselines stale.
+                try store.dropBaselines(bundleId: final.bundleId, testId: final.testId, stepId: LaunchScreen.id)
                 try store.saveLaunchScreen(launchScreen, bundleId: final.bundleId, testId: final.testId)
                 test.launchScreenshot = launchShot
             }
@@ -303,6 +307,7 @@ actor Recorder {
         }
         snapshots = [:]
         settledAt = [:]
+        keptSettled = [:]
         windowed = []
         captured = []
         state = nil
@@ -320,7 +325,8 @@ actor Recorder {
         // A settle the first press cut short ended at that press.
         return StepScreen(snapshot: snapshot, focused: Self.focused(next: first, snapshot: snapshot),
                           requests: activity.requests, events: activity.events,
-                          settledAt: settledAt[LaunchScreen.id].map { min($0, first.ts) })
+                          settledAt: settledAt[LaunchScreen.id].map { min($0, first.ts) },
+                          settled: keptSettled[LaunchScreen.id])
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
@@ -360,6 +366,7 @@ actor Recorder {
         screenTasks = []
         snapshots = [:]
         settledAt = [:]
+        keptSettled = [:]
         windowed = []
         captured = []
         helloWaiter = nil
@@ -441,7 +448,8 @@ actor Recorder {
                          current: @escaping @Sendable (isolated Recorder) -> Bool, mine: UUID) async {
         defer { captures[id] = nil }
         guard session == mine, let s = state,
-              let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: id)
+              let url = try? store.stepImageURL(bundleId: s.bundleId, testId: s.testId, stepId: id),
+              let prevUrl = try? store.stepPrevURL(bundleId: s.bundleId, testId: s.testId, stepId: id)
         else { return }
         // A screen no longer on show (a newer press came) keeps a frame at once.
         let deadline = current(self) ? deadline : Date().timeIntervalSince1970
@@ -450,6 +458,12 @@ actor Recorder {
         let dir = url.deletingLastPathComponent()
         let out = again ? dir.appendingPathComponent("\(id).retake.png")
             : id == LaunchScreen.id ? dir.appendingPathComponent("\(id).new.png") : url
+        // The frame before `out`, kept beside it when it did not settle; it follows `out` wherever `out` goes.
+        let prevOut = out.deletingPathExtension().appendingPathExtension("prev.png")
+        let discard = {
+            try? FileManager.default.removeItem(at: out)
+            try? FileManager.default.removeItem(at: prevOut)
+        }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch { return }
@@ -465,12 +479,12 @@ actor Recorder {
                 try? await Task.sleep(for: Self.fallbackEvery)
             }
         }
-        let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out,
+        let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out, prev: prevOut,
                                                 after: after, deadline: deadline, settings: settings)
         refresher?.cancel()
         let fallback = fallbacks.removeValue(forKey: id)
         guard session == mine, state != nil else {
-            try? FileManager.default.removeItem(at: out)
+            discard()
             return
         }
         // The first attempt decides the cut, settled or not; the window's end caps it.
@@ -486,13 +500,13 @@ actor Recorder {
         if !postFrame { snapshot = fallback }
         // A retake without a snapshot would only swap the screenshot; keep the first capture.
         guard session == mine, !again || snapshot != nil else {
-            try? FileManager.default.removeItem(at: out)
+            discard()
             return
         }
         // A failed capture can leave nothing or a partial file; only a non-empty image counts.
         let size = (try? FileManager.default.attributesOfItem(atPath: out.path)[.size] as? Int) ?? 0
         guard size > 0 else {
-            try? FileManager.default.removeItem(at: out)
+            discard()
             return
         }
         // The session may have ended (abort) while the capture ran; a retake also needs the
@@ -500,7 +514,7 @@ actor Recorder {
         // before the first press keeps no launch screen.
         let stoppedBeforePress = id == LaunchScreen.id && stopping && state?.steps.isEmpty == true
         guard session == mine, state != nil, !again || current(self), !stoppedBeforePress else {
-            try? FileManager.default.removeItem(at: out)
+            discard()
             return
         }
         // A retake replaces the first screenshot even when it did not settle (the existing retake rule);
@@ -510,10 +524,22 @@ actor Recorder {
             let placed = fm.fileExists(atPath: url.path) ? (try? fm.replaceItemAt(url, withItemAt: out)) != nil
                 : (try? fm.moveItem(at: out, to: url)) != nil
             guard placed else {
-                try? FileManager.default.removeItem(at: out)
+                discard()
                 return
             }
+            // The kept frame's previous frame goes with it; a settled frame has none.
+            if fm.fileExists(atPath: prevOut.path) {
+                let movedPrev = fm.fileExists(atPath: prevUrl.path) ? (try? fm.replaceItemAt(prevUrl, withItemAt: prevOut)) != nil
+                    : (try? fm.moveItem(at: prevOut, to: prevUrl)) != nil
+                if !movedPrev {
+                    try? fm.removeItem(at: prevOut)
+                    try? fm.removeItem(at: prevUrl)
+                }
+            } else {
+                try? fm.removeItem(at: prevUrl)
+            }
         }
+        keptSettled[id] = result.settled
         if id == LaunchScreen.id {
             launchShot = true
         } else if let idx = state?.steps.firstIndex(where: { $0.id == id }) {
@@ -543,7 +569,8 @@ actor Recorder {
         let next = state?.steps.dropFirst(idx + 1).first
         // A settle the next press cut short ended at that press.
         let screen = StepScreen(snapshot: snapshot, focused: Self.focused(next: next, snapshot: snapshot),
-                                requests: activity.requests, events: activity.events, settledAt: settledAt[stepId].map { min($0, end) })
+                                requests: activity.requests, events: activity.events, settledAt: settledAt[stepId].map { min($0, end) },
+                                settled: keptSettled[stepId])
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true
         onChange(state)
