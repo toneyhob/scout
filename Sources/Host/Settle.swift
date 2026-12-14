@@ -54,12 +54,14 @@ struct Settler: Sendable {
     }
 
     private static let poll = Duration.milliseconds(50)
+    /// How often a recording takes a frame while the app is busy.
+    static let busyFrameEvery = 0.5
 
     /// Settles the screen of `bundleId` on `udid`. The last frame is left at `url` (when given), also
     /// when the step did not settle by `deadline` or the task was cancelled. A step that did not settle also
     /// leaves the frame taken before it at `prev` (when given); a settled one leaves nothing there.
     func settledFrame(udid: String, bundleId: String, to url: URL?, prev: URL? = nil, after: Double, deadline: Double,
-                      settings: TestSettings) async -> SettleResult {
+                      settings: TestSettings, busyFrames: Bool = false) async -> SettleResult {
         let fm = FileManager.default
         let scratch = fm.temporaryDirectory.appendingPathComponent("scout-settle-\(UUID().uuidString)")
         try? fm.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -78,6 +80,16 @@ struct Settler: Sendable {
         while !Task.isCancelled, now() < deadline {
             guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
                 wasBusy = true
+                // Recording: a press can end the wait at any moment, so keep a recent frame while the app is busy.
+                if busyFrames, url != nil, now() - (last?.at ?? -.infinity) >= Self.busyFrameEvery {
+                    let slot = last.map { 1 - $0.slot } ?? 0
+                    let at = now()
+                    if await capture(udid: udid, to: slots[slot]) {
+                        older = last?.slot
+                        last = (slot, at)
+                    }
+                    continue
+                }
                 try? await Task.sleep(for: Self.poll)
                 continue
             }

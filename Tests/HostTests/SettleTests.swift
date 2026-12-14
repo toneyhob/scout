@@ -76,13 +76,13 @@ final class SettleTests: XCTestCase {
     private func clock() -> Double { Date().timeIntervalSince1970 }
 
     private func settle(frames: [UInt8], failOn: Set<Int> = [], idle: [IdleReport?]? = nil,
-                        deadline: Double = 1, prev: URL? = nil) async -> SettleResult {
+                        deadline: Double = 1, prev: URL? = nil, busyFrames: Bool = false) async -> SettleResult {
         shots = FrameShots(frames: frames, failOn: failOn)
         if let idle { signals = FakeSettleSignals(idle: idle) }
         let settler = Settler(signals: signals, shots: shots,
                               match: { (try? Data(contentsOf: $0)) == (try? Data(contentsOf: $1)) })
         return await settler.settledFrame(udid: "U", bundleId: "b", to: url, prev: prev, after: clock(),
-                                          deadline: clock() + deadline, settings: s)
+                                          deadline: clock() + deadline, settings: s, busyFrames: busyFrames)
     }
 
     func testSettlesWhenIdleAndTwoFramesMatch() async throws {
@@ -212,6 +212,30 @@ final class SettleTests: XCTestCase {
         XCTAssertEqual(shots.calls, 1)
         XCTAssertEqual(try Data(contentsOf: url), Data([1]))
         XCTAssertFalse(FileManager.default.fileExists(atPath: prev.path))
+    }
+
+    func testBusyFramesKeepTheNewestScreenForACancel() async throws {
+        // Recording: the app turns busy after the first frame and stays busy until QA presses. The frame kept is
+        // a recent one, not the one from before the busy spell (the splash screen, say).
+        let busyFrom = clock() + 0.05
+        signals.idleFn = { Date().timeIntervalSince1970 < busyFrom
+            ? IdleReport(timers: 0, animations: 0, loads: 0) : IdleReport(timers: 0, animations: 1, loads: 0) }
+        let task = Task { await settle(frames: [1, 2, 3, 4, 5, 6, 7, 8], deadline: 30, busyFrames: true) }
+        try? await Task.sleep(for: .milliseconds(1300))
+        task.cancel()
+        let r = await task.value
+        XCTAssertFalse(r.settled)
+        XCTAssertGreaterThanOrEqual(shots.calls, 3)
+        XCTAssertEqual(try Data(contentsOf: url), Data([UInt8(shots.calls)]))
+    }
+
+    func testWithoutBusyFramesABusySpellTakesNoFrames() async throws {
+        let busyFrom = clock() + 0.05
+        signals.idleFn = { Date().timeIntervalSince1970 < busyFrom
+            ? IdleReport(timers: 0, animations: 0, loads: 0) : IdleReport(timers: 0, animations: 1, loads: 0) }
+        let r = await settle(frames: [1, 2, 3], deadline: 0.8)
+        XCTAssertFalse(r.settled)
+        XCTAssertEqual(shots.calls, 1)
     }
 
     func testCancelledTaskStopsAtOnceWithAFrame() async {

@@ -481,7 +481,7 @@ actor Recorder {
             }
         }
         let result = await settler.settledFrame(udid: s.udid, bundleId: s.bundleId, to: out, prev: prevOut,
-                                                after: after, deadline: deadline, settings: settings)
+                                                after: after, deadline: deadline, settings: settings, busyFrames: true)
         refresher?.cancel()
         let fallback = fallbacks.removeValue(forKey: id)
         guard session == mine, state != nil else {
