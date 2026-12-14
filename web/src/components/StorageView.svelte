@@ -65,6 +65,7 @@
     if (count === 0) return true
     if (!window.confirm(t('storage.discardConfirm', { n: count }))) return false
     staged = {}
+    invalidKey = null
     return true
   }
 
@@ -133,6 +134,7 @@
         }
         prev = next
         selectedKey = null
+        invalidKey = null
         revealed = {}
         saveError = ''
         void load(false)
@@ -150,12 +152,14 @@
     }
     fileId = e.currentTarget.value
     selectedKey = null
+    invalidKey = null
     saveError = ''
     void loadEntries()
   }
 
   function refresh() {
     if (!confirmDiscard()) return
+    invalidKey = null
     saveError = ''
     void load(true)
   }
@@ -265,7 +269,7 @@
         <span role="columnheader">{t('storage.key')}</span><span role="columnheader">{t('storage.type')}</span><span role="columnheader">{t('storage.value')}</span>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="rows" role="grid" tabindex="0" onkeydown={onlistkey} aria-activedescendant={selectedKey ? rowId(selectedKey) : undefined}
+      <div class="rows" role="grid" tabindex="0" onkeydown={onlistkey} aria-activedescendant={selectedKey && navRows.some((r) => r.key === selectedKey) ? rowId(selectedKey) : undefined}
            aria-label={t('storage.listLabel')}>
         {#if error}
           <p class="note err" role="alert">{error}</p>
@@ -289,7 +293,7 @@
       <div class="col-detail">
         {#key `${selected.key}:${gen}`}
           <PrefDetail entry={selected} staged={change?.set[selected.key]} deleted={isDeleted(selected.key)} revealed={!!revealed[rkey(selected.key)]}
-                      onedit={(text) => edit(selected, text)} onvalid={(ok) => { const k = selected.key; if (ok) { if (invalidKey === k) invalidKey = null } else invalidKey = k }} ondelete={() => remove(selected)} onundelete={() => undelete(selected)}
+                      onedit={(text) => edit(selected, text)} onvalid={(k, ok) => { if (!ok) invalidKey = k; else if (invalidKey === k) invalidKey = null }} ondelete={() => remove(selected)} onundelete={() => undelete(selected)}
                       ontoggle={() => (revealed[rkey(selected.key)] = !revealed[rkey(selected.key)])} onclose={() => (selectedKey = null)} />
         {/key}
       </div>
@@ -303,7 +307,7 @@
       {#if saveError}<span class="msg" role="alert">{saveError}</span>{/if}
       <span class="spacer"></span>
       {#if count > 0}
-        <button class="btn sm" onclick={() => (staged = {})} disabled={saving}>{t('storage.discard')}</button>
+        <button class="btn sm" onclick={() => { staged = {}; invalidKey = null }} disabled={saving}>{t('storage.discard')}</button>
         <button class="btn sm primary" onclick={save} disabled={!canSave} title={busyTest ? t('storage.busyTest') : ''}>
           {t(saving ? 'storage.saving' : 'storage.save')}
         </button>

@@ -14,7 +14,7 @@
     revealed: boolean
     onedit: (text: string) => void
     /** Whether the editor holds text that can be saved; Save waits until it does. */
-    onvalid: (ok: boolean) => void
+    onvalid: (key: string, ok: boolean) => void
     ondelete: () => void
     onundelete: () => void
     ontoggle: () => void
@@ -23,6 +23,7 @@
 
   // The parent rebuilds this pane (`{#key}`) when the key or the loaded values change, so these are read once.
   const original = untrack(() => entry.json ?? entry.value ?? '')
+  const key = untrack(() => entry.key)
   const json = untrack(() => entry.type === 'data' || entry.type === 'array' || entry.type === 'dict')
   let draft = $state(untrack(() => staged ?? original))
   let error = $state<MessageKey | null>(null)
@@ -34,11 +35,11 @@
   function input(text: string) {
     draft = text
     error = checkEdit(entry, text) as MessageKey | null
-    onvalid(!error)
+    onvalid(key, !error)
     if (!error) onedit(text)
   }
   // Leaving the pane drops the unsaved draft, so it no longer blocks Save.
-  $effect(() => () => onvalid(true))
+  $effect(() => () => onvalid(key, true))
 </script>
 
 <section class="detail" aria-label={entry.key}>
