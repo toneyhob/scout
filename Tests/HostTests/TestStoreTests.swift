@@ -388,4 +388,91 @@ final class TestStoreTests: XCTestCase {
             XCTAssertEqual(($0 as? HTTPError)?.status, .badRequest)
         }
     }
+
+    func testBaselineKeySanitises() {
+        XCTAssertEqual(store.baselineKey(device: "Apple TV 4K (3rd generation)", osVersion: "27.0"), "Apple_TV_4K__3rd_generation_-27.0")
+    }
+
+    private func touch(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: url)
+    }
+
+    func testSavePrunesBaselinesOfRemovedSteps() throws {
+        var t = try make()
+        t.steps = [Step(id: "a", action: .press(.up)), Step(id: "b", action: .press(.down))]
+        try store.save(t)
+        let key = "dev-27.0"
+        func urls(_ id: String) throws -> [URL] {
+            [try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: id),
+             try store.baselinePrevURL(bundleId: bundle, testId: t.id, key: key, stepId: id),
+             try store.baselineSnapshotURL(bundleId: bundle, testId: t.id, key: key, stepId: id)]
+        }
+        for id in ["a", "b", "launch"] { for u in try urls(id) { try touch(u) } }
+        let prev = try store.stepPrevURL(bundleId: bundle, testId: t.id, stepId: "a")
+        try touch(prev)
+        try store.saveBaselineIndex(["a": BaselineInfo(source: "recording", at: 1), "b": BaselineInfo(source: "r-00000001", at: 2),
+                                     "launch": BaselineInfo(source: "recording", at: 3)],
+                                    bundleId: bundle, testId: t.id, key: key)
+        t.steps = [t.steps[1]]
+        try store.save(t)
+        for u in try urls("a") { XCTAssertFalse(FileManager.default.fileExists(atPath: u.path)) }
+        for u in try urls("b") + urls("launch") { XCTAssertTrue(FileManager.default.fileExists(atPath: u.path)) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prev.path))
+        XCTAssertEqual(Set(store.baselineIndex(bundleId: bundle, testId: t.id, key: key).keys), ["b", "launch"])
+    }
+
+    func testSaveKeepsPrevFrameOfKeptStep() throws {
+        var t = try make()
+        t.steps = [Step(id: "a", action: .press(.up))]
+        try store.save(t)
+        let prev = try store.stepPrevURL(bundleId: bundle, testId: t.id, stepId: "a")
+        try touch(prev)
+        try store.save(t)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: prev.path))
+    }
+
+    func testDropBaselinesRemovesEveryDevice() throws {
+        let t = try make()
+        for key in ["k1", "k2"] {
+            try touch(try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: "a"))
+            try touch(try store.baselinePrevURL(bundleId: bundle, testId: t.id, key: key, stepId: "a"))
+            try touch(try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: "b"))
+            try store.saveBaselineIndex(["a": BaselineInfo(source: "recording", at: 1), "b": BaselineInfo(source: "recording", at: 1)],
+                                        bundleId: bundle, testId: t.id, key: key)
+        }
+        try store.dropBaselines(bundleId: bundle, testId: t.id, stepId: "a")
+        for key in ["k1", "k2"] {
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: "a").path))
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: try store.baselinePrevURL(bundleId: bundle, testId: t.id, key: key, stepId: "a").path))
+            XCTAssertTrue(FileManager.default.fileExists(
+                atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: "b").path))
+            XCTAssertEqual(Set(store.baselineIndex(bundleId: bundle, testId: t.id, key: key).keys), ["b"])
+        }
+    }
+
+    func testBaselineIndexRoundTrip() throws {
+        let t = try make()
+        XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: "k"), [:])
+        let idx = ["a": BaselineInfo(source: "recording", at: 5), "b": BaselineInfo(source: "r-0000000a", at: 6)]
+        try store.saveBaselineIndex(idx, bundleId: bundle, testId: t.id, key: "k")
+        XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: "k"), idx)
+        XCTAssertThrowsError(try store.baselineURL(bundleId: bundle, testId: t.id, key: "../x", stepId: "a"))
+        XCTAssertThrowsError(try store.baselineURL(bundleId: bundle, testId: t.id, key: "k", stepId: "../a"))
+    }
+
+    func testRunPathsAreInsideRunDir() throws {
+        let t = try make()
+        let run = "r-0000000a"
+        let dir = root.appendingPathComponent("tests/\(bundle)/\(t.id)/runs/\(run)").standardizedFileURL.path
+        let urls = [try store.runPrevURL(bundleId: bundle, testId: t.id, runId: run, stepId: "a"),
+                    try store.runSnapshotURL(bundleId: bundle, testId: t.id, runId: run, stepId: "a"),
+                    try store.runOverlayURL(bundleId: bundle, testId: t.id, runId: run, stepId: "a")]
+        XCTAssertEqual(urls.map(\.lastPathComponent), ["a.prev.png", "a.json", "a.overlay.png"])
+        for u in urls { XCTAssertTrue(u.standardizedFileURL.path.hasPrefix(dir + "/")) }
+        XCTAssertThrowsError(try store.runOverlayURL(bundleId: bundle, testId: t.id, runId: run, stepId: "../a"))
+        XCTAssertThrowsError(try store.runPrevURL(bundleId: bundle, testId: t.id, runId: "../x", stepId: "a"))
+    }
 }

@@ -3,6 +3,12 @@ import UITest
 
 enum TestStoreError: Error { case notFound, invalidId }
 
+/// Where a baseline screen came from: "recording" or the id of the run that was accepted.
+struct BaselineInfo: Codable, Equatable {
+    var source: String
+    var at: Double
+}
+
 /// UI tests on disk: `<root>/tests/<bundle-id>/<test-id>/test.json` plus `steps/<step-id>.png`,
 /// `data.json` (recorded API responses) and `served.json` (what the probe loads for the mocked endpoints).
 struct TestStore: Sendable {
@@ -81,10 +87,22 @@ struct TestStore: Sendable {
         // The opening screen's image (`launch.png`) sits with the steps' files.
         let keep = Set(t.steps.map(\.id) + [LaunchScreen.id])
         for f in (try? FileManager.default.contentsOfDirectory(atPath: steps.path)) ?? [] {
-            let ext = f.hasSuffix(".png") ? ".png" : f.hasSuffix(".json") ? ".json" : nil
-            guard let ext else { continue }
-            if !keep.contains(String(f.dropLast(ext.count))) {
+            if let id = Self.stepFileId(f), !keep.contains(id) {
                 try? FileManager.default.removeItem(at: steps.appendingPathComponent(f))
+            }
+        }
+        // Baselines (every device and OS) of deleted steps go too.
+        let baselines = try testDir(t.bundleId, t.id).appendingPathComponent("baselines")
+        for key in (try? FileManager.default.contentsOfDirectory(atPath: baselines.path)) ?? [] {
+            let dir = baselines.appendingPathComponent(key)
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                if f != "baselines.json", let id = Self.stepFileId(f), !keep.contains(id) {
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+                }
+            }
+            if var index = baselineIndexIfAny(dir), index.keys.contains(where: { !keep.contains($0) }) {
+                index = index.filter { keep.contains($0.key) }
+                try writeBaselineIndex(index, dir: dir)
             }
         }
         // Recorded responses of deleted steps go with them.
@@ -197,6 +215,105 @@ struct TestStore: Sendable {
     /// Endpoints the recording calls in most of its steps, before any override.
     func autoBackground(_ t: UITestCase) -> [String] {
         ApiCompare.autoBackground(screens(t).map(\.screen.requests)).sorted()
+    }
+
+    /// The step id a `<id>.png`, `<id>.prev.png` or `<id>.json` file belongs to; nil for any other file.
+    private static func stepFileId(_ file: String) -> String? {
+        let ext = file.hasSuffix(".png") ? ".png" : file.hasSuffix(".json") ? ".json" : nil
+        guard let ext else { return nil }
+        var stem = String(file.dropLast(ext.count))
+        if ext == ".png", stem.hasSuffix(".prev") { stem = String(stem.dropLast(5)) }
+        return stem
+    }
+
+    private func checkStep(_ stepId: String) throws {
+        guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+    }
+
+    /// `<device>-<os>` for the folder of one device's baselines, with anything outside `[A-Za-z0-9._-]` as `_`.
+    func baselineKey(device: String, osVersion: String) -> String {
+        String("\(device)-\(osVersion)".unicodeScalars.map { c in
+            c.isASCII && (CharacterSet.alphanumerics.contains(c) || "._-".unicodeScalars.contains(c)) ? Character(c) : "_"
+        })
+    }
+
+    private func baselineDir(_ bundleId: String, _ testId: String, _ key: String) throws -> URL {
+        guard key.range(of: "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        return try testDir(bundleId, testId).appendingPathComponent("baselines").appendingPathComponent(key)
+    }
+
+    func baselineURL(bundleId: String, testId: String, key: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try baselineDir(bundleId, testId, key).appendingPathComponent("\(stepId).png")
+    }
+
+    func baselinePrevURL(bundleId: String, testId: String, key: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try baselineDir(bundleId, testId, key).appendingPathComponent("\(stepId).prev.png")
+    }
+
+    /// The baseline's accessibility snapshot (an `AXSnapshot`).
+    func baselineSnapshotURL(bundleId: String, testId: String, key: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try baselineDir(bundleId, testId, key).appendingPathComponent("\(stepId).json")
+    }
+
+    /// Where each step's baseline came from; empty when missing or unreadable.
+    func baselineIndex(bundleId: String, testId: String, key: String) -> [String: BaselineInfo] {
+        guard let dir = try? baselineDir(bundleId, testId, key) else { return [:] }
+        return baselineIndexIfAny(dir) ?? [:]
+    }
+
+    func saveBaselineIndex(_ index: [String: BaselineInfo], bundleId: String, testId: String, key: String) throws {
+        try writeBaselineIndex(index, dir: baselineDir(bundleId, testId, key))
+    }
+
+    private func baselineIndexIfAny(_ dir: URL) -> [String: BaselineInfo]? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("baselines.json")) else { return nil }
+        return try? JSONDecoder().decode([String: BaselineInfo].self, from: data)
+    }
+
+    private func writeBaselineIndex(_ index: [String: BaselineInfo], dir: URL) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try enc.encode(index).write(to: dir.appendingPathComponent("baselines.json"), options: .atomic)
+    }
+
+    /// Removes one step's baseline files and index entries for every device and OS.
+    func dropBaselines(bundleId: String, testId: String, stepId: String) throws {
+        try checkStep(stepId)
+        let baselines = try testDir(bundleId, testId).appendingPathComponent("baselines")
+        for key in (try? FileManager.default.contentsOfDirectory(atPath: baselines.path)) ?? [] {
+            let dir = baselines.appendingPathComponent(key)
+            for f in ["\(stepId).png", "\(stepId).prev.png", "\(stepId).json"] {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+            }
+            if var index = baselineIndexIfAny(dir), index.removeValue(forKey: stepId) != nil {
+                try writeBaselineIndex(index, dir: dir)
+            }
+        }
+    }
+
+    /// The recording frame this one replaced (the previous frame of a screen that did not settle).
+    func stepPrevURL(bundleId: String, testId: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try testDir(bundleId, testId).appendingPathComponent("steps").appendingPathComponent("\(stepId).prev.png")
+    }
+
+    func runPrevURL(bundleId: String, testId: String, runId: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try runDir(bundleId, testId, runId).appendingPathComponent("steps").appendingPathComponent("\(stepId).prev.png")
+    }
+
+    func runSnapshotURL(bundleId: String, testId: String, runId: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try runDir(bundleId, testId, runId).appendingPathComponent("steps").appendingPathComponent("\(stepId).json")
+    }
+
+    func runOverlayURL(bundleId: String, testId: String, runId: String, stepId: String) throws -> URL {
+        try checkStep(stepId)
+        return try runDir(bundleId, testId, runId).appendingPathComponent("screens").appendingPathComponent("\(stepId).overlay.png")
     }
 
     private func stepScreenURL(bundleId: String, testId: String, stepId: String) throws -> URL {
