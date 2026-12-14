@@ -201,6 +201,49 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: key())["s1"]?.source, run.id)
     }
 
+    func testSettledReplayFrameReplacesAnUnsettledRecordingImage() async throws {
+        // QA pressed before the screen settled, so the recording kept an in-between frame (a splash fading out).
+        let t = try makeTest(steps: ["s1"])
+        try record(t, LaunchScreen.id, settled: false)
+        try record(t, "s1", settled: false)
+        let run = makeRun(t, steps: [played("s1")], launch: RunLaunch(screenshot: true, settled: true))
+        try play(run, LaunchScreen.id, squares: [square])
+        try play(run, "s1", squares: [square])
+
+        _ = await pass().compare(run)
+        for id in [LaunchScreen.id, "s1"] {
+            let shown = try Data(contentsOf: store.stepImageURL(bundleId: bundle, testId: t.id, stepId: id))
+            let replay = try Data(contentsOf: store.runImageURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: id))
+            XCTAssertEqual(shown, replay, id)
+        }
+    }
+
+    func testRecordingImageStaysWhenTheReplayCannotStandIn() async throws {
+        let t = try makeTest(steps: ["s1", "s2", "s3"])
+        try record(t, "s1", settled: true)
+        try record(t, "s2", settled: false)
+        try record(t, "s3", settled: false)
+        let before = try ["s1", "s2", "s3"].map { try Data(contentsOf: store.stepImageURL(bundleId: bundle, testId: t.id, stepId: $0)) }
+        // s1 was recorded settled; s2's replay frame did not settle either; s3's frame is another step's screen.
+        let run = makeRun(t, steps: [played("s1"), played("s2", frameSettled: false), played("s3", copied: true)])
+        for id in ["s1", "s2", "s3"] { try play(run, id, squares: [square]) }
+
+        _ = await pass().compare(run)
+        let after = try ["s1", "s2", "s3"].map { try Data(contentsOf: store.stepImageURL(bundleId: bundle, testId: t.id, stepId: $0)) }
+        XCTAssertEqual(after, before)
+    }
+
+    func testReplayOnAnotherDeviceKeepsTheRecordingImage() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: false)
+        let before = try Data(contentsOf: store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "s1"))
+        let run = makeRun(t, steps: [played("s1")], device: "Apple TV")
+        try play(run, "s1", squares: [square])
+
+        _ = await pass().compare(run)
+        XCTAssertEqual(try Data(contentsOf: store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "s1")), before)
+    }
+
     func testOldTestFirstRunSeedsBaselines() async throws {
         // Recorded before M4: no `settled` flag on the recording, no baselines.
         let t = try makeTest(steps: ["s1", "s2"])

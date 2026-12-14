@@ -141,6 +141,7 @@ struct ScreenPass: Sendable {
             guard settled, (try? copyIn(run, ctx.test, stepId: id)) != nil else {
                 return ScreenResult(status: .noBaseline, realApi: realApi)
             }
+            standIn(id, run: run, ctx: ctx, recorded: recorded, played: played)
             return ScreenResult(status: .newBaseline, realApi: realApi, baseline: run.id)
         }
 
@@ -158,6 +159,7 @@ struct ScreenPass: Sendable {
         let diffPercent = percent(d.changedPixels)
         let big = d.spots.filter { percent($0.changed) >= ctx.minSpot }.sorted { $0.changed > $1.changed }
         if diffPercent <= ctx.maxDiff && big.isEmpty {
+            if settled { standIn(id, run: run, ctx: ctx, recorded: recorded, played: played) }
             return ScreenResult(status: .match, diffPercent: diffPercent, maskedPercent: percent(d.maskedPixels),
                                 realApi: realApi, baseline: base.source)
         }
@@ -203,6 +205,15 @@ struct ScreenPass: Sendable {
     }
 
     // MARK: - Files
+
+    /// Shows a settled played frame in place of a recording image taken before the screen settled (QA pressed during
+    /// an animation), so the timeline and Add check show the screen QA saw. Only on the recording's device and OS.
+    private func standIn(_ id: String, run: TestRun, ctx: Context, recorded: StepScreen?, played: URL) {
+        guard ctx.sameDeviceAsRecording, recorded?.settled != true,
+              let url = try? store.stepImageURL(bundleId: run.bundleId, testId: run.testId, stepId: id),
+              let data = try? Data(contentsOf: played) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
 
     /// Copies the played frame of `stepId`, with its previous frame and snapshot when they exist, into the baselines of
     /// the run's device and OS, and records the run as its source.
