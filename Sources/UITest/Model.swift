@@ -150,15 +150,17 @@ public struct StepScreen: Codable, Sendable, Equatable {
     public var events: [RunEvent]
     /// Probe-clock time the screen settled; requests after it belong to a later step. Nil in recordings made before this was kept.
     public var settledAt: Double?
+    /// Whether the recording frame was taken on a settled screen. Nil in recordings made before this was kept.
+    public var settled: Bool?
 
     public init(snapshot: AXSnapshot? = nil, focused: StepTarget? = nil, requests: [RunRequest] = [],
-                events: [RunEvent] = [], settledAt: Double? = nil) {
+                events: [RunEvent] = [], settledAt: Double? = nil, settled: Bool? = nil) {
         self.snapshot = snapshot; self.focused = focused; self.requests = requests; self.events = events
-        self.settledAt = settledAt
+        self.settledAt = settledAt; self.settled = settled
     }
 
     // `nil` must encode as `null`, not be left out.
-    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events, settledAt }
+    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events, settledAt, settled }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -167,6 +169,7 @@ public struct StepScreen: Codable, Sendable, Equatable {
         try c.encode(requests, forKey: .requests)
         try c.encode(events, forKey: .events)
         try c.encodeIfPresent(settledAt, forKey: .settledAt)
+        try c.encodeIfPresent(settled, forKey: .settled)
     }
 }
 
@@ -195,20 +198,27 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var volatileParams: [String] = []
     /// Endpoint key -> whether it counts as background (true) or not (false), overriding the automatic rule.
     public var backgroundOverrides: [String: Bool] = [:]
+    /// A screen matches its baseline when at most this percent of its pixels changed (and no spot is too large).
+    public var screenMaxDiffPercent: Double = 0.1
+    /// A region with at least this percent of the pixels changed is a spot, and fails the match on its own.
+    public var screenMinSpotPercent: Double = 0.002
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
                 launchTimeout: Double = 30, focusRecheck: Double = 15, stableFor: Double = 0.4, idleHorizon: Double = 1.5,
                 waitIgnore: [String] = [], mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = [],
-                backgroundOverrides: [String: Bool] = [:]) {
+                backgroundOverrides: [String: Bool] = [:], screenMaxDiffPercent: Double = 0.1,
+                screenMinSpotPercent: Double = 0.002) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck
         self.stableFor = stableFor; self.idleHorizon = idleHorizon; self.waitIgnore = waitIgnore
         self.mockEndpoints = mockEndpoints; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
         self.backgroundOverrides = backgroundOverrides
+        self.screenMaxDiffPercent = screenMaxDiffPercent; self.screenMinSpotPercent = screenMinSpotPercent
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, stableFor, idleHorizon, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams, backgroundOverrides
+        case screenMaxDiffPercent, screenMinSpotPercent
     }
 
     private enum LegacyKeys: String, CodingKey { case dataMode }
@@ -230,6 +240,8 @@ public struct TestSettings: Codable, Sendable, Equatable {
         dataExcludeHosts = try c.decodeIfPresent([String].self, forKey: .dataExcludeHosts) ?? []
         volatileParams = try c.decodeIfPresent([String].self, forKey: .volatileParams) ?? []
         backgroundOverrides = try c.decodeIfPresent([String: Bool].self, forKey: .backgroundOverrides) ?? [:]
+        screenMaxDiffPercent = try c.decodeIfPresent(Double.self, forKey: .screenMaxDiffPercent) ?? 0.1
+        screenMinSpotPercent = try c.decodeIfPresent(Double.self, forKey: .screenMinSpotPercent) ?? 0.002
     }
 
     /// Thai text for the first value outside its range (or not finite); nil when all are valid.
@@ -245,6 +257,13 @@ public struct TestSettings: Codable, Sendable, Equatable {
         ]
         for l in limits where !l.value.isFinite || !l.range.contains(l.value) {
             return "\(l.label) must be between \(Self.format(l.range.lowerBound))–\(Self.format(l.range.upperBound)) seconds"
+        }
+        let percents: [(label: String, value: Double)] = [
+            ("Most pixels that may differ", screenMaxDiffPercent),
+            ("Smallest changed region that fails a screen", screenMinSpotPercent),
+        ]
+        for p in percents where !p.value.isFinite || !(0...100).contains(p.value) {
+            return "\(p.label) must be between 0–100 percent"
         }
         return nil
     }
@@ -371,13 +390,16 @@ public struct RunLaunch: Codable, Sendable, Equatable {
     public var settled: Bool
     /// Nil whenever `settled` is true.
     public var settleReason: SettleReason?
+    public var screen: ScreenResult?
 
     public init(requests: [RunRequest] = [], events: [String] = [], dataMisses: [RunRequest] = [],
                 settledAt: Double? = nil, api: ApiDiff? = nil, checks: [CheckResult] = [],
-                screenshot: Bool = false, settled: Bool = true, settleReason: SettleReason? = nil) {
+                screenshot: Bool = false, settled: Bool = true, settleReason: SettleReason? = nil,
+                screen: ScreenResult? = nil) {
         self.requests = requests; self.events = events; self.dataMisses = dataMisses
         self.settledAt = settledAt; self.api = api; self.checks = checks
         self.screenshot = screenshot; self.settled = settled; self.settleReason = settleReason
+        self.screen = screen
     }
 
     public init(from decoder: Decoder) throws {
@@ -391,6 +413,7 @@ public struct RunLaunch: Codable, Sendable, Equatable {
         screenshot = try c.decodeIfPresent(Bool.self, forKey: .screenshot) ?? false
         settled = try c.decodeIfPresent(Bool.self, forKey: .settled) ?? true
         settleReason = try c.decodeIfPresent(SettleReason.self, forKey: .settleReason)
+        screen = try c.decodeIfPresent(ScreenResult.self, forKey: .screen)
     }
 }
 
@@ -422,12 +445,18 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var dataMisses: [RunRequest]
     public var settledAt: Double?
     public var api: ApiDiff?
+    /// Whether the frame of this step was settled; nil means the same as `settled`.
+    public var frameSettled: Bool?
+    /// The frame was copied from the previous step's instead of captured.
+    public var frameCopied: Bool = false
+    public var screen: ScreenResult?
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
                 settled: Bool = true, settleReason: SettleReason? = nil, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
                 actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
                 checks: [CheckResult] = [], dataMisses: [RunRequest] = [], settledAt: Double? = nil,
-                api: ApiDiff? = nil) {
+                api: ApiDiff? = nil, frameSettled: Bool? = nil, frameCopied: Bool = false, screen: ScreenResult? = nil) {
+        self.frameSettled = frameSettled; self.frameCopied = frameCopied; self.screen = screen
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
         self.settled = settled; self.settleReason = settleReason; self.screenshot = screenshot; self.error = error; self.expected = expected
         self.actual = actual; self.requests = requests; self.events = events; self.checks = checks
@@ -452,6 +481,9 @@ public struct RunStep: Codable, Sendable, Equatable {
         dataMisses = try c.decodeIfPresent([RunRequest].self, forKey: .dataMisses) ?? []
         settledAt = try c.decodeIfPresent(Double.self, forKey: .settledAt)
         api = try c.decodeIfPresent(ApiDiff.self, forKey: .api)
+        frameSettled = try c.decodeIfPresent(Bool.self, forKey: .frameSettled)
+        frameCopied = try c.decodeIfPresent(Bool.self, forKey: .frameCopied) ?? false
+        screen = try c.decodeIfPresent(ScreenResult.self, forKey: .screen)
     }
 }
 
@@ -465,9 +497,14 @@ public struct RunSummary: Codable, Sendable, Equatable {
     public var unsettled: Int
     /// A check on the opening screen failed; `failed` counts steps only.
     public var launchFailed: Bool
+    /// Screens (steps and the opening screen) that matched / differed from their baseline.
+    public var screensMatch: Int
+    public var screensDiffer: Int
 
     public init(id: String, status: RunStatus, startedAt: Double, finishedAt: Double?,
-                passed: Int, failed: Int, unsettled: Int, launchFailed: Bool = false) {
+                passed: Int, failed: Int, unsettled: Int, launchFailed: Bool = false,
+                screensMatch: Int = 0, screensDiffer: Int = 0) {
+        self.screensMatch = screensMatch; self.screensDiffer = screensDiffer
         self.id = id; self.status = status; self.startedAt = startedAt; self.finishedAt = finishedAt
         self.passed = passed; self.failed = failed; self.unsettled = unsettled; self.launchFailed = launchFailed
     }
@@ -482,6 +519,8 @@ public struct RunSummary: Codable, Sendable, Equatable {
         failed = try c.decode(Int.self, forKey: .failed)
         unsettled = try c.decode(Int.self, forKey: .unsettled)
         launchFailed = try c.decodeIfPresent(Bool.self, forKey: .launchFailed) ?? false
+        screensMatch = try c.decodeIfPresent(Int.self, forKey: .screensMatch) ?? 0
+        screensDiffer = try c.decodeIfPresent(Int.self, forKey: .screensDiffer) ?? 0
     }
 }
 
@@ -501,21 +540,49 @@ public struct TestRun: Codable, Sendable, Equatable {
     public var steps: [RunStep]
     /// Calls made between launch and the first step.
     public var launch: RunLaunch?
+    /// What the screens of this run were compared under.
+    public var screenInputs: ScreenInputs?
+    /// Screen comparison is still running after the steps finished.
+    public var screensPending: Bool = false
 
     public init(schema: Int = 1, id: String, testId: String, bundleId: String, udid: String, device: String,
                 osVersion: String, startedAt: Double, finishedAt: Double? = nil, status: RunStatus,
-                error: String? = nil, steps: [RunStep], launch: RunLaunch? = nil) {
+                error: String? = nil, steps: [RunStep], launch: RunLaunch? = nil,
+                screenInputs: ScreenInputs? = nil, screensPending: Bool = false) {
+        self.screenInputs = screenInputs; self.screensPending = screensPending
         self.schema = schema; self.id = id; self.testId = testId; self.bundleId = bundleId; self.udid = udid
         self.device = device; self.osVersion = osVersion; self.startedAt = startedAt
         self.finishedAt = finishedAt; self.status = status; self.error = error; self.steps = steps; self.launch = launch
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        id = try c.decode(String.self, forKey: .id)
+        testId = try c.decode(String.self, forKey: .testId)
+        bundleId = try c.decode(String.self, forKey: .bundleId)
+        udid = try c.decode(String.self, forKey: .udid)
+        device = try c.decode(String.self, forKey: .device)
+        osVersion = try c.decode(String.self, forKey: .osVersion)
+        startedAt = try c.decode(Double.self, forKey: .startedAt)
+        finishedAt = try c.decodeIfPresent(Double.self, forKey: .finishedAt)
+        status = try c.decode(RunStatus.self, forKey: .status)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        steps = try c.decode([RunStep].self, forKey: .steps)
+        launch = try c.decodeIfPresent(RunLaunch.self, forKey: .launch)
+        screenInputs = try c.decodeIfPresent(ScreenInputs.self, forKey: .screenInputs)
+        screensPending = try c.decodeIfPresent(Bool.self, forKey: .screensPending) ?? false
+    }
+
     public var summary: RunSummary {
-        RunSummary(id: id, status: status, startedAt: startedAt, finishedAt: finishedAt,
+        let screens = steps.compactMap(\.screen) + [launch?.screen].compactMap { $0 }
+        return RunSummary(id: id, status: status, startedAt: startedAt, finishedAt: finishedAt,
                    passed: steps.filter { $0.status == .passed }.count,
                    failed: steps.filter { $0.status == .failed }.count,
                    unsettled: steps.filter { $0.status == .passed && !$0.settled }.count,
-                   launchFailed: launch?.checks.contains { !$0.passed } ?? false)
+                   launchFailed: launch?.checks.contains { !$0.passed } ?? false,
+                   screensMatch: screens.filter { $0.status == .match }.count,
+                   screensDiffer: screens.filter { $0.status == .differs }.count)
     }
 }
 

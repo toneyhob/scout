@@ -1,0 +1,98 @@
+import XCTest
+@testable import UITest
+
+final class ScreenTests: XCTestCase {
+    private let frame = Rect(x: 0, y: 0, w: 100, h: 40)
+
+    private func textCheck(_ label: String, _ text: String) -> Check {
+        Check(id: "c-00000001", kind: .textIs, element: StepTarget(label: label, frame: frame), text: text)
+    }
+
+    private func node(_ label: String, _ r: Rect, id: String? = nil, value: String? = nil) -> AXNode {
+        AXNode(label: label, value: value, identifier: id, traits: 0, frame: r)
+    }
+
+    private func reason(requests: [RunRequest] = [], edited: Set<String> = [], before: [Check] = [], own: [Check] = [],
+                        recorded: AXSnapshot? = nil, frame f: Bool = true, copied: Bool = false) -> ScreenSkipReason? {
+        ScreenSkip.reason(stepRequests: requests, editedEndpoints: edited, checksBefore: before, ownChecks: own,
+                          recorded: recorded, frame: f, copied: copied)
+    }
+
+    func testEditedEndpointSkips() {
+        let r = RunRequest(method: "GET", host: "example.com", path: "/home")
+        let key = Endpoint.key(method: "GET", host: "example.com", path: "/home", op: nil)
+        XCTAssertEqual(reason(requests: [r], edited: [key]), .editedData)
+    }
+
+    func testRenameCheckBeforePressSkips() {
+        XCTAssertEqual(reason(before: [textCheck("Profile1", "Profile2")]), .renamed)
+        XCTAssertNil(reason(before: [textCheck("Profile1", "Profile1")]))
+    }
+
+    func testOwnTextCheckDifferentFromRecordingSkips() {
+        let snap = AXSnapshot(nodes: [node("Title", frame, value: "Old")], focus: nil)
+        XCTAssertEqual(reason(own: [textCheck("Title", "New")], recorded: snap), .renamed)
+        XCTAssertNil(reason(own: [textCheck("Title", "Old")], recorded: snap))
+    }
+
+    func testNoFrameOrCopiedFrameIsNotPlayed() {
+        XCTAssertEqual(reason(frame: false), .notPlayed)
+        XCTAssertEqual(reason(copied: true), .notPlayed)
+    }
+
+    func testRealApiIsNotASkip() {
+        XCTAssertNil(reason(requests: [RunRequest(method: "GET", host: "example.com", path: "/home", served: false)]))
+    }
+
+    func testExplainFocusMoved() {
+        let poster = Rect(x: 0, y: 0, w: 100, h: 100)
+        let watch = Rect(x: 120, y: 0, w: 100, h: 100)
+        let before = AXSnapshot(nodes: [node("Poster 1", poster), node("Watch Now", watch)], focus: poster)
+        let after = AXSnapshot(nodes: [node("Poster 1", poster), node("Watch Now", watch)], focus: watch)
+        let s = ScreenExplain.spot(box: Rect(x: 0, y: 0, w: 220, h: 100), before: before, after: after)
+        XCTAssertEqual(s.kind, .focusMoved)
+        XCTAssertEqual(s.a, "Poster 1")
+        XCTAssertEqual(s.b, "Watch Now")
+        XCTAssertNil(s.dx)
+    }
+
+    func testExplainMoved() {
+        let before = AXSnapshot(nodes: [node("Watch Now", Rect(x: 10, y: 100, w: 80, h: 30))], focus: nil)
+        let after = AXSnapshot(nodes: [node("Watch Now", Rect(x: 10, y: 112, w: 80, h: 30))], focus: nil)
+        let s = ScreenExplain.spot(box: Rect(x: 0, y: 90, w: 100, h: 60), before: before, after: after)
+        XCTAssertEqual(s.kind, .moved)
+        XCTAssertEqual(s.a, "Watch Now")
+        XCTAssertNil(s.b)
+        XCTAssertEqual(s.dx, 0)
+        XCTAssertEqual(s.dy, 12)
+    }
+
+    func testExplainMissingAndAppeared() {
+        let box = Rect(x: 0, y: 0, w: 200, h: 200)
+        let with = { (l: String) in AXSnapshot(nodes: [self.node(l, Rect(x: 10, y: 10, w: 80, h: 30))], focus: nil) }
+        let none = AXSnapshot(nodes: [], focus: nil)
+        let gone = ScreenExplain.spot(box: box, before: with("Profile1"), after: none)
+        XCTAssertEqual(gone.kind, .missing)
+        XCTAssertEqual(gone.a, "Profile1")
+        let new = ScreenExplain.spot(box: box, before: none, after: with("New"))
+        XCTAssertEqual(new.kind, .appeared)
+        XCTAssertEqual(new.a, "New")
+    }
+
+    func testExplainRelabeled() {
+        let r = Rect(x: 10, y: 10, w: 80, h: 30)
+        let s = ScreenExplain.spot(box: Rect(x: 0, y: 0, w: 200, h: 200),
+                                   before: AXSnapshot(nodes: [node("Profile1", r)], focus: nil),
+                                   after: AXSnapshot(nodes: [node("Profile2", r)], focus: nil))
+        XCTAssertEqual(s.kind, .relabeled)
+        XCTAssertEqual(s.a, "Profile1")
+        XCTAssertEqual(s.b, "Profile2")
+    }
+
+    func testExplainNoNamedElement() {
+        let box = Rect(x: 500, y: 500, w: 10, h: 10)
+        let snap = AXSnapshot(nodes: [node("Far", Rect(x: 0, y: 0, w: 50, h: 50))], focus: nil)
+        XCTAssertEqual(ScreenExplain.spot(box: box, before: snap, after: snap).kind, .changed)
+        XCTAssertEqual(ScreenExplain.spot(box: box, before: nil, after: nil).kind, .changed)
+    }
+}

@@ -169,3 +169,54 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(StepTarget(label: nil, frame: frame).renamed(by: [text(.textIs, "Profile1", "Profile2")]).label, nil)
     }
 }
+
+extension ModelTests {
+    func testOldRunAndScreenFilesDecode() throws {
+        let step = #"{"stepId":"s-1","status":"passed","settled":true,"screenshot":false,"requests":[],"events":[]}"#
+        let run = """
+        {"schema":1,"id":"r-1","testId":"t-1","bundleId":"b","udid":"u","device":"d","osVersion":"26",
+         "startedAt":1,"status":"passed","steps":[\(step)],"launch":{"requests":[],"events":[],"dataMisses":[]}}
+        """
+        let r = try JSONDecoder().decode(TestRun.self, from: Data(run.utf8))
+        XCTAssertNil(r.steps[0].screen)
+        XCTAssertFalse(r.steps[0].frameCopied)
+        XCTAssertNil(r.steps[0].frameSettled)
+        XCTAssertNil(r.launch?.screen)
+        XCTAssertNil(r.screenInputs)
+        XCTAssertFalse(r.screensPending)
+        XCTAssertEqual(r.summary.screensMatch, 0)
+        let s = try JSONDecoder().decode(RunSummary.self, from: Data(#"{"id":"r","status":"passed","startedAt":1,"passed":1,"failed":0,"unsettled":0}"#.utf8))
+        XCTAssertEqual(s.screensMatch, 0)
+        XCTAssertEqual(s.screensDiffer, 0)
+        let screen = try JSONDecoder().decode(StepScreen.self, from: Data(#"{"snapshot":null,"focused":null,"requests":[],"events":[]}"#.utf8))
+        XCTAssertNil(screen.settled)
+        let settings = try JSONDecoder().decode(TestSettings.self, from: Data(#"{"stepTimeout":10,"quiet":0.3,"selectGap":0.3,"launchTimeout":30,"focusRecheck":15,"waitIgnore":[]}"#.utf8))
+        XCTAssertEqual(settings.screenMaxDiffPercent, 0.1)
+        XCTAssertEqual(settings.screenMinSpotPercent, 0.002)
+    }
+
+    func testScreenResultsCountInSummaryAndRoundTrip() throws {
+        var step = RunStep(stepId: "s-1", status: .passed)
+        step.screen = ScreenResult(status: .differs, diffPercent: 1.5,
+                                   spots: [ScreenSpot(x: 0.1, y: 0.2, w: 0.3, h: 0.1, changedPercent: 2, kind: .moved, a: "A", dy: 12)])
+        var other = RunStep(stepId: "s-2", status: .passed)
+        other.screen = ScreenResult(status: .match)
+        let launch = RunLaunch(screen: ScreenResult(status: .match))
+        let run = TestRun(id: "r-1", testId: "t", bundleId: "b", udid: "u", device: "d", osVersion: "26",
+                          startedAt: 1, status: .passed, steps: [step, other], launch: launch)
+        XCTAssertEqual(run.summary.screensMatch, 2)
+        XCTAssertEqual(run.summary.screensDiffer, 1)
+        let back = try JSONDecoder().decode(TestRun.self, from: JSONEncoder().encode(run))
+        XCTAssertEqual(back, run)
+    }
+
+    func testScreenSettingsAreValidated() {
+        var s = TestSettings()
+        XCTAssertNil(s.validationError)
+        s.screenMaxDiffPercent = 101
+        XCTAssertNotNil(s.validationError)
+        s.screenMaxDiffPercent = 0.1
+        s.screenMinSpotPercent = -1
+        XCTAssertNotNil(s.validationError)
+    }
+}
