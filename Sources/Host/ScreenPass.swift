@@ -1,0 +1,231 @@
+import CoreGraphics
+import Foundation
+import UITest
+
+enum ScreenPassError: Error { case unknownStep, noFrame }
+
+/// Compares each screen of a finished run with its baseline and writes the results into the run.
+struct ScreenPass: Sendable {
+    let store: TestStore
+    let onRun: @Sendable (TestRun) async -> Void
+
+    /// Spots kept per screen, largest first.
+    static let maxSpots = 10
+    /// Width in points of a tvOS screen, for turning pixel boxes into points.
+    static let tvPointsWide = 1920.0
+
+    init(store: TestStore, onRun: @Sendable @escaping (TestRun) async -> Void) {
+        self.store = store
+        self.onRun = onRun
+    }
+
+    /// Sets `screen` on the launch and each step that has a played frame, clears `screensPending`, saves and reports the run.
+    func compare(_ run: TestRun) async -> TestRun {
+        var run = run
+        if let test = try? store.load(bundleId: run.bundleId, id: run.testId) {
+            let ctx = context(run, test)
+            if var launch = run.launch {
+                launch.screen = screen(LaunchScreen.id, run: run, ctx: ctx, frame: launch.screenshot, copied: false,
+                                       settled: launch.settled, requests: launch.requests, checksBefore: [],
+                                       ownChecks: test.launchChecks)
+                run.launch = launch
+            }
+            let checks = Dictionary(test.steps.map { ($0.id, $0.checks) }, uniquingKeysWith: { a, _ in a })
+            let order = test.steps.map(\.id)
+            for i in run.steps.indices {
+                let s = run.steps[i]
+                let before: [Check]
+                if let at = order.firstIndex(of: s.stepId) {
+                    before = at == 0 ? test.launchChecks : test.steps[at - 1].checks
+                } else {
+                    before = []
+                }
+                run.steps[i].screen = screen(s.stepId, run: run, ctx: ctx, frame: s.screenshot, copied: s.frameCopied,
+                                             settled: s.frameSettled ?? s.settled, requests: s.requests,
+                                             checksBefore: before, ownChecks: checks[s.stepId] ?? [])
+            }
+        }
+        run.screensPending = false
+        try? store.saveRun(run)
+        await onRun(run)
+        return run
+    }
+
+    /// Makes the played frame of `stepId` the baseline for the run's device and OS, then compares the run again.
+    func accept(run: TestRun, stepId: String) async throws -> TestRun {
+        let test = try store.load(bundleId: run.bundleId, id: run.testId)
+        try copyIn(run, test, stepId: stepId)
+        return await compare(run)
+    }
+
+    /// Accepts every screen that differs or has no baseline, then compares once.
+    func acceptAll(run: TestRun) async throws -> TestRun {
+        let test = try store.load(bundleId: run.bundleId, id: run.testId)
+        let wanted: Set<ScreenStatus> = [.differs, .noBaseline]
+        var ids = run.steps.filter { $0.screen.map { wanted.contains($0.status) } ?? false }.map(\.stepId)
+        if let s = run.launch?.screen, wanted.contains(s.status) { ids.insert(LaunchScreen.id, at: 0) }
+        for id in ids { try copyIn(run, test, stepId: id) }
+        return await compare(run)
+    }
+
+    // MARK: - One screen
+
+    private struct Context {
+        var test: UITestCase
+        var key: String
+        var index: [String: BaselineInfo]
+        var edited: Set<String>
+        var maxDiff: Double
+        var minSpot: Double
+        var excludeHosts: [String]
+        var background: Set<String>
+        var sameDeviceAsRecording: Bool
+    }
+
+    private func context(_ run: TestRun, _ test: UITestCase) -> Context {
+        let s = test.settings ?? TestSettings()
+        let inputs = run.screenInputs ?? ScreenInputs(editedEndpoints: editedEndpoints(test), maxDiffPercent: s.screenMaxDiffPercent,
+                                                      minSpotPercent: s.screenMinSpotPercent)
+        let key = store.baselineKey(device: run.device, osVersion: run.osVersion)
+        return Context(test: test, key: key, index: store.baselineIndex(bundleId: test.bundleId, testId: test.id, key: key),
+                       edited: Set(inputs.editedEndpoints), maxDiff: inputs.maxDiffPercent, minSpot: inputs.minSpotPercent,
+                       excludeHosts: s.dataExcludeHosts, background: store.apiBaseline(test).background,
+                       sameDeviceAsRecording: run.device == test.device && run.osVersion == test.osVersion)
+    }
+
+    /// Endpoints with an edited recorded entry, from the test's current data.
+    private func editedEndpoints(_ test: UITestCase) -> [String] {
+        let data = (try? store.loadData(bundleId: test.bundleId, testId: test.id)) ?? RecordedData()
+        return data.entries.filter(\.edited).map { Endpoint.key(method: $0.method, url: $0.url, op: $0.op) }
+    }
+
+    /// Nil when the screen has no played frame or its images cannot be read.
+    private func screen(_ id: String, run: TestRun, ctx: Context, frame: Bool, copied: Bool, settled: Bool,
+                        requests: [RunRequest], checksBefore: [Check], ownChecks: [Check]) -> ScreenResult? {
+        let b = run.bundleId, t = run.testId
+        guard let played = try? store.runImageURL(bundleId: b, testId: t, runId: run.id, stepId: id) else { return nil }
+        let overlay = try? store.runOverlayURL(bundleId: b, testId: t, runId: run.id, stepId: id)
+        if let overlay { try? FileManager.default.removeItem(at: overlay) }
+        guard frame, exists(played) else { return nil }
+
+        let recorded = try? store.stepScreen(bundleId: b, testId: t, stepId: id)
+        if let skip = ScreenSkip.reason(stepRequests: requests, editedEndpoints: ctx.edited, checksBefore: checksBefore,
+                                        ownChecks: ownChecks, recorded: recorded?.snapshot, frame: true, copied: copied) {
+            return ScreenResult(status: .skipped, skip: skip)
+        }
+
+        let realApi = requests.contains { r in
+            !DataRules.isExcluded(host: r.host ?? "", list: ctx.excludeHosts)
+                && !ctx.background.contains(Endpoint.key(method: r.method ?? "", host: r.host ?? "", path: r.path ?? "", op: r.op))
+                && r.served != true
+        }
+
+        guard let base = baseline(id, run: run, ctx: ctx, recorded: recorded) else {
+            guard settled, (try? copyIn(run, ctx.test, stepId: id)) != nil else {
+                return ScreenResult(status: .noBaseline, realApi: realApi)
+            }
+            return ScreenResult(status: .newBaseline, realApi: realApi, baseline: run.id)
+        }
+
+        var masks: [(frame: URL, prev: URL)] = []
+        if let p = base.prev, exists(p) { masks.append((base.frame, p)) }
+        if let p = try? store.runPrevURL(bundleId: b, testId: t, runId: run.id, stepId: id), exists(p) { masks.append((played, p)) }
+        if let overlay { try? FileManager.default.createDirectory(at: overlay.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        guard let d = try? ScreenCompare.diff(baseline: base.frame, played: played, masks: masks, overlay: overlay) else { return nil }
+
+        if d.sizeMismatch {
+            return ScreenResult(status: .differs, sizeMismatch: true, realApi: realApi, baseline: base.source)
+        }
+        let total = Double(d.width * d.height)
+        let percent = { (n: Int) in total > 0 ? Double(n) / total * 100 : 0 }
+        let diffPercent = percent(d.changedPixels)
+        let big = d.spots.filter { percent($0.changed) >= ctx.minSpot }.sorted { $0.changed > $1.changed }
+        if diffPercent <= ctx.maxDiff && big.isEmpty {
+            return ScreenResult(status: .match, diffPercent: diffPercent, maskedPercent: percent(d.maskedPixels),
+                                realApi: realApi, baseline: base.source)
+        }
+
+        let after = snapshot(try? store.runSnapshotURL(bundleId: b, testId: t, runId: run.id, stepId: id))
+        let scale = ctx.test.platform == "tvOS" ? Double(d.width) / Self.tvPointsWide : nil
+        let w = Double(d.width), h = Double(d.height)
+        let spots = big.prefix(Self.maxSpots).map { spot -> ScreenSpot in
+            let r = spot.rect
+            var why: (kind: SpotKind, a: String?, b: String?, dx: Double?, dy: Double?) = (.changed, nil, nil, nil, nil)
+            if let scale, scale > 0 {
+                let box = Rect(x: r.minX / scale, y: r.minY / scale, w: r.width / scale, h: r.height / scale)
+                why = ScreenExplain.spot(box: box, before: base.snapshot, after: after)
+            }
+            return ScreenSpot(x: r.minX / w, y: r.minY / h, w: r.width / w, h: r.height / h,
+                              changedPercent: percent(spot.changed), kind: why.kind, a: why.a, b: why.b, dx: why.dx, dy: why.dy)
+        }
+        return ScreenResult(status: .differs, diffPercent: diffPercent, maskedPercent: percent(d.maskedPixels),
+                            spots: spots, realApi: realApi, baseline: base.source)
+    }
+
+    private struct Baseline {
+        var frame: URL
+        var prev: URL?
+        var snapshot: AXSnapshot?
+        /// "recording" or a run id.
+        var source: String?
+    }
+
+    /// The explicit baseline for the run's device and OS, else the recording frame when it was taken settled on the
+    /// test's own device and OS.
+    private func baseline(_ id: String, run: TestRun, ctx: Context, recorded: StepScreen?) -> Baseline? {
+        let b = run.bundleId, t = run.testId
+        if let url = try? store.baselineURL(bundleId: b, testId: t, key: ctx.key, stepId: id), exists(url) {
+            return Baseline(frame: url, prev: try? store.baselinePrevURL(bundleId: b, testId: t, key: ctx.key, stepId: id),
+                            snapshot: snapshot(try? store.baselineSnapshotURL(bundleId: b, testId: t, key: ctx.key, stepId: id)),
+                            source: ctx.index[id]?.source)
+        }
+        guard ctx.sameDeviceAsRecording, recorded?.settled == true,
+              let url = try? store.stepImageURL(bundleId: b, testId: t, stepId: id), exists(url) else { return nil }
+        return Baseline(frame: url, prev: try? store.stepPrevURL(bundleId: b, testId: t, stepId: id),
+                        snapshot: recorded?.snapshot, source: "recording")
+    }
+
+    // MARK: - Files
+
+    /// Copies the played frame of `stepId`, with its previous frame and snapshot when they exist, into the baselines of
+    /// the run's device and OS, and records the run as its source.
+    private func copyIn(_ run: TestRun, _ test: UITestCase, stepId: String) throws {
+        let frame: Bool
+        if stepId == LaunchScreen.id {
+            frame = run.launch?.screenshot ?? false
+        } else {
+            guard test.steps.contains(where: { $0.id == stepId }) else { throw ScreenPassError.unknownStep }
+            let s = run.steps.first { $0.stepId == stepId }
+            frame = (s?.screenshot ?? false) && !(s?.frameCopied ?? false)
+        }
+        let b = run.bundleId, t = run.testId
+        let played = try store.runImageURL(bundleId: b, testId: t, runId: run.id, stepId: stepId)
+        guard frame, exists(played) else { throw ScreenPassError.noFrame }
+
+        let key = store.baselineKey(device: run.device, osVersion: run.osVersion)
+        let pairs = [
+            (played, try store.baselineURL(bundleId: b, testId: t, key: key, stepId: stepId)),
+            (try store.runPrevURL(bundleId: b, testId: t, runId: run.id, stepId: stepId),
+             try store.baselinePrevURL(bundleId: b, testId: t, key: key, stepId: stepId)),
+            (try store.runSnapshotURL(bundleId: b, testId: t, runId: run.id, stepId: stepId),
+             try store.baselineSnapshotURL(bundleId: b, testId: t, key: key, stepId: stepId)),
+        ]
+        let fm = FileManager.default
+        try fm.createDirectory(at: pairs[0].1.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // A file the new baseline lacks must not be left over from the old one.
+        for (from, to) in pairs {
+            try? fm.removeItem(at: to)
+            if exists(from) { try fm.copyItem(at: from, to: to) }
+        }
+        var index = store.baselineIndex(bundleId: b, testId: t, key: key)
+        index[stepId] = BaselineInfo(source: run.id, at: Date().timeIntervalSince1970)
+        try store.saveBaselineIndex(index, bundleId: b, testId: t, key: key)
+    }
+
+    private func snapshot(_ url: URL?) -> AXSnapshot? {
+        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(AXSnapshot.self, from: data)
+    }
+
+    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+}
