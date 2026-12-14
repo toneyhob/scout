@@ -374,20 +374,32 @@ actor Runner {
             if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
                 deferred = i
             } else {
-                // A failed focus check or press has not settled yet: take the screen it failed on. That screen is
-                // the one before the press, not this step's, so it is never compared or made a baseline.
-                if capture, result.settledAt == nil {
-                    result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s).image
+                if capture, result.settledAt == nil, let d = deferred {
+                    // This step's focus check or press failed before it pressed: the screen it failed on is the
+                    // deferred step's own screen. That step keeps it; this step shows a copy, never compared.
+                    let own = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s)
+                    run.steps[d].frameSettled = own.settled
+                    let shown = await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
+                    result.screenshot = own.image && copyImage(run, test, from: steps[d].id, to: step.id)
                     if result.screenshot { result.frameCopied = true }
-                }
-                let shown = capture ? await saveSnapshot(run, test, stepId: step.id, read: checkSnapshot, udid: udid) : nil
-                if let d = deferred {
-                    // The next step's focus check failed: both steps show the screen it failed on.
-                    let copied = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
-                    run.steps[d].screenshot = copied
-                    if copied { run.steps[d].frameCopied = true }
-                    await saveSnapshot(run, test, stepId: steps[d].id, read: .some(shown), udid: udid)
+                    await saveSnapshot(run, test, stepId: step.id, read: .some(shown), udid: udid)
                     deferred = nil
+                } else {
+                    // A failed focus check or press has not settled yet: take the screen it failed on. That screen is
+                    // the one before the press, not this step's, so it is never compared or made a baseline.
+                    if capture, result.settledAt == nil {
+                        result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s).image
+                        if result.screenshot { result.frameCopied = true }
+                    }
+                    let shown = capture ? await saveSnapshot(run, test, stepId: step.id, read: checkSnapshot, udid: udid) : nil
+                    if let d = deferred {
+                        // This step pressed and then failed: the deferred step never got its screen.
+                        let copied = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
+                        run.steps[d].screenshot = copied
+                        if copied { run.steps[d].frameCopied = true }
+                        await saveSnapshot(run, test, stepId: steps[d].id, read: .some(shown), udid: udid)
+                        deferred = nil
+                    }
                 }
             }
             run.steps[i] = result
