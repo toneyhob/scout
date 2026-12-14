@@ -6,7 +6,7 @@
   import { checkLine, failLine } from '../lib/addcheck'
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
-  import { baselineKey, screenLine } from '../lib/screen'
+  import { acceptable, anyAcceptable, baselineKey, screenLine, screenVersion, viewerMode } from '../lib/screen'
   import { joinRun, LAUNCH_ID, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
@@ -139,17 +139,23 @@
   }
 
   /** The open image viewer and the control that opened it, which gets focus back. */
-  let viewer = $state<{ recorded?: string; played?: string; screen?: ScreenResult; stepId: string; opener: HTMLElement } | null>(null)
+  let viewer = $state<{
+    recorded?: string; played?: string; playedOnly: boolean; screen?: ScreenResult; stepId: string; opener: HTMLElement
+  } | null>(null)
 
   /** `recorded` and `played` say which images exist; `stepId` may be `LAUNCH_ID`. */
   function openViewer(e: MouseEvent, stepId: string, recorded: boolean, played?: boolean, screen?: ScreenResult) {
-    // A run that compared screens shows its baseline on the recorded side; the baseline is the recording until one is accepted.
-    const compared = !!shown && !!screen && (screen.status === 'differs' || screen.status === 'newBaseline')
+    // A run that compared screens shows its baseline on the recorded side; the baseline is the recording until one is
+    // accepted. A screen with no baseline yet shows its played frame alone.
+    const mode = shown ? viewerMode(screen) : null
+    const version = screenVersion(screen, u.accepts)
     viewer = {
-      recorded: compared ? api.tests.baselineImage(test.bundleId, test.id, baselineKey(shown.device, shown.osVersion), stepId)
-        : recorded ? api.tests.stepImage(test.bundleId, test.id, stepId) : undefined,
+      recorded: mode === 'compare' && shown
+        ? api.tests.baselineImage(test.bundleId, test.id, baselineKey(shown.device, shown.osVersion), stepId, version)
+        : recorded && !mode ? api.tests.stepImage(test.bundleId, test.id, stepId) : undefined,
       played: shown && played ? api.tests.runImage(shown.bundleId, shown.testId, shown.id, stepId) : undefined,
-      screen: compared ? screen : undefined,
+      playedOnly: mode === 'played',
+      screen: mode ? screen : undefined,
       stepId,
       opener: e.currentTarget as HTMLElement,
     }
@@ -289,7 +295,7 @@
 {#snippet screenRow(screen: ScreenResult | undefined, played: boolean, stepId: string, recorded: boolean)}
   {@const line = screenLine(screen, !!shown?.screensPending && !screen && played)}
   {#if line}
-    {#if screen && (screen.status === 'differs' || screen.status === 'newBaseline')}
+    {#if screen && shown && viewerMode(screen)}
       <button class="screen {line.tone}" onclick={(e) => openViewer(e, stepId, recorded, played, screen)}>{t(line.key, { n: line.n ?? 0 })}</button>
       {#if screen.status === 'differs' && screen.realApi}<p class="small muted no-api">{t('uitests.screenRealApi')}</p>{/if}
     {:else}
@@ -317,7 +323,9 @@
       {#if launchNode === 'failed'}<span class="small err-text">{t('uitests.launchFailed')}</span>{/if}
       {#if summary && (summary.screensMatch || summary.screensDiffer)}
         <span class="small muted">{t('uitests.screensSummary', { match: summary.screensMatch ?? 0, differ: summary.screensDiffer ?? 0 })}</span>
-        {#if summary.screensDiffer}<button class="btn sm" onclick={() => u.accept()} disabled={u.busy || shown.status === 'running' || shown.screensPending}>{t('uitests.acceptAll')}</button>{/if}
+      {/if}
+      {#if anyAcceptable(shown)}
+        <button class="btn sm" onclick={() => u.accept()} disabled={u.busy || u.accepting || shown.status === 'running' || shown.screensPending}>{t('uitests.acceptAll')}</button>
       {/if}
     </div>
     {#if mismatch}
@@ -479,9 +487,9 @@
 
 {#if viewer}
   {@const v = viewer}
-  <ShotViewer recorded={v.recorded} played={v.played} spots={v.screen?.spots ?? []}
-              overlay={v.screen?.status === 'differs' && shown ? api.tests.overlayImage(shown.bundleId, shown.testId, shown.id, v.stepId) : undefined}
-              onAccept={v.screen?.status === 'differs' ? () => u.accept(v.stepId) : undefined} onclose={closeViewer} />
+  <ShotViewer recorded={v.recorded} played={v.played} playedOnly={v.playedOnly} spots={v.screen?.spots ?? []}
+              overlay={v.screen?.status === 'differs' && shown ? api.tests.overlayImage(shown.bundleId, shown.testId, shown.id, v.stepId, screenVersion(v.screen, u.accepts)) : undefined}
+              onAccept={acceptable(v.screen) ? () => u.accept(v.stepId) : undefined} onclose={closeViewer} />
 {/if}
 
 <style>

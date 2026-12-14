@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { baselineKey, screenLine, spotText } from '../src/lib/screen.ts'
-import type { ScreenResult, ScreenSpot } from '../src/lib/types.ts'
+import { acceptable, anyAcceptable, baselineKey, screenLine, screenVersion, spotText, viewerMode } from '../src/lib/screen.ts'
+import type { RunStep, ScreenResult, ScreenSpot, TestRun } from '../src/lib/types.ts'
 
 const res = (over: Partial<ScreenResult>): ScreenResult => ({ status: 'match', spots: [], sizeMismatch: false, realApi: false, ...over })
 const spot = (over: Partial<ScreenSpot>): ScreenSpot => ({ x: 0, y: 0, w: 0.1, h: 0.1, changedPercent: 1, kind: 'changed', ...over })
@@ -47,4 +47,36 @@ test('spotText: moved picks direction by the larger offset', () => {
 
 test('baselineKey mirrors the Host', () => {
   assert.equal(baselineKey('Apple TV 4K (3rd generation)', '27.0'), 'Apple_TV_4K__3rd_generation_-27.0')
+})
+
+test('viewerMode: baseline beside played, played alone, or a plain step', () => {
+  assert.equal(viewerMode(res({ status: 'differs' })), 'compare')
+  assert.equal(viewerMode(res({ status: 'newBaseline' })), 'compare')
+  assert.equal(viewerMode(res({ status: 'noBaseline' })), 'played')
+  assert.equal(viewerMode(res({ status: 'match' })), null)
+  assert.equal(viewerMode(res({ status: 'skipped', skip: 'renamed' })), null)
+  assert.equal(viewerMode(undefined), null)
+})
+
+test('acceptable: differing and baseline-less screens only', () => {
+  assert.equal(acceptable(res({ status: 'differs' })), true)
+  assert.equal(acceptable(res({ status: 'noBaseline' })), true)
+  for (const status of ['match', 'skipped', 'newBaseline'] as const) assert.equal(acceptable(res({ status })), false)
+  assert.equal(acceptable(undefined), false)
+})
+
+test('anyAcceptable: looks at the opening screen and every step', () => {
+  const step = (screen?: ScreenResult) => ({ stepId: 's', screen }) as RunStep
+  const run = (launch: ScreenResult | undefined, ...steps: (ScreenResult | undefined)[]) =>
+    ({ launch: launch ? { screen: launch } : undefined, steps: steps.map(step) }) as unknown as TestRun
+  assert.equal(anyAcceptable(run(undefined, res({ status: 'match' }), undefined)), false)
+  assert.equal(anyAcceptable(run(undefined, res({ status: 'noBaseline' }))), true)
+  assert.equal(anyAcceptable(run(res({ status: 'differs' }), res({ status: 'match' }))), true)
+})
+
+test('screenVersion: changes with the baseline and with each accept', () => {
+  const a = screenVersion(res({ status: 'differs', baseline: 'recording' }), 0)
+  assert.notEqual(a, screenVersion(res({ status: 'match', baseline: 'r-00000001' }), 0))
+  assert.notEqual(a, screenVersion(res({ status: 'differs', baseline: 'recording' }), 1))
+  assert.equal(a, screenVersion(res({ status: 'differs', baseline: 'recording' }), 0))
 })

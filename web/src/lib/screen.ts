@@ -1,5 +1,5 @@
 import type { MessageKey } from './messages/index.ts'
-import type { ScreenResult, ScreenSpot } from './types'
+import type { ScreenResult, ScreenSpot, TestRun } from './types'
 
 export interface ScreenLine {
   tone: 'ok' | 'warn' | 'muted'
@@ -43,3 +43,19 @@ export function spotText(s: ScreenSpot): { key: MessageKey; vars: Record<string,
 
 /** The Host's folder name for one device's baselines: `<device>-<os>` with anything outside `[A-Za-z0-9._-]` as `_`. */
 export const baselineKey = (device: string, osVersion: string) => `${device}-${osVersion}`.replace(/[^A-Za-z0-9._-]/gu, '_')
+
+/** How the image viewer shows a screen: next to its baseline, the played frame alone (no baseline yet), or as a plain step. */
+export function viewerMode(r: ScreenResult | undefined): 'compare' | 'played' | null {
+  if (r?.status === 'differs' || r?.status === 'newBaseline') return 'compare'
+  if (r?.status === 'noBaseline') return 'played'
+  return null
+}
+
+/** Whether a screen's played frame can be made its baseline: it differs, or there is none yet. */
+export const acceptable = (r: ScreenResult | undefined) => r?.status === 'differs' || r?.status === 'noBaseline'
+
+/** Whether the run has any screen Accept all would take: on the opening screen or a step. */
+export const anyAcceptable = (run: TestRun) => acceptable(run.launch?.screen) || run.steps.some((s) => acceptable(s.screen))
+
+/** Cache key for a screen's baseline and overlay images: changes when its baseline does and after every accept. */
+export const screenVersion = (r: ScreenResult | undefined, accepts: number) => `${r?.baseline ?? ''}.${accepts}`

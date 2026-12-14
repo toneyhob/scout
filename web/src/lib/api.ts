@@ -54,11 +54,12 @@ export const api = {
     run: (bundleId: string, id: string, runId: string) => request<TestRun>(`${testPath(bundleId, id)}/runs/${enc(runId)}`),
     runImage: (bundleId: string, id: string, runId: string, stepId: string) =>
       `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}`,
-    /** The image of one run step with its changed pixels painted over; 404 when none. */
-    overlayImage: (bundleId: string, id: string, runId: string, stepId: string) =>
-      `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}/overlay`,
-    baselineImage: (bundleId: string, id: string, key: string, stepId: string) =>
-      `${testPath(bundleId, id)}/baselines/${enc(key)}/${enc(stepId)}`,
+    /** The image of one run step with its changed pixels painted over; 404 when none. Both this and the baseline
+     *  change in place on an accept: `version` (see `screenVersion`) keeps the browser from showing a cached one. */
+    overlayImage: (bundleId: string, id: string, runId: string, stepId: string, version: string) =>
+      `${testPath(bundleId, id)}/runs/${enc(runId)}/steps/${enc(stepId)}/overlay?v=${enc(version)}`,
+    baselineImage: (bundleId: string, id: string, key: string, stepId: string, version: string) =>
+      `${testPath(bundleId, id)}/baselines/${enc(key)}/${enc(stepId)}?v=${enc(version)}`,
     /** Makes one step's played image its baseline, or every differing one without `stepId`. */
     accept: (bundleId: string, id: string, runId: string, stepId?: string) =>
       request<TestRun>(`${testPath(bundleId, id)}/runs/${enc(runId)}/accept`, post(stepId ? { stepId } : {})),

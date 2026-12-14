@@ -7,10 +7,12 @@
 
   /** Image URLs of one step: as recorded (the baseline, when the run compared screens), and from the selected run.
    *  A missing one shows a neutral box. `spots` are drawn on both images; `overlay` is the changed-pixels image;
-   *  `onAccept` makes the played image the baseline and answers whether it worked. */
-  let { recorded, played, spots = [], overlay, onAccept, onclose }: {
+   *  `onAccept` makes the played image the baseline and answers whether it worked. `playedOnly` shows the played image
+   *  alone, for a screen with no baseline yet. */
+  let { recorded, played, playedOnly = false, spots = [], overlay, onAccept, onclose }: {
     recorded?: string
     played?: string
+    playedOnly?: boolean
     spots?: ScreenSpot[]
     overlay?: string
     onAccept?: () => Promise<boolean>
@@ -62,8 +64,8 @@
     <div class="bar">
       <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => dlg?.close()}><Icon name="x" size={20} /></button>
     </div>
-    <div class="shots">
-      {@render shot(t('uitests.shotRecorded'), recorded)}
+    <div class="shots" class:single={playedOnly}>
+      {#if !playedOnly}{@render shot(t('uitests.shotRecorded'), recorded)}{/if}
       {@render shot(t('uitests.shotPlayed'), played, showChanged && !noOverlay ? overlay : undefined)}
     </div>
     {#if overlay && !noOverlay}
@@ -101,6 +103,7 @@
   @keyframes viewer-in { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: none; } }
   .bar { display: flex; justify-content: flex-end; }
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .shots.single { grid-template-columns: minmax(0, 1fr); max-width: 700px; margin: 0 auto; }
   figure { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .frame { position: relative; }
   img, .none {

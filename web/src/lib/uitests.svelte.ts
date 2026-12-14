@@ -23,6 +23,10 @@ class UITests {
   /** Host error text (Thai), shown as it came back. */
   error = $state('')
   busy = $state(false)
+  /** An accept is in flight. */
+  accepting = $state(false)
+  /** Accepts done this session: part of the baseline and overlay image URLs, which an accept changes in place. */
+  accepts = $state(0)
   /** A re-record's lead-in is playing: it holds `busy` but can still be stopped. */
   leading = $state(false)
   /** Shown in the recording banner when the steps replayed before a re-record did not pass; cleared when recording stops. */
@@ -135,14 +139,16 @@ class UITests {
   }
 
   /** Makes one step's played image the baseline, or every differing one without `stepId`. The Host's message
-   *  (unknown step, run still queued) is shown as it came back; true when accepted. */
+   *  (unknown step, run still queued) is shown as it came back; true when accepted. One accept at a time. */
   async accept(stepId?: string): Promise<boolean> {
     const t = this.current
     const r = this.report
-    if (!t || !r) return false
+    if (!t || !r || this.accepting) return false
+    this.accepting = true
     this.error = ''
     try {
       const next = await api.tests.accept(t.bundleId, t.id, r.id, stepId)
+      this.accepts++
       if (this.report?.id === next.id) this.report = next
       const runs = await api.tests.runs(t.bundleId, t.id)
       if (this.current?.id === t.id) this.runs = runs
@@ -150,6 +156,8 @@ class UITests {
     } catch (e) {
       this.error = message(e)
       return false
+    } finally {
+      this.accepting = false
     }
   }
 
