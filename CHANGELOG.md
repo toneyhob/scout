@@ -2,6 +2,11 @@
 
 All notable changes to SCOUT, newest first.
 
+## 0.4.1
+
+- The npm package now includes the license notices of the bundled CodeMirror editor and its dependencies (MIT)
+- README status lists screen compare and the Storage tab
+
 ## 0.4.0
 
 - Screens are compared to the recording after every run: differences are boxed and explained, moving parts are left out, and a played screen can become the new baseline
