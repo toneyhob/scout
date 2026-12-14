@@ -6,27 +6,41 @@ set -u
 
 udid="${1:?usage: prefs-roundtrip.sh <udid>}"
 dir="$(mktemp -d "${TMPDIR:-/tmp}/scout-prefs-XXXXXX")"
-trap 'rm -rf "$dir"' EXIT
 plist="$dir/com.example.app.plist"
+cleanup() {
+  xcrun simctl spawn "$udid" defaults delete "$plist" >/dev/null 2>&1
+  rm -rf "$dir"
+}
+trap cleanup EXIT
 
 fail() { echo "MISMATCH: $1"; exit 1; }
 
-plutil -create xml1 "$plist" || fail "create plist"
-plutil -insert s -string a "$plist"
-plutil -insert i -integer 1 "$plist"
-plutil -insert r -float 1.5 "$plist"
-plutil -insert b -bool true "$plist"
-plutil -insert d -data "$(printf '{"x":1}' | base64)" "$plist"
+plutil -create xml1 "$plist" || fail "plutil create"
+plutil -insert s -string a "$plist" || fail "plutil insert s"
+plutil -insert i -integer 1 "$plist" || fail "plutil insert i"
+plutil -insert r -float 1.5 "$plist" || fail "plutil insert r"
+plutil -insert b -bool true "$plist" || fail "plutil insert b"
+plutil -insert d -data "$(printf '{"x":1}' | base64)" "$plist" || fail "plutil insert d"
 
+original="$dir/original.plist"
 edited="$dir/edited.plist"
+cp "$plist" "$original"
 cp "$plist" "$edited"
-plutil -replace s -string b "$edited"
-plutil -replace i -integer 2 "$edited"
-
-xcrun simctl spawn "$udid" defaults import "$plist" - < "$edited" || fail "defaults import failed"
-xcrun simctl spawn "$udid" defaults export "$plist" - > "$dir/out.plist" || fail "defaults export failed"
+plutil -replace s -string b "$edited" || fail "plutil replace s"
+plutil -replace i -integer 2 "$edited" || fail "plutil replace i"
 
 get() { plutil -extract "$1" "${2:-raw}" -o - "$dir/out.plist" 2>&1; }
+export_out() { xcrun simctl spawn "$udid" defaults export "$plist" - > "$dir/out.plist" || fail "defaults export failed"; }
+
+# Import the original state: proves import writes.
+xcrun simctl spawn "$udid" defaults import "$plist" - < "$original" || fail "defaults import (original) failed"
+export_out
+[ "$(get s)" = "a" ] || fail "after first import, s expected a, got: $(get s)"
+[ "$(get i xml1 | grep -c '<integer>1</integer>')" = 1 ] || fail "after first import, i expected integer 1, got: $(get i xml1)"
+
+# Import the edited state: proves a second import overwrites.
+xcrun simctl spawn "$udid" defaults import "$plist" - < "$edited" || fail "defaults import (edited) failed"
+export_out
 
 [ "$(get s)" = "b" ] || fail "s expected string b, got: $(get s)"
 [ "$(get i xml1 | grep -c '<integer>2</integer>')" = 1 ] || fail "i expected integer 2, got: $(get i xml1)"
