@@ -1,7 +1,7 @@
 import Foundation
 import Shared
 
-let version = "0.4.1"  // scripts/package.sh copies this into the npm package
+let version = "0.4.2"  // scripts/package.sh copies this into the npm package
 
 let usage = """
 scout \(version): network and Firebase inspector for tvOS / iOS Simulator apps

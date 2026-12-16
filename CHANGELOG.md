@@ -2,6 +2,10 @@
 
 All notable changes to SCOUT, newest first.
 
+## 0.4.2
+
+- Simulator window opens through the active Xcode: DeviceHub on Xcode 27, that Xcode's own Simulator.app on older ones, so no second window of the same device appears
+
 ## 0.4.1
 
 - The npm package now includes the license notices of the bundled CodeMirror editor and its dependencies (MIT)
