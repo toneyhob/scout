@@ -96,9 +96,27 @@ enum Simctl {
         try await simctl(["bootstatus", udid, "-b"])
     }
 
-    /// Bring the Simulator window for this device to the front (Phase 1 has no live mirror).
+    /// Bring the Simulator window for this device to the front (Phase 1 has no live mirror), through the active
+    /// Xcode: `open -a Simulator` can pick another Xcode's app, which shows a second window of the same device.
     static func showWindow(_ udid: String) async {
-        _ = try? await run("/usr/bin/open", ["-a", "Simulator", "--args", "-CurrentDeviceUDID", udid])
+        var dir: String?
+        if let r = try? await run("/usr/bin/xcode-select", ["-p"]), r.code == 0 {
+            dir = String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let args = windowOpenArgs(udid, developerDir: dir, exists: { FileManager.default.fileExists(atPath: $0) })
+        _ = try? await run("/usr/bin/open", args)
+    }
+
+    /// `open` arguments that show `udid`: Xcode 27+ shows simulators in DeviceHub, older Xcodes in their own
+    /// Simulator.app. Without a known Xcode, Simulator by name, as before.
+    static func windowOpenArgs(_ udid: String, developerDir: String?, exists: (String) -> Bool) -> [String] {
+        if let dev = developerDir {
+            let hub = (dev as NSString).deletingLastPathComponent + "/Applications/DeviceHub.app"
+            if exists(hub) { return ["-a", hub, "devices://device/open?id=\(udid)"] }
+            let sim = dev + "/Applications/Simulator.app"
+            if exists(sim) { return ["-a", sim, "--args", "-CurrentDeviceUDID", udid] }
+        }
+        return ["-a", "Simulator", "--args", "-CurrentDeviceUDID", udid]
     }
 
     static func installedApps(_ udid: String) async throws -> [InstalledApp] {
