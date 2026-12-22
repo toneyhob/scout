@@ -45,7 +45,7 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - "Duplicate" copies a test with its steps, settings and recorded data
 - "Export" in a test's menu saves it as a `.scout` file with its steps, checks, recorded data and baselines, without run history; "Import" (or dropping the file on the tab) shows what is in it before adding it. If you already have that test, "Keep both" adds it as a copy and "Replace" puts it in place of yours, keeping your run history; Replace can't be undone. The file holds real screenshots and responses, so share it with care
 - Screen compare: after a run or queue ends, each played screen is compared to its baseline for the same device and OS. Differing spots are boxed on the image (and named by element on tvOS), moving parts are masked, and a difference is a warning, never a failure. The recording's settled frame is the first baseline, otherwise the first settled run becomes it; "Use this as the baseline" and "Accept all differing" update baselines, and "max changed %" and "min spot %" in Advanced settings tune the comparison
-- Checks other than focus and iOS come in later milestones
+- iOS, and checks other than focus, come in later milestones
 
 **Storage**
 - The Storage tab shows, edits and deletes an app's UserDefaults, then saves and relaunches the app

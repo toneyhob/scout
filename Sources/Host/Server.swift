@@ -544,7 +544,8 @@ enum Server {
         // MARK: Export and import
         api.get("tests/:bundleId/:id/export") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
-            try await checkDataIdle(bundleId, id)
+            try await checkUnused(bundleId, id, checkIdle: checkDataIdle,
+                                  isBusy: { pass.isBusy(bundleId: $0, testId: $1) })
             let test = try await mapTestError { try store.load(bundleId: bundleId, id: id) }
             do {
                 let file = try await store.export(bundleId: bundleId, id: id, scoutVersion: version)
@@ -554,7 +555,8 @@ enum Server {
             }
         }
         api.post("tests/import") { req, _ in
-            try await receiveImport(imports, body: req.body, scoutVersion: version)
+            try checkImportOrigin(req.headers[.origin], host: req.head.authority)
+            return try await receiveImport(imports, body: req.body, scoutVersion: version)
         }
         api.post("tests/import/:token") { req, ctx in
             let token = try ctx.parameters.require("token")

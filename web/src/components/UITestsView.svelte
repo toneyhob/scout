@@ -171,7 +171,7 @@
 {#if dragging}
   <div class="drop">{t('uitests.importDrop')}</div>
 {/if}
-{#if u.importNote && u.importNote.bundleId !== s.bundleId}
+{#if u.importNote && !(ready && u.importNote.bundleId === s.bundleId)}
   <div class="note info rec" role="status">
     <span class="wrap">{t(u.importNote.kind === 'select' ? 'uitests.importedSelect' : 'uitests.importedInstall', { name: u.importNote.name, app: appName(u.importNote.bundleId) })}</span>
     <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => (u.importNote = null)}><Icon name="x" size={16} /></button>

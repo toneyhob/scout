@@ -14,8 +14,9 @@ export function importActions(p: ImportPreview): ImportMode[] {
   return p.existing ? ['copy', 'replace'] : ['new']
 }
 
-/** What to do with an imported test of `bundleId`: show it, or say what stands in the way of seeing it. */
+/** What to do with an imported test of `bundleId`: show it, or say what stands in the way of seeing it.
+ *  `installed` is empty when the Simulator is shut down, which says nothing about the app. */
 export function afterImport(bundleId: string, selected: string, installed: string[]): 'open' | 'select' | 'install' {
   if (bundleId === selected) return 'open'
-  return installed.includes(bundleId) ? 'select' : 'install'
+  return installed.length && !installed.includes(bundleId) ? 'install' : 'select'
 }

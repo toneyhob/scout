@@ -54,6 +54,8 @@ struct TestImports: Sendable {
         do {
             let found = try await TestArchive.unpack(dir.appendingPathComponent("upload.scout"),
                                                      into: dir.appendingPathComponent("content"), scoutVersion: scoutVersion)
+            // Only the unpacked files are needed from here on.
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("upload.scout"))
             let test = found.test
             var existing: ExistingTest?
             // The folder counts even when its test.json can't be read, as `.new` refuses it then too.
@@ -84,14 +86,22 @@ struct TestImports: Sendable {
 
     /// Installs a previewed upload and drops its token. `.new` over an existing test keeps the token.
     func confirm(token: String, mode: ImportMode) throws -> UITestCase {
-        let dir = try folder(token)
         let (bundleId, testId) = try target(token: token)
         if mode == .new, try store.exists(bundleId: bundleId, id: testId) { throw TestImportError.alreadyExists }
-        // Claims the token: a second confirm finds no folder.
-        let taken = dir.appendingPathExtension("taken")
-        do { try FileManager.default.moveItem(at: dir, to: taken) } catch { throw TestImportError.unknownToken }
+        let taken = try claim(token: token)
         defer { try? FileManager.default.removeItem(at: taken) }
         return try store.install(taken.appendingPathComponent("content"), mode: mode)
+    }
+
+    /// Takes the token's folder away, so a second confirm finds none. Dated now, or `reset` could remove a folder
+    /// held for over a day while it is being installed.
+    func claim(token: String) throws -> URL {
+        let dir = try folder(token), taken = dir.appendingPathExtension("taken")
+        do {
+            try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dir.path)
+            try FileManager.default.moveItem(at: dir, to: taken)
+        } catch { throw TestImportError.unknownToken }
+        return taken
     }
 
     func cancel(token: String) throws {

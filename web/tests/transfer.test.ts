@@ -27,4 +27,7 @@ test('afterImport opens, asks to select, or asks to install', () => {
   assert.equal(afterImport('com.example.app', 'com.example.other', installed), 'select')
   assert.equal(afterImport('com.example.app', '', installed), 'select')
   assert.equal(afterImport('com.example.missing', 'com.example.app', installed), 'install')
+  // A Simulator that is shut down, or none at all, lists no apps.
+  assert.equal(afterImport('com.example.app', 'com.example.other', []), 'select')
+  assert.equal(afterImport('com.example.app', '', []), 'select')
 })

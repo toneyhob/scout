@@ -96,7 +96,7 @@ struct TestArchive: Sendable {
     static func unpack(_ file: URL, into dir: URL, scoutVersion: String,
                        maxUnpacked: Int = maxUnpacked) async throws -> ArchiveContent {
         let fm = FileManager.default
-        let largest = try await checkListing(file, maxUnpacked: maxUnpacked)
+        let largest = try await checkListing(file, scoutVersion: scoutVersion, maxUnpacked: maxUnpacked)
         try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Fails on an existing folder, which the cleanup below must not remove.
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -130,7 +130,7 @@ struct TestArchive: Sendable {
 
     /// Checks the names, types and sizes `file` lists, and the size of what it really holds, before
     /// anything is unpacked. Returns the largest listed size.
-    private static func checkListing(_ file: URL, maxUnpacked: Int) async throws -> Int {
+    private static func checkListing(_ file: URL, scoutVersion: String, maxUnpacked: Int) async throws -> Int {
         func lines(_ options: [String]) async throws -> [Substring] {
             let r = try await Simctl.run("/usr/bin/unzip", options + [file.path], stdin: Data())
             guard r.code == 0 else { throw TestArchiveError.damaged }
@@ -139,9 +139,11 @@ struct TestArchive: Sendable {
         let names = try await lines(["-Z1"])
         var seen = Set<String>()
         for name in names {
-            guard isAllowed(String(name)) || isIgnoredFolder(name), seen.insert(name.lowercased()).inserted else {
-                throw TestArchiveError.damaged
+            guard isAllowed(String(name)) || isIgnoredFolder(name) else {
+                // A later SCOUT may add entries.
+                throw try await isFromNewer(file, scoutVersion: scoutVersion) ? TestArchiveError.newer : .damaged
             }
+            guard seen.insert(name.lowercased()).inserted else { throw TestArchiveError.damaged }
         }
         // Two header lines, one line per entry, one line of totals.
         let listing = try await lines(["-Z", "-l"]).dropFirst(2).dropLast()
@@ -165,6 +167,17 @@ struct TestArchive: Sendable {
         guard count.code == 0, let real = Int(text) else { throw TestArchiveError.damaged }
         guard real <= maxUnpacked else { throw TestArchiveError.tooBig(real) }
         return largest
+    }
+
+    /// Whether the manifest in `file` names a newer format or SCOUT. Reads only those two fields, as a later
+    /// manifest may have others, and unpacks nothing.
+    private static func isFromNewer(_ file: URL, scoutVersion: String) async throws -> Bool {
+        let r = try await Simctl.run(
+            "/bin/sh", ["-c", "/usr/bin/unzip -P '' -p \"$1\" manifest.json | /usr/bin/head -c 65536", "sh", file.path],
+            stdin: Data())
+        guard let manifest = try? JSONSerialization.jsonObject(with: r.out) as? [String: Any] else { return false }
+        return manifest["format"] as? Int ?? format > format
+            || isNewer(manifest["scoutVersion"] as? String ?? scoutVersion, than: scoutVersion)
     }
 
     /// `steps/`, `baselines/` or `baselines/<safe>/`.
@@ -236,7 +249,7 @@ struct TestArchive: Sendable {
 
             let steps = test.steps.map(\.id)
             guard TestStore.isTestId(test.id), TestStore.isBundleId(test.bundleId), steps.allSatisfy(TestStore.isStepId),
-                  Set(steps).count == steps.count, test.settings?.validationError == nil else {
+                  !steps.contains(LaunchScreen.id), Set(steps).count == steps.count, test.settings?.validationError == nil else {
                 throw TestArchiveError.damaged
             }
             return ArchiveContent(test: test, manifest: manifest, responseCount: responses,

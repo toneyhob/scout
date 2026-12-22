@@ -93,6 +93,50 @@ final class TestTransferTests: XCTestCase {
         XCTAssertEqual(leftovers(), [])
     }
 
+    func testReceiveImportRemovesOldLeftovers() async throws {
+        let (_, data) = try await exported()
+        let old = try imports.begin(), held = try imports.begin()
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-48 * 3600)],
+                             ofItemAtPath: old.file.deletingLastPathComponent().path)
+        let preview = try await receiveImport(imports, body: body(data), scoutVersion: "0.4.2")
+        XCTAssertEqual(Set(leftovers()), [held.token, preview.token])
+    }
+
+    func testImportOrigin() async {
+        let allowed: [(String?, String?)] = [
+            (nil, "127.0.0.1:7420"), (nil, nil),
+            ("http://127.0.0.1:7420", "127.0.0.1:7420"), ("http://LOCALHOST:7420", "localhost:7420"),
+            // The Vite dev server's proxy sends its own page's origin and SCOUT's host.
+            ("http://localhost:5173", "127.0.0.1:7420"),
+        ]
+        for (origin, host) in allowed {
+            XCTAssertNoThrow(try checkImportOrigin(origin, host: host), "\(origin ?? "-") to \(host ?? "-")")
+        }
+        let refused: [(String, String?)] = [
+            ("https://example.com", "127.0.0.1:7420"), ("null", "127.0.0.1:7420"), ("null", "null"), ("", ""),
+            ("http://127.0.0.1:7421", "127.0.0.1:7420"), ("http://127.0.0.1", "127.0.0.1:7420"),
+            ("http://localhost:7420", "127.0.0.1:7420"), ("http://localhost:7420", nil),
+            ("http://localhost:5174", "127.0.0.1:7420"), ("http://localhost:5173.example.com", "127.0.0.1:7420"),
+            ("http://127.0.0.1:7420.example.com", "127.0.0.1:7420"),
+        ]
+        for (origin, host) in refused {
+            await assertHTTP(.forbidden) { try checkImportOrigin(origin, host: host) }
+        }
+    }
+
+    /// What export and a replace both ask before they touch a test's files.
+    func testCheckUnused() async throws {
+        let playing = "A test is playing — stop it first"
+        await assertHTTP(.conflict, playing) {
+            try await checkUnused(bundle, "t-1", checkIdle: { _, _ in throw HTTPError(.conflict, message: playing) },
+                                  isBusy: { _, _ in false })
+        }
+        await assertHTTP(.conflict, "This test's screens are still being compared — try again in a moment") {
+            try await checkUnused(bundle, "t-1", checkIdle: { _, _ in }, isBusy: { $0 == bundle && $1 == "t-1" })
+        }
+        try await checkUnused(bundle, "t-2", checkIdle: { _, _ in }, isBusy: { $0 == bundle && $1 == "t-1" })
+    }
+
     func testAttachment() throws {
         let value = attachment("หน้า \"A\".scout")
         XCTAssertTrue(value.allSatisfy(\.isASCII))

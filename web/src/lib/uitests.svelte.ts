@@ -290,12 +290,13 @@ class UITests {
 
   /** Shows an imported test when its app is the selected one, else leaves a note saying how to see it. */
   async imported(t: UITestCase) {
-    const kind = afterImport(t.bundleId, session.bundleId, session.apps.map((a) => a.bundleId))
-    this.importNote = kind === 'open' ? null : { name: t.name, bundleId: t.bundleId, kind }
-    if (kind !== 'open') return
     // A replace keeps the step ids, so the image URLs must change for the browser to fetch them again.
     this.images++
     this.accepts++
+    // Without a Simulator the tab shows no tests, even with an app remembered.
+    const kind = afterImport(t.bundleId, session.udid ? session.bundleId : '', session.apps.map((a) => a.bundleId))
+    this.importNote = kind === 'open' ? null : { name: t.name, bundleId: t.bundleId, kind }
+    if (kind !== 'open') return
     await this.load(this.bundleId, this.udid)
     await this.open(t.id)
   }

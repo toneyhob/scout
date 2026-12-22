@@ -240,6 +240,22 @@ final class TestImportsTests: XCTestCase {
         await assertThrows(.alreadyExists) { _ = try imports.confirm(token: onlyRuns.token, mode: .new) }
     }
 
+    func testPreviewDropsTheUploadedFile() async throws {
+        let token = try await upload(try await export(try make())).token
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: b.root.appendingPathComponent("imports/\(token)").path), ["content"])
+    }
+
+    /// Every upload resets, also while a confirm of a token held over a day copies its files.
+    func testAClaimedTokenIsNew() async throws {
+        let token = try await upload(try await export(try make())).token
+        let dir = b.root.appendingPathComponent("imports/\(token)")
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-48 * 3600)], ofItemAtPath: dir.path)
+        let taken = try imports.claim(token: token)
+        XCTAssertFalse(fm.fileExists(atPath: dir.path))
+        imports.reset()
+        XCTAssertTrue(fm.fileExists(atPath: taken.appendingPathComponent("content/test.json").path))
+    }
+
     func testConfirmTwice() async throws {
         let token = try await upload(try await export(try make())).token
         _ = try imports.confirm(token: token, mode: .copy)

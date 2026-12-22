@@ -8,6 +8,15 @@ extension ImportPreview: ResponseEncodable {}
 
 struct ImportRequest: Decodable { var mode: ImportMode }
 
+/// Refuses an upload sent by another site's page, which could otherwise fill the disk. `host` is the request's own.
+/// No origin (curl) is fine, and so is the page of `npm run dev`: its proxy keeps the origin but not the host.
+func checkImportOrigin(_ origin: String?, host: String?) throws {
+    guard let origin = origin?.lowercased(), origin != "http://localhost:5173" else { return }
+    guard let host, let scheme = origin.range(of: "://"), origin[scheme.upperBound...] == host.lowercased() else {
+        throw HTTPError(.forbidden, message: "A test can only be imported from SCOUT's own page")
+    }
+}
+
 /// Writes the body to the new file `file` as it arrives, so an upload is never held in memory. Leaves no file
 /// when the body fails or grows past `limit`.
 func saveUpload(_ body: RequestBody, to file: URL, limit: Int = TestArchive.maxFile) async throws {
@@ -28,8 +37,9 @@ func saveUpload(_ body: RequestBody, to file: URL, limit: Int = TestArchive.maxF
 }
 
 /// Holds an uploaded file and answers what is in it. The token reaches the client only in this answer, so an
-/// upload that fails drops it.
+/// upload that fails drops it. Clears old leftovers first, as SCOUT may run for weeks.
 func receiveImport(_ imports: TestImports, body: RequestBody, scoutVersion: String) async throws -> ImportPreview {
+    imports.reset()
     do {
         let (token, file) = try imports.begin()
         do {
@@ -44,16 +54,23 @@ func receiveImport(_ imports: TestImports, body: RequestBody, scoutVersion: Stri
     }
 }
 
+/// Refuses while a test is recording or playing, or while its screens are still being compared: that goes on after
+/// the run and writes baselines.
+func checkUnused(_ bundleId: String, _ testId: String, checkIdle: (String, String) async throws -> Void,
+                 isBusy: (String, String) -> Bool) async throws {
+    try await checkIdle(bundleId, testId)
+    if isBusy(bundleId, testId) {
+        throw HTTPError(.conflict, message: "This test's screens are still being compared — try again in a moment")
+    }
+}
+
 /// Installs a previewed upload. A replace is refused while the local test is in use; the token stays usable.
 func confirmImport(_ imports: TestImports, token: String, mode: ImportMode, checkIdle: (String, String) async throws -> Void,
                    isBusy: (String, String) -> Bool) async throws -> UITestCase {
     do {
         if mode == .replace {
             let (bundleId, testId) = try imports.target(token: token)
-            try await checkIdle(bundleId, testId)
-            if isBusy(bundleId, testId) {
-                throw HTTPError(.conflict, message: "This test's screens are still being compared — try again in a moment")
-            }
+            try await checkUnused(bundleId, testId, checkIdle: checkIdle, isBusy: isBusy)
         }
         return try imports.confirm(token: token, mode: mode)
     } catch {

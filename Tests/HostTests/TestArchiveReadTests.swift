@@ -187,6 +187,7 @@ final class TestArchiveReadTests: XCTestCase {
             ("test id with a newline", "test.json", try changed { $0.id += "\n" }),
             ("bundle id with a newline", "test.json", try changed { $0.bundleId = "..\n" }),
             ("step id with a newline", "test.json", try changed { $0.steps[0].id += "\n" }),
+            ("reserved step id", "test.json", try changed { $0.steps[0].id = LaunchScreen.id }),
             ("repeated step id", "test.json", try changed { $0.steps.append($0.steps[0]) }),
             ("settings", "test.json", try changed { $0.settings?.stepTimeout = 0 }),
         ]
@@ -340,6 +341,27 @@ final class TestArchiveReadTests: XCTestCase {
         files["manifest.json"] = try manifest("99.0.0")
         let content = try await unpack(try await zip(files))
         XCTAssertTrue(content.madeByNewer)
+    }
+
+    /// A later SCOUT may add entries. The manifest says so before anything is unpacked.
+    func testNewerWithAnUnknownEntry() async throws {
+        let cases: [(String, String, Data?, TestArchiveError)] = [
+            ("format 2", "video/a.mov", Data(#"{"format":2,"madeWith":{"scout":"x"}}"#.utf8), .newer),
+            ("newer version", "notes.json", try manifest("99.0.0"), .newer),
+            ("newer version, other fields", "notes.json", Data(#"{"format":"1b","scoutVersion":"99.0.0"}"#.utf8), .newer),
+            ("this version", "notes.json", try manifest(current), .damaged),
+            ("no manifest", "notes.json", nil, .damaged),
+            ("unreadable manifest", "notes.json", Data("{".utf8), .damaged),
+            ("manifest over the cap", "notes.json",
+             Data(#"{"format":2,"x":"\#(String(repeating: "x", count: 70_000))"}"#.utf8), .damaged),
+        ]
+        for (what, name, manifest, expected) in cases {
+            var files = try good()
+            files[name] = Data("x".utf8)
+            files["manifest.json"] = manifest
+            try await refuses(try await zip(files), expected, what)
+            XCTAssertFalse(fm.fileExists(atPath: out.path), what)
+        }
     }
 
     func testIsNewer() {
