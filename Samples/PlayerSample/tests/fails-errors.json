@@ -6,5 +6,5 @@
   "steps": [
     {"focus": "play", "press": "right"}
   ],
-  "expected": {"status": "failed", "at": "launch", "wanted": "no player errors or stalls", "got": "HTTP 500"}
+  "expected": {"status": "failed", "at": "launch", "wanted": "no player errors or stalls", "got": "HTTP 500", "waited": 10}
 }

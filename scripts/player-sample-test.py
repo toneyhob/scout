@@ -115,12 +115,33 @@ def seen(run):
     return (run["status"], run.get("error"), [(n, p["error"]) for n, p in places(run) if p.get("error")], failed_checks(run))
 
 
-def judge(name, run, expected):
+def unjudged(test, run):
+    """The screens that lack a result for one of the test's checks. A step that was never played has none."""
+    asked = [("launch", test["launchChecks"])] + [("step %d" % (i + 1), s["checks"]) for i, s in enumerate(test["steps"])]
+    got = dict(places(run))
+    wrong = []
+    for name, checks in asked:
+        place = got.get(name)
+        if place and place.get("status") == "skipped" and run["status"] != "passed":
+            continue
+        results = [c["checkId"] for c in place["checks"]] if place else None
+        if results != [c["id"] for c in checks]:
+            wrong.append("%s: %s of %d checks have a result" % (name, "none" if results is None else len(results), len(checks)))
+    return wrong
+
+
+def judge(name, test, run, expected):
     """What holds for every run, and what this one must end as."""
     wanted = [(expected["at"] if expected["at"] == "launch" else "step %d" % expected["at"], expected["wanted"],
                expected["got"])] if "at" in expected else []
     passed = run["status"] == expected["status"] and not run.get("error") and failed_checks(run) == wanted
     check(name + ": " + (" · ".join(wanted[0]) if wanted else expected["status"]), passed, seen(run))
+    check(name + ": every check has a result", not unjudged(test, run), unjudged(test, run))
+    if "waited" in expected:
+        place = dict(places(run))[wanted[0][0]]
+        waited = place["settledAt"] - place.get("launchedAt", place.get("pressedAt", 0))
+        check(name + ": judged %d s after the start of its screen" % expected["waited"],
+              expected["waited"] <= waited < expected["waited"] + 3, waited)
     times = settle_times(run)
     rows.append((name, "%s %s" % (expected["status"], " · ".join(wanted[0]) if wanted else ""),
                  "%s %s" % (run["status"], "; ".join(" · ".join(f) for f in failed_checks(run))),
@@ -134,6 +155,7 @@ def judge(name, run, expected):
     if "warning" in run:
         problems.append(run["warning"])
     problems += ["%s didn't settle: %s" % (n, p.get("settleReason")) for n, p in places(run) if not p["settled"]]
+    problems += ["%s: the screen moved before its screenshot" % n for n, p in places(run) if p.get("frameSettled") is False]
     problems += ["%.1f s to settle" % t for t in times if t >= SETTLES_WITHIN]
     # The launch, the presses and what the player did are on one clock.
     launched = run.get("launch", {}).get("launchedAt", 0)
@@ -166,7 +188,7 @@ def play_files():
             name = "%s, %s" % (screen, f["name"])
             played = runs(test, f.get("plays", 1))
             for i, run in enumerate(played):
-                judge(name + (" (%d)" % (i + 1) if len(played) > 1 else ""), run, f["expected"])
+                judge(name + (" (%d)" % (i + 1) if len(played) > 1 else ""), test, run, f["expected"])
             screens = f["expected"].get("screens")
             if screens == "match":
                 check(name + ": the second play shows no screen difference",
@@ -185,14 +207,14 @@ def broken_video():
     test = create("An error page over a video", {"video": "scout"}, [{"kind": "playerStatus", "status": "playing"}], steps)
     start([test])
     before = runs(test, 1)[0]
-    judge("error page, the video first", before, {"status": "passed"})
+    judge("error page, the video first", test, before, {"status": "passed"})
     check("error page: the baseline has a video", bool(before["launch"].get("videoRect")), before["launch"].get("videoRect"))
     test["settings"]["player"] = {"video": "scout", "fail": {"status": 503}}
     test["launchChecks"] = [{"id": "", "kind": "playerError", "code": 503}]
     test = save(test)
     start([test])
     after = runs(test, 2)[-1]
-    judge("error page, then 503", after, {"status": "passed"})
+    judge("error page, then 503", test, after, {"status": "passed"})
     check("error page: it is compared and differs", [s for _, s, _ in compared(after)] == ["differs"] * 2, compared(after))
 
 
@@ -309,7 +331,7 @@ def recording():
     recorded = save(recorded)
     start([recorded])
     run = runs(recorded, 1)[0]
-    judge("recording, played back", run, {"status": "passed"})
+    judge("recording, played back", recorded, run, {"status": "passed"})
     check("recording: its screens are the baselines, and match", {s for _, s, _ in compared(run)} == {"match"} and
           {p["screen"]["baseline"] for _, p in places(run)} == {"recording"}, compared(run))
 

@@ -1,0 +1,15 @@
+{
+  "name": "Must fail: a load on a step that makes none",
+  "screens": ["layer"],
+  "player": {"video": "scout"},
+  "launchChecks": [{"kind": "playerStatus", "status": "playing"}],
+  "steps": [
+    {"focus": "play", "press": "right"},
+    {"focus": "forward", "press": "select", "checks": [
+      {"kind": "playerSkipped", "seconds": 10},
+      {"kind": "playerLoads", "compare": "exactly", "number": 1}
+    ]},
+    {"focus": "forward", "press": "right"}
+  ],
+  "expected": {"status": "failed", "at": 2, "wanted": "exactly 1 load", "got": "0 loads"}
+}

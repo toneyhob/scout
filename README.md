@@ -167,7 +167,8 @@ Requires Swift 6 and Node 22 or later as well.
 ```bash
 scripts/build-probe.sh                            # probes for tvOS and iOS, and the scout CLI (debug)
 cd web && npm install && npm run build && cd ..   # web UI → web/dist
-scripts/player-sample.sh test                     # plays UI tests of a sample player app on a simulator of its own
+scripts/player-sample.sh test                     # plays UI tests of a sample player app, about 20 minutes: on the newest tvOS
+                                                  # and on 18.5 if installed, each on a simulator of its own
 .build/debug/scout run --builds /path/to/YourApp/DerivedData
 scripts/package.sh                                # release build of the npm package → dist/*.tgz
 ```
@@ -180,7 +181,7 @@ Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches `let v
 - Requests must go through a URLSession made from `.default` or `.ephemeral` configuration (Alamofire, Moya, Apollo and Kingfisher do). Requests through `URLSession.shared` don't show up.
 - The Firebase tab works when the app uses Firebase Analytics. Without it, the tab stays empty.
 - Screen names in the separators come from Firebase `screen_view`. If the app doesn't send one, the view controller's class or route name is shown instead.
-- Cookies that belong to one session or video only, such as those an app gives `AVURLAsset`, are not sent while SCOUT is attached: SCOUT forwards each request in a session of its own.
+- Cookies an app gives `AVURLAsset` (`AVURLAssetHTTPCookiesKey`) are not sent while SCOUT is attached.
 
 Player checks and the choice of video have limits of their own:
 

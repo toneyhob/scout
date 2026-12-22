@@ -33,18 +33,23 @@ runtimes() { # [version]
   fi
 }
 
+# Ends the processes and waits until they are gone.
+end() { # <pid>...
+  local pid
+  for pid in "$@"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "$@"; do
+    for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || continue 2; sleep 0.1; done
+    kill -9 "$pid" 2>/dev/null || true
+    for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  done
+}
+
 NAME= UDID= CHECK= HOST= ROOT=
 # Ends what the current simulator needed. Only a simulator, processes and a folder made here are touched.
 finish() {
-  local drivers= pid
-  # Each may have a driver's xcodebuild, which outlives it when cut off.
-  for pid in $CHECK $HOST; do drivers+=" $(pgrep -P "$pid" xcodebuild || true)"; done
-  for pid in $CHECK $HOST; do kill "$pid" 2>/dev/null || true; done
-  for pid in $CHECK $HOST; do
-    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-    kill -9 "$pid" 2>/dev/null || true
-  done
-  for pid in $drivers; do kill "$pid" 2>/dev/null || true; done
+  end $CHECK $HOST
+  # A driver's xcodebuild outlives what started it, and writes its results as it ends. It is known by the folder.
+  [ -z "$ROOT" ] || end $(pgrep -f "${ROOT##*/}" || true)
   if [ -n "$NAME" ]; then
     xcrun simctl shutdown "$NAME" >/dev/null 2>&1 || true
     xcrun simctl delete "$NAME" >/dev/null 2>&1 || true
@@ -73,8 +78,8 @@ check() {
 
 check_probe() { check scripts/player-sample-probe.py "$UDID" "$PROBE" assets/player-clip "$SCOUT"; }
 
-check_test() {
-  local port status=0
+check_test() { # <tvOS version>
+  local port status=0 failed="$FAILED/$1"
   ROOT=$(mktemp -d "${TMPDIR:-/tmp}/scout-player-sample.XXXXXX") || return 1
   # Not 7420, where the user's own SCOUT may be.
   port=$(python3 -c 'import socket; s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -86,9 +91,10 @@ check_test() {
     { echo "SCOUT didn't start:"; cat "$ROOT/host.log"; return 1; }
   check scripts/player-sample-test.py "$UDID" "$port" "$ROOT/scout" Samples/PlayerSample/tests || status=$?
   if [ "$status" -ne 0 ]; then
-    rm -rf "$FAILED"
-    cp -R "$ROOT" "$FAILED"
-    echo "The tests, runs and logs are in $FAILED"
+    rm -rf "$failed"
+    mkdir -p "$FAILED"
+    cp -R "$ROOT" "$failed"
+    echo "The tests, runs and logs are in $failed"
   fi
   return "$status"
 }
@@ -108,7 +114,7 @@ run() { # <probe|test> [version]
   for runtime in $all; do
     echo "== ${runtime##*.}"
     simulator "$runtime"
-    "check_$1" || status=1
+    "check_$1" "${runtime##*.}" || status=1
     finish
   done
   return "$status"
