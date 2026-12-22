@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import QuartzCore
 import XCTest
 @testable import ProbeIdle
 
@@ -120,13 +121,56 @@ final class IdleTrackerTests: XCTestCase {
         XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: true, runningFor: 2, horizon: 1.5, activeDuration: .infinity))
     }
 
-    /// tvOS 26 and later keep animations with an endless duration on the glass of a focused system button.
-    /// They never get anywhere, so they move nothing, however young they are.
+    private func isPending(_ animation: CAAnimation, after age: TimeInterval?) -> Bool {
+        IdleTracker.isPending(animation, runningFor: age, horizon: 1.5)
+    }
+
+    private func slide(_ duration: Double, begin: Double = 0) -> CAAnimation {
+        let slide = CABasicAnimation(keyPath: "position.x")
+        slide.duration = duration
+        slide.beginTime = begin
+        return slide
+    }
+
+    private func group(_ children: [CAAnimation], duration: Double = .infinity) -> CAAnimationGroup {
+        let group = CAAnimationGroup()
+        group.duration = duration
+        group.animations = children
+        return group
+    }
+
+    /// tvOS 26 and later keep such animations on the glass of a focused system button.
     func testAnEndlessDurationNeverCounts() {
-        let active = IdleTracker.activeDuration(duration: .infinity, repeatCount: 0, repeatDuration: 0, autoreverses: false, speed: 1)
-        for age in [0, 0.1, 100] {
-            XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: false, runningFor: age, horizon: 1.5, activeDuration: active))
+        for age in [nil, 0, 0.1, 100] {
+            XCTAssertFalse(isPending(slide(.infinity), after: age))
+            XCTAssertFalse(isPending(group([slide(.infinity)]), after: age))
+            XCTAssertFalse(isPending(group([]), after: age))
         }
+    }
+
+    func testAnEndlessGroupCountsUntilItsLastFiniteChildEnds() {   // a menu that slides in
+        let menu = group([slide(.infinity), slide(0.5), slide(0.5, begin: 1)])
+        XCTAssertTrue(isPending(menu, after: nil))
+        XCTAssertTrue(isPending(menu, after: 0.3))
+        XCTAssertTrue(isPending(menu, after: 0.8), "the last child has not begun yet")
+        XCTAssertTrue(isPending(menu, after: 1.4))
+        XCTAssertFalse(isPending(menu, after: 1.6))
+        XCTAssertTrue(isPending(group([menu]), after: 1.4))
+        menu.speed = 2
+        XCTAssertFalse(isPending(menu, after: 0.8))
+    }
+
+    func testARepeatingChildOfAnEndlessGroupCountsOnlyWhileYoung() {
+        let spinner = slide(0.5)
+        spinner.repeatCount = .infinity
+        XCTAssertTrue(isPending(group([spinner]), after: 1))
+        XCTAssertFalse(isPending(group([spinner]), after: 2))
+        XCTAssertFalse(isPending(group([spinner]), after: nil), "no begin time yet: long running, as on its own")
+    }
+
+    func testAFiniteGroupCountsForItsOwnDuration() {
+        XCTAssertTrue(isPending(group([slide(5)], duration: 1), after: 0.5))
+        XCTAssertFalse(isPending(group([slide(5)], duration: 1), after: 1.5))
     }
 
     func testFiniteAnimationStopsCountingOnceEnded() {   // `isRemovedOnCompletion = false` keeps it on the layer
