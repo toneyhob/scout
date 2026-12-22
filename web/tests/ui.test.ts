@@ -250,6 +250,15 @@ test('mergedSettings keeps every stored field the change leaves out', () => {
   assert.deepEqual(mergedSettings(null, { stepTimeout: 9 }), { ...DEFAULT_SETTINGS, stepTimeout: 9 })
 })
 
+test('saving or restoring other settings keeps the video choice', () => {
+  const player = { video: 'url' as const, url: 'https://example.com/a.m3u8', fail: { status: 404, loads: 2 } }
+  const stored = { ...DEFAULT_SETTINGS, player }
+  assert.deepEqual(mergedSettings(stored, { stepTimeout: 9 }), { ...stored, stepTimeout: 9 })
+  assert.deepEqual(restoredSettings({ ...stored, stepTimeout: 99 }), stored)
+  // Choosing the app's own video takes it out of what is sent.
+  assert.equal('player' in JSON.parse(JSON.stringify(mergedSettings(stored, { player: undefined }))), false)
+})
+
 test('bgChoice and setBgChoice', () => {
   assert.equal(bgChoice(undefined, 'gql:Ping'), 'auto')
   assert.equal(bgChoice({ 'gql:Ping': true }, 'gql:Ping'), 'on')

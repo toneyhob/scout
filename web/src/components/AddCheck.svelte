@@ -5,9 +5,11 @@
   import { CHECK_MENU, checkSummary, elementWhat, hasApiError, highlightBox, isScreenKind, kindsFor, textVerdict } from '../lib/addcheck'
   import { eventText } from '../lib/format'
   import { t } from '../lib/i18n'
+  import { draftCheck, formatTime, isPlayerKind, parseTime, playerCheck, signedSeconds, withinOk } from '../lib/player'
   import { isBackground, LAUNCH_ID, looksLikeImage, NODE_GROUPS, nodeGroup, nodeGroupText } from '../lib/ui'
+  import type { MessageKey } from '../lib/messages/index'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { AXNode, Check, CheckKind, StepScreen } from '../lib/types'
+  import type { AXNode, Check, CheckCompare, CheckKind, PlayerOption, StepScreen } from '../lib/types'
 
   /** `stepId` is `LAUNCH_ID` for the opening screen; `n` is then not shown. */
   let { n, stepId, onclose }: { n: number; stepId: string; onclose: () => void } = $props()
@@ -59,6 +61,32 @@
   let on = $state<Record<string, boolean>>({})
   let values = $state<Record<string, string>>({})
 
+  /** The fields of a player check, filled in from the recording when its kind is chosen. */
+  let draft = $state<Partial<Check>>({})
+  /** The position or the skip as typed. */
+  let time = $state('')
+  /** Fields the user has left: a wrong value is pointed out only then. */
+  let left = $state<Record<string, boolean>>({})
+
+  function chooseKind(k: CheckKind) {
+    kind = k
+    draft = draftCheck(k, screen)
+    time = draft.seconds == null ? '' : k === 'playerSkipped' ? signedSeconds(draft.seconds) : formatTime(draft.seconds)
+    left = {}
+  }
+
+  const COMPARE: Partial<Record<CheckKind, [CheckCompare, MessageKey][]>> = {
+    playerPosition: [['at', 'uitests.compareAt'], ['atLeast', 'uitests.compareAtLeast']],
+    playerPicture: [['atLeast', 'uitests.compareAtLeast'], ['atMost', 'uitests.compareAtMost']],
+    playerLoads: [['exactly', 'uitests.compareExactly'], ['atLeast', 'uitests.compareAtLeast'], ['atMost', 'uitests.compareAtMost']],
+  }
+  /** The recording's audio or subtitles; the one in use is always among them. */
+  const options = $derived.by((): PlayerOption[] => {
+    const p = screen.player
+    return (kind === 'playerAudio' ? p?.audioOptions : kind === 'playerSubtitles' ? p?.subtitleOptions : undefined) ?? []
+  })
+  const optionIdx = $derived(options.findIndex((o) => o.name === draft.option?.name && o.language === draft.option?.language))
+
   const requestName = (r: StepScreen['requests'][number]) => r.op ?? r.path ?? ''
   const requestText = (r: StepScreen['requests'][number]) => `${r.method ?? ''}  ${requestName(r)}  · ${r.status ?? r.error ?? ''}`
 
@@ -89,7 +117,7 @@
       (r) => {
         loaded = r
         const first = kindsFor(r).find((k) => !k.disabled)
-        kind = first ? first.kind : 'textIs'
+        chooseKind(first ? first.kind : 'textIs')
         // Deriveds recompute on read, so `focusedIndex` and `groups` already follow the screen just set.
         chooseElement(focusedIndex >= 0 ? focusedIndex : (groups[0]?.items[0]?.i ?? -1))
         chooseApi(0)
@@ -115,10 +143,18 @@
       .sort(),
   )
 
+  const player = $derived(
+    isPlayerKind(kind)
+      ? playerCheck(kind, { ...$state.snapshot(draft), ...((kind === 'playerPosition' || kind === 'playerSkipped') && { seconds: parseTime(time) ?? undefined }) })
+      : null,
+  )
+
   const box = $derived(onScreen && hasShot && node ? highlightBox(node.frame) : null)
 
+  /** Empty while a player check is not filled in. */
   const summary = $derived(
-    checkSummary(launch ? LAUNCH_ID : n, kind, {
+    isPlayerKind(kind) && !player ? '' : checkSummary(launch ? LAUNCH_ID : n, kind, {
+      check: player ?? undefined,
       what: node ? elementWhat(node) : '',
       text,
       api: api.trim(),
@@ -127,7 +163,7 @@
   )
 
   const canAdd = $derived(
-    onScreen ? !!node : kind === 'apiCalled' ? !!api.trim() : kind === 'eventSent' ? !!event : true,
+    onScreen ? !!node : kind === 'apiCalled' ? !!api.trim() : kind === 'eventSent' ? !!event : isPlayerKind(kind) ? !!player : true,
   )
 
   function build(): Check | null {
@@ -151,6 +187,7 @@
         const params = Object.fromEntries(eventParams.filter((k) => on[k]).map((k) => [k, values[k] ?? '']))
         return { id: '', kind, event: event.name, params }
       }
+      default: return player
     }
   }
 
@@ -166,6 +203,21 @@
     }
   }
 </script>
+
+<!-- A field of a player check. `bad` is the text to show for a wrong value, once the user has left the field. -->
+{#snippet hints(id: string, bad: string | null, hint?: string)}
+  {#if left[id] && bad}<span id="{id}-error" class="note-line bad" role="alert">{bad}</span>{/if}
+  {#if hint}<span id="{id}-hint" class="note-line">{hint}</span>{/if}
+{/snippet}
+
+{#snippet numberField(id: 'number' | 'code' | 'within', num: number, label: string, bad: string | null, hint?: string)}
+  <div class="f">
+    <label class="lbl" for="ac-{id}">{#if num}<span class="num">{num}</span>{/if}{label}</label>
+    <input id="ac-{id}" class="field" type="number" step={id === 'within' ? 'any' : 1} bind:value={draft[id]} onblur={() => (left[`ac-${id}`] = true)}
+           aria-invalid={!!left[`ac-${id}`] && !!bad} aria-describedby="ac-{id}-error ac-{id}-hint" />
+    {@render hints(`ac-${id}`, bad, hint)}
+  </div>
+{/snippet}
 
 <section class="panel" aria-label={t('uitests.addCheck')}>
   <strong class="title">{launch ? t('uitests.addCheckToLaunch') : t('uitests.addCheckTo', { n })}</strong>
@@ -189,8 +241,8 @@
     <div class="form">
       <div class="f">
         <label class="lbl" for="ac-kind"><span class="num">1</span>{t('uitests.whatToCheck')}</label>
-        <select id="ac-kind" class="field" bind:value={kind}>
-          {#each CHECK_MENU as g (g.group)}
+        <select id="ac-kind" class="field" value={kind} onchange={(e) => chooseKind(e.currentTarget.value as CheckKind)}>
+          {#each CHECK_MENU.filter((g) => g.kinds.some((k) => kinds.has(k.kind))) as g (g.group)}
             <optgroup label={t(g.group)}>
               {#each g.kinds as k (k.kind)}
                 <option value={k.kind} disabled={kinds.get(k.kind)}>{t(k.text)}</option>
@@ -286,7 +338,62 @@
         </div>
       {/if}
 
-      <div class="summary">{summary}</div>
+      {#if isPlayerKind(kind)}
+        {#if kind === 'playerStatus'}
+          <div class="f">
+            <label class="lbl" for="ac-status"><span class="num">2</span>{t('uitests.playerStatusField')}</label>
+            <select id="ac-status" class="field" bind:value={draft.status}>
+              <option value="playing">{t('uitests.playerStatusPlaying')}</option>
+              <option value="paused">{t('uitests.playerStatusPaused')}</option>
+              <option value="ended">{t('uitests.playerStatusEnded')}</option>
+            </select>
+          </div>
+        {/if}
+        {#if COMPARE[kind]}
+          <div class="f">
+            <label class="lbl" for="ac-compare"><span class="num">2</span>{t('uitests.playerCompareField')}</label>
+            <select id="ac-compare" class="field" bind:value={draft.compare}>
+              {#each COMPARE[kind] ?? [] as [value, text] (value)}<option {value}>{t(text)}</option>{/each}
+            </select>
+          </div>
+        {/if}
+        {#if kind === 'playerPosition' || kind === 'playerSkipped'}
+          {@const bad = playerCheck(kind, { seconds: parseTime(time) ?? undefined }) ? null : t(kind === 'playerSkipped' ? 'uitests.playerSkipBad' : 'uitests.playerPositionBad')}
+          <div class="f">
+            <label class="lbl" for="ac-time"><span class="num">{COMPARE[kind] ? 3 : 2}</span>{t(kind === 'playerSkipped' ? 'uitests.playerSkipField' : 'uitests.playerPositionField')}</label>
+            <input id="ac-time" class="field" autocomplete="off" bind:value={time} onblur={() => (left['ac-time'] = true)}
+                   aria-invalid={!!left['ac-time'] && !!bad} aria-describedby="ac-time-error ac-time-hint" />
+            {@render hints('ac-time', bad, `${t('uitests.playerTimeHint')}${kind === 'playerPosition' && draft.compare === 'atLeast' ? '' : ` ${t('uitests.playerToleranceHint')}`}`)}
+          </div>
+        {:else if kind === 'playerAudio' || kind === 'playerSubtitles'}
+          <div class="f">
+            <label class="lbl" for="ac-option"><span class="num">2</span>{t(kind === 'playerAudio' ? 'uitests.playerAudioField' : 'uitests.playerSubtitlesField')}</label>
+            <select id="ac-option" class="field" value={optionIdx} onchange={(e) => (draft.option = options[Number(e.currentTarget.value)])}>
+              {#if kind === 'playerSubtitles'}<option value={-1}>{t('uitests.playerOff')}</option>{/if}
+              {#each options as o, i (i)}<option value={i}>{o.name}</option>{/each}
+            </select>
+          </div>
+        {:else if kind === 'playerSubtitleText'}
+          <div class="f">
+            <label class="lbl" for="ac-subtitle"><span class="num">2</span>{t('uitests.playerSubtitleTextField')}</label>
+            <input id="ac-subtitle" class="field" bind:value={draft.text} onblur={() => (left['ac-subtitle'] = true)}
+                   aria-invalid={!!left['ac-subtitle'] && !draft.text} aria-describedby="ac-subtitle-error" />
+            {@render hints('ac-subtitle', draft.text ? null : t('uitests.playerSubtitleTextBad'))}
+          </div>
+        {:else if kind === 'playerPicture'}
+          {@render numberField('number', 3, t('uitests.playerLinesField'), playerCheck(kind, { number: draft.number }) ? null : t('uitests.numberMin1'))}
+        {:else if kind === 'playerLoads'}
+          {@render numberField('number', 3, t('uitests.playerLoadsField'), playerCheck(kind, { number: draft.number }) ? null : t('uitests.playerLoadsBad'))}
+        {:else if kind === 'playerError'}
+          {@render numberField('code', 2, t('uitests.playerCodeField'), playerCheck(kind, { code: draft.code }) ? null : t('uitests.playerCodeBad'))}
+        {/if}
+        {#if kind === 'playerStatus' || kind === 'playerError'}
+          <div class="note info">{t('uitests.playerConflict')}</div>
+        {/if}
+        {@render numberField('within', 0, t('uitests.playerWithinField'), withinOk(draft.within) ? null : t('uitests.playerWithinBad'), t('uitests.playerWithinHint'))}
+      {/if}
+
+      {#if summary}<div class="summary">{summary}</div>{/if}
 
       <div class="btns">
         <button class="btn sm primary" onclick={add} disabled={u.busy || saving || !loaded || !canAdd}>{t('uitests.add')}</button>
@@ -297,8 +404,8 @@
 </section>
 
 <style>
-  .panel { display: grid; grid-template-columns: minmax(0, 420px) 1fr; gap: 14px 18px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 14px; }
-  @media (max-width: 760px) { .panel { grid-template-columns: 1fr; } }
+  .panel { display: grid; grid-template-columns: minmax(0, 420px) minmax(240px, 1fr); gap: 14px 18px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 14px; }
+  @media (max-width: 1100px) { .panel { grid-template-columns: 1fr; } }
   .title { grid-column: 1 / -1; }
   .shot-col { min-width: 0; }
   .shot { position: relative; border-radius: var(--radius-md); overflow: hidden; background: var(--ink-100); }
@@ -327,6 +434,8 @@
   .verdict.ok { background: var(--ok-bg); color: var(--ok-fg); }
   .verdict.warn { background: var(--warn-bg); color: var(--warn-fg); }
   .note-line { font-size: 12px; color: var(--text-2); }
+  .note-line.bad { color: var(--err-fg); }
+  .field[aria-invalid='true'] { border-color: var(--err-fg); }
   .keys { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
   .params { width: 100%; border-collapse: collapse; font-size: 13px; }
   .params th { padding: 4px 6px; text-align: left; font-size: 12px; font-weight: 600; color: var(--text-2); }

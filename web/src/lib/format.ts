@@ -1,4 +1,5 @@
 import { t } from './i18n.ts'
+import { playerCheckText } from './player.ts'
 import type { Check, Detail, Row, RunStatus, Step, StepTarget } from './types'
 
 export const SENSITIVE = new Set([
@@ -139,6 +140,7 @@ export function describeCheck(c: Check): string {
     case 'noApiErrors': return t('common.checkNoApiErrors')
     case 'eventSent': return t('common.checkEventSent', { event: eventText(c.event ?? '', c.params) })
     case 'apiMatchesRecording': return t('common.checkApiMatches')
+    default: return playerCheckText(c, t)
   }
 }
 

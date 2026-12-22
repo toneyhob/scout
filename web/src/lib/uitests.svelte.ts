@@ -41,6 +41,8 @@ class UITests {
   /** Bumped when a screen pass or an accept may have changed the open test's recorded images. */
   images = $state(0)
 
+  /** The settings save under way, if any; false when it failed. */
+  private saving: Promise<boolean> | null = null
   private bundleId = ''
   private udid = ''
 
@@ -197,11 +199,15 @@ class UITests {
     }
   }
 
-  async startRecording() {
+  /** Starts with the settings as saved: waits for a save under way, then saves `changes`, and does not start when
+   *  either fails. The Host reads the video to play from the saved test. */
+  async startRecording(changes?: Partial<TestSettings>) {
     if (!this.current || !this.udid || this.busy) return
     this.busy = true
-    this.error = ''
     try {
+      if (this.saving && !(await this.saving)) return
+      if (changes && !(await this.saveSettings(mergedSettings(this.current.settings, changes)))) return
+      this.error = ''
       await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, firebaseDebug: session.firebaseDebug })
     } catch (e) {
       this.error = message(e)
@@ -214,10 +220,11 @@ class UITests {
   async rerecord(stepId: string) {
     if (!this.current || !this.udid || this.busy || this.recording || this.run) return
     this.busy = true
-    this.leading = true
-    this.error = ''
     this.leadNote = ''
     try {
+      if (this.saving && !(await this.saving)) return
+      this.leading = true
+      this.error = ''
       const r = await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
       if (r?.leadFailed) this.leadNote = t('common.leadFailed', { step: r.leadFailed, from: r.from ?? '' })
     } catch (e) {
@@ -228,20 +235,28 @@ class UITests {
     }
   }
 
-  /** Saves the test's replay settings; null restores the defaults. */
-  async saveSettings(settings: TestSettings | null) {
+  /** Saves the test's replay settings; null restores the defaults. True when saved. */
+  saveSettings(settings: TestSettings | null): Promise<boolean> {
+    const save = this.putSettings(settings).finally(() => { if (this.saving === save) this.saving = null })
+    this.saving = save
+    return save
+  }
+
+  private async putSettings(settings: TestSettings | null): Promise<boolean> {
     const t = this.current
-    if (!t || this.recording || this.run) return
+    if (!t || this.recording || this.run) return false
     this.error = ''
     try {
       const next = { ...t, settings }
       await api.tests.save(next)
       this.current = next
-      // The list shows how many endpoints a test mocks.
-      await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
+      return false
     }
+    // The list shows how many endpoints a test mocks.
+    await this.load(this.bundleId, this.udid)
+    return true
   }
 
   /** Saves a change to the test's mocked or background endpoints, keeping its other settings. The test is read again

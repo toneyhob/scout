@@ -240,9 +240,13 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
   return { text: out, ok: true }
 }
 
-/** Settings back to the defaults; which endpoints are mocked or background is chosen in the API data panel, so it stays. */
+/** Settings back to the defaults; which endpoints are mocked or background is chosen in the API data panel, so it stays.
+ *  The video stays too: the test was recorded with it. */
 export function restoredSettings(current?: TestSettings | null): TestSettings {
-  const kept = current?.backgroundOverrides ? { backgroundOverrides: current.backgroundOverrides } : {}
+  const kept = {
+    ...(current?.backgroundOverrides && { backgroundOverrides: current.backgroundOverrides }),
+    ...(current?.player && { player: current.player }),
+  }
   return { ...DEFAULT_SETTINGS, mockEndpoints: current?.mockEndpoints ?? [], ...kept }
 }
 
