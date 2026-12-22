@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { t } from '../src/lib/i18n.ts'
 import { acceptable, anyAcceptable, baselineKey, readiness, screenLine, screenVersion, spotText, viewerMode } from '../src/lib/screen.ts'
 import type { RunStep, ScreenResult, ScreenSpot, Step, TestRun, UITestCase } from '../src/lib/types.ts'
 
@@ -25,6 +26,16 @@ test('screenLine: skipped, no baseline, new baseline', () => {
   assert.deepEqual(screenLine(res({ status: 'skipped', skip: 'video' }), false), { tone: 'muted', key: 'uitests.screenSkip.video' })
   assert.deepEqual(screenLine(res({ status: 'noBaseline' }), false), { tone: 'muted', key: 'uitests.screenNoBaseline' })
   assert.deepEqual(screenLine(res({ status: 'newBaseline' }), false), { tone: 'muted', key: 'uitests.screenNewBaseline' })
+})
+
+test('a video that fills the screen reads as skipped, not as a failure', () => {
+  const video = res({ status: 'skipped', skip: 'video' })
+  const line = screenLine(video, false)
+  assert.ok(line)
+  assert.equal(line.tone, 'muted')
+  assert.equal(t(line.key), 'Video fills the screen')
+  assert.equal(viewerMode(video), null)
+  assert.equal(acceptable(video), false)
 })
 
 test('screenLine: a result is shown even while pending', () => {

@@ -139,6 +139,10 @@ test('playerLine', () => {
   assert.equal(playerLine(state({ status: 'loading', position: 0, tracksKnown: false }), t), 'Loading')
 })
 
+test('playerLine leaves audio out when there are no audio options', () => {
+  assert.equal(playerLine(state({ audioOptions: [] }), t), 'Playing 0:22 / 1:00 · Subtitles French')
+})
+
 test('eventRows: loads carry their answer and how soon they played', () => {
   const rows = eventRows([
     event('load', 10), event('state', 10, { status: 'loading' }), answer(10.1, 404),
@@ -163,4 +167,9 @@ test('eventRows: an answer without a load gets its own row, and so does every ot
     'Audio French', 'Subtitles off', 'Stalled', 'Played to the end',
     'Error NSURLErrorDomain -1100 · HTTP 404 · example.com/a.m3u8', 'Paused',
   ])
+})
+
+test('eventRows: a load that did not play shows its answer, whatever it was', () => {
+  const rows = eventRows([event('load', 0), answer(0.1, 200), event('error', 1, { code: -11800 }), event('load', 3)], 0, t)
+  assert.deepEqual(rows.map((r) => r.text), ['Load 1 · 200', 'Error -11800', 'Load 2'])
 })

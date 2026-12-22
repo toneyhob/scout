@@ -367,6 +367,8 @@ export interface ImportPreview {
   newerVersion?: string
   /** `changedAt` is 0 when the local test can't be read. */
   existing?: { name: string; changedAt: number }
+  /** The video the test plays; missing when it plays the app's own. */
+  player?: PlayerSettings
 }
 
 export interface TestSummary {
@@ -430,6 +432,9 @@ export interface RunLaunch {
   settled: boolean
   settleReason?: 'appBusy' | 'screenMoving'
   screen?: ScreenResult
+  /** Missing without a player, and when it could not be read. */
+  player?: PlayerState
+  playerEvents?: PlayerEvent[]
 }
 
 export type SpotKind = 'focusMoved' | 'moved' | 'missing' | 'appeared' | 'relabeled' | 'changed'
@@ -484,6 +489,9 @@ export interface RunStep {
   settleReason?: 'appBusy' | 'screenMoving'
   api?: ApiDiff
   screen?: ScreenResult
+  /** Missing without a player, and when it could not be read. */
+  player?: PlayerState
+  playerEvents?: PlayerEvent[]
   frameSettled?: boolean
   frameCopied?: boolean
 }
@@ -515,6 +523,8 @@ export interface TestRun {
   finishedAt?: number
   status: RunStatus
   error?: string
+  /** Something the results may depend on, in English from the Host. */
+  warning?: string
   launch?: RunLaunch
   steps: RunStep[]
   /** Screens are still being compared with their baselines. */

@@ -10,9 +10,10 @@
   import { joinRun, LAUNCH_ID, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
-  import type { Check, CheckResult, RunRequest, RunStep, ScreenResult, Step, TestRun, UITestCase } from '../lib/types'
+  import type { Check, CheckResult, RunLaunch, RunRequest, RunStep, ScreenResult, Step, TestRun, UITestCase } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
   import Icon from './Icon.svelte'
+  import PlayerEvents from './PlayerEvents.svelte'
   import ShotViewer from './ShotViewer.svelte'
 
   let { test, run = null, live }: {
@@ -311,6 +312,17 @@
   {/if}
 {/snippet}
 
+<!-- The shown run's player, or the recording's when no run is shown. -->
+{#snippet playerRow(stepId: string, result: RunStep | RunLaunch | undefined, hasRecording: boolean)}
+  {#if shown}
+    <PlayerEvents player={result?.player} events={result?.playerEvents} />
+  {:else if hasRecording}
+    {#key `${test.id} ${u.images}`}
+      <PlayerEvents recorded={{ bundleId: test.bundleId, testId: test.id, stepId }} />
+    {/key}
+  {/if}
+{/snippet}
+
 <div class="tl">
   {#if live}
     <div class="banner" role="status">
@@ -353,6 +365,9 @@
     {#if shown.error}
       <div class="note err">{shown.error}</div>
     {/if}
+    {#if shown.warning}
+      <div class="note warn">{shown.warning}</div>
+    {/if}
   {/if}
   {#if joined.stale}
     <p class="small muted stale">{t('uitests.stale')}</p>
@@ -361,6 +376,7 @@
   {#if shown?.launch && opening === 'none'}
     <div class="launch">
       <strong class="small">{t('uitests.launchBucket')}</strong>
+      {@render playerRow(LAUNCH_ID, shown.launch, false)}
       {@render traffic({ ...shown.launch, played: true })}
     </div>
   {/if}
@@ -400,6 +416,7 @@
             {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
 
             {@render screenRow(l?.screen, played, LAUNCH_ID, test.launchScreenshot)}
+            {@render playerRow(LAUNCH_ID, l, opening === 'ready')}
 
             {#if l && !failed}{@render traffic({ ...l, played: true })}{/if}
 
@@ -458,6 +475,7 @@
             {@render checkChips(step.id, step.checks ?? [], results, saved)}
 
             {@render screenRow(result?.screen, !!result?.screenshot, step.id, step.screenshot)}
+            {@render playerRow(step.id, result, step.screen)}
 
             {#if result && !failed}{@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}{/if}
 

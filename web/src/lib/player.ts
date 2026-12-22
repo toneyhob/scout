@@ -185,7 +185,7 @@ export function playerLine(s: PlayerState, t: Translate): string {
   if (hasPosition(s)) head += ` ${formatTime(s.position)}${s.duration == null ? '' : ` / ${formatTime(s.duration)}`}`
   const parts = [head]
   if (hasTracks(s)) {
-    if (s.audio) parts.push(t('uitests.playerLineAudio', { name: s.audio.name }))
+    if (s.audio && s.audioOptions.length) parts.push(t('uitests.playerLineAudio', { name: s.audio.name }))
     if (s.subtitle) parts.push(t('uitests.playerLineSubtitles', { name: s.subtitle.name }))
     else if (s.subtitleOptions.length) parts.push(t('uitests.playerLineSubtitlesOff'))
   }
@@ -209,7 +209,8 @@ export function eventRows(events: PlayerEvent[], from: number, t: Translate): { 
     const playing = until.find((x) => x.kind === 'state' && x.status === 'playing' && x.player === e.player)
     const parts = [t('uitests.playerRowLoad', { n: ++loads })]
     if (answer) used.add(answer)
-    if (answer?.http != null && answer.http >= 400) parts.push(String(answer.http))
+    // "Playing after" already says that a good answer came.
+    if (answer?.http != null && (answer.http >= 400 || !playing)) parts.push(String(answer.http))
     if (playing) {
       used.add(playing)
       parts.push(t('uitests.playerRowPlaying', { s: (playing.ts - e.ts).toFixed(1) }))
