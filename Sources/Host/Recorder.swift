@@ -123,8 +123,9 @@ actor Recorder {
         self.helloTimeout = helloTimeout; self.now = now; self.onChange = onChange
     }
 
+    /// `launch` gets the test's saved choice of video.
     func start(udid: String, bundleId: String, testId: String,
-               launch: @Sendable () async throws -> Void) async throws {
+               launch: @Sendable (PlayerSettings?) async throws -> Void) async throws {
         guard state == nil else { throw RecorderError.alreadyRecording }
         let mine = UUID()
         session = mine
@@ -143,7 +144,7 @@ actor Recorder {
         settledAt[LaunchScreen.id] = nil
         snapshots[LaunchScreen.id] = nil
         do {
-            try await launch()
+            try await launch(settings.player)
         } catch {
             abort(mine)
             throw error
@@ -227,6 +228,8 @@ actor Recorder {
         onChange(state)
         // The lead-in may have played on recorded data; record what the real API answers.
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.data.off")
+        // Read from now on, if the app was launched without.
+        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.player.start")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
         settleLaunch()

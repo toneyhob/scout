@@ -134,7 +134,8 @@ final class CallerCheckTests: XCTestCase {
     func testRefusesOnEveryKindOfRoute() throws {
         let own = "127.0.0.1:\(port)"
         for (method, path) in [("GET", "/"), ("GET", "/index.html"), ("GET", "/api/builds"), ("POST", "/api/tests/import"),
-                               ("PUT", "/api/prefs"), ("DELETE", "/api/tests/com.example.app/t-00000001"), ("GET", "/api/none")] {
+                               ("PUT", "/api/prefs"), ("DELETE", "/api/tests/com.example.app/t-00000001"), ("GET", "/api/none"),
+                               ("GET", "/player/none/1/master.m3u8")] {
             XCTAssertEqual(try status(method, path, host: own, origin: "https://example.com"), 403, "\(method) \(path)")
             XCTAssertEqual(try status(method, path, host: "example.com:\(port)"), 403, "\(method) \(path)")
         }

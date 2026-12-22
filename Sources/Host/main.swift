@@ -56,6 +56,8 @@ case "diff" where args.count >= 3:
     print(r.summary)
 case "stats" where args.count >= 2:
     try Stats.run(path: args[1], from: Double(option("--from") ?? ""), to: Double(option("--to") ?? ""))
+case "player-server" where args.count >= 3:
+    try await PlayerServerCheck.run(port: Int(args[1]) ?? 0, clipDir: URL(fileURLWithPath: args[2]))
 case "--version", "version":
     print(version)
 case "help", "--help", "-h":

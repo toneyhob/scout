@@ -61,7 +61,9 @@ protocol AppRelauncher: Sendable {
     /// Terminates and launches the app through SCOUT. Returns once the new probe said `hello` with `replay`
     /// and has been sent `cmd.ax.enable` and `cmd.watch.start`; throws `.appDidNotConnect` or `.probeTooOld`.
     /// `dataFile` is the served file the probe answers from (Recorded mode); `recordBodies` asks for whole API bodies.
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws
+    /// `player` says which video plays; with `readPlayer` the probe reads the app's players from the start.
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool,
+                  player: PlayerSettings?, readPlayer: Bool) async throws
 }
 
 enum RunnerError: Error {
@@ -246,7 +248,7 @@ actor Runner {
         do {
             // A lead-in is followed by recording, which keeps whole API bodies.
             try await launcher.relaunch(udid: udid, bundleId: test.bundleId, firebaseDebug: firebaseDebug,
-                                        dataFile: dataFile, recordBodies: leadSteps != nil)
+                                        dataFile: dataFile, recordBodies: leadSteps != nil, player: s.player, readPlayer: true)
         } catch {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
         }

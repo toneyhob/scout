@@ -64,6 +64,48 @@ final class ServerTests: XCTestCase {
         XCTAssertNil(LeadFailedAnswer(lead: run, keep: Runner.keep(after: run)))
     }
 
+    // MARK: - Player
+
+    private let failing = PlayerSettings(video: .app, fail: .init(status: 500, loads: 1))
+
+    private func environment(_ r: LaunchRequest) async -> [String: String] {
+        let player = PlayerServer(clipDir: URL(fileURLWithPath: "/none"), port: 7421, answered: { _, _, _ in })
+        return await Launcher.environment(r, probe: "/p.dylib", port: 7421, playerServer: player)
+    }
+
+    func testOnlyRecordingAndReplayTouchThePlayer() async throws {
+        let recording = RecordStartRequest(udid: "U", bundleId: "com.example.app", testId: "t-00000001")
+        let read = "SIMCTL_CHILD_SCOUT_PLAYER", swap = "SIMCTL_CHILD_SCOUT_PLAYER_SWAP"
+        for own in [nil, PlayerSettings(video: .app)] {
+            let env = await environment(LaunchRequest(recording: recording, player: own))
+            XCTAssertEqual(env[read], "1")
+            XCTAssertNil(env[swap])
+        }
+        let env = await environment(LaunchRequest(recording: recording, player: failing))
+        XCTAssertEqual(env[read], "1")
+        XCTAssertTrue(try XCTUnwrap(env[swap]).hasPrefix("http://127.0.0.1:7421/player/"))
+        // What the page asks for is never one of them, whatever the request says.
+        let page = #"{"udid":"U","bundleId":"com.example.app","readPlayer":true,"player":{"video":"scout"}}"#
+        let ordinary = await environment(try JSONDecoder().decode(LaunchRequest.self, from: Data(page.utf8)))
+        XCTAssertNil(ordinary[read])
+        XCTAssertNil(ordinary[swap])
+    }
+
+    func testReplayLaunchCarriesThePlayer() async throws {
+        struct Stop: Error {}
+        let settings = failing
+        let launcher = LauncherRelauncher(hub: Hub(logPath: nil), launch: { r in
+            XCTAssertEqual(r.player, settings)
+            XCTAssertTrue(r.readPlayer)
+            throw Stop()
+        })
+        do {
+            try await launcher.relaunch(udid: "U", bundleId: "com.example.app", firebaseDebug: false, dataFile: nil,
+                                        recordBodies: false, player: settings, readPlayer: true)
+            XCTFail("expected throw")
+        } catch is Stop {}
+    }
+
     // MARK: - Screen routes
 
     private var root: URL!

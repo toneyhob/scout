@@ -36,6 +36,9 @@ final class Probe {
         hookStatus.merge(InputHook.install()) { $1 }
         hookStatus.merge(TimerHook.install()) { $1 }
         hookStatus.merge(PlayerHook.install()) { $1 }
+        if let base = env["SCOUT_PLAYER_SWAP"].flatMap(URL.init(string:)) {
+            hookStatus.merge(PlayerSwap.install(base: base)) { $1 }
+        }
         // On in launches made for a recording or a replay, so the first load is not missed.
         if env["SCOUT_PLAYER"] == "1" { PlayerReader.shared.start() }
         _ = AXReader.available  // resolve the symbols now so hello can report capability

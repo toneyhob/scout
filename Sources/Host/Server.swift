@@ -38,6 +38,21 @@ struct LaunchRequest: Decodable {
     var recordBodies: Bool?
     /// Recorded mode: the served file the probe answers from.
     var dataFile: String?
+    /// Recording and replay: the video that plays, and whether the probe reads the players. Not in `CodingKeys`, so
+    /// the page can't ask for them: an app opened normally is never observed or changed.
+    var player: PlayerSettings?
+    var readPlayer = false
+
+    private enum CodingKeys: String, CodingKey {
+        case udid, bundleId, appPath, clear, firebaseDebug, recordBodies, dataFile
+    }
+}
+
+extension LaunchRequest {
+    init(recording r: RecordStartRequest, player: PlayerSettings?) {
+        self.init(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: r.firebaseDebug ?? false,
+                  recordBodies: true, player: player, readPlayer: true)
+    }
 }
 
 struct LaunchResult: ResponseEncodable {
@@ -289,10 +304,11 @@ struct LauncherRelauncher: AppRelauncher {
     let hub: Hub
     let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
 
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool,
+                  player: PlayerSettings?, readPlayer: Bool) async throws {
         let launched = try await launch(LaunchRequest(udid: udid, bundleId: bundleId, appPath: nil, clear: false,
                                                       firebaseDebug: firebaseDebug, recordBodies: recordBodies,
-                                                      dataFile: dataFile?.path))
+                                                      dataFile: dataFile?.path, player: player, readPlayer: readPlayer))
         let deadline = ContinuousClock.now + .seconds(15)
         var probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
         // The old run's probe can still be connected for a moment; wait for the new pid.
@@ -338,11 +354,15 @@ enum Server {
         // Like recording changes, run progress reaches the Hub through one stream to keep its order.
         let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
         let pass = ScreenPass(store: store, onRun: { run in await hub.runScreens(run) })
+        let playerServer = PlayerServer(clipDir: opt.clipDir, port: opt.port, answered: { udid, name, status in
+            await hub.playerAnswer(udid: udid, name: name, status: status, ts: Date().timeIntervalSince1970)
+        })
         let preferences = Preferences()
         let runner = Runner(
             store: store, signals: hub,
             launcher: LauncherRelauncher(hub: hub, launch: { r in
-                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
+                                          playerServer: playerServer)
             }),
             shots: SnapshotScreenshotter(),
             screens: { runs in for r in runs { _ = await pass.compare(r) } })
@@ -361,6 +381,8 @@ enum Server {
         // First, so it covers the page, the API and the WebSockets.
         router.add(middleware: CallerCheck(port: opt.port))
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
+
+        playerServer.addRoute(to: router)
 
         // MARK: WebSockets
         router.ws("/ws/probe") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, _ in
@@ -461,7 +483,8 @@ enum Server {
         }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
+                                             playerServer: playerServer)
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
@@ -677,12 +700,11 @@ enum Server {
             do {
                 try await mapTestError {
                     _ = try store.load(bundleId: r.bundleId, id: r.testId)
-                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
+                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) { player in
                         do {
                             _ = try await Launcher.launch(
-                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false,
-                                              firebaseDebug: r.firebaseDebug ?? false, recordBodies: true),
-                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                                LaunchRequest(recording: r, player: player),
+                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port, playerServer: playerServer)
                         } catch { throw LaunchFailed(underlying: error) }
                     }
                 }

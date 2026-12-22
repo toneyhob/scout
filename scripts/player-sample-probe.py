@@ -1,6 +1,6 @@
 """Runs the sample player app with the probe and checks what the probe sends. Started by player-sample.sh.
 
-usage: player-sample-probe.py <udid> <ScoutProbe.dylib> <folder with master.m3u8>
+usage: player-sample-probe.py <udid> <ScoutProbe.dylib> <folder with master.m3u8> <scout>
 """
 import base64
 import functools
@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-UDID, PROBE, WWW = sys.argv[1:4]
+UDID, PROBE, WWW, SCOUT = sys.argv[1:5]
 APP = "com.example.playersample"
 SECRET = "secret"
 failures = 0
@@ -95,7 +95,51 @@ class Listener:
         self.conn.shutdown(socket.SHUT_RDWR)
 
 
+class Swap:
+    """SCOUT's own server for replaced videos (`scout player-server`)."""
+
+    def __init__(self):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = free.getsockname()[1]
+        self.lines = []
+        self.process = subprocess.Popen([SCOUT, "player-server", str(self.port), WWW], text=True, bufsize=1,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        threading.Thread(target=self.read, daemon=True).start()
+        end = time.time() + 10
+        while time.time() < end:
+            try:
+                return socket.create_connection(("127.0.0.1", self.port)).close()
+            except OSError:
+                time.sleep(0.1)
+        sys.exit("scout player-server didn't start")
+
+    def read(self):
+        for line in self.process.stdout:
+            if line.startswith("{"):
+                self.lines.append(json.loads(line))
+
+    def begin(self, settings):
+        """Starts a launch with these player settings, and returns where the probe finds the server."""
+        self.lines = []
+        self.process.stdin.write(json.dumps(settings) + "\n")
+        while not any("base" in line for line in self.lines):
+            time.sleep(0.05)
+        return self.lines[0]["base"]
+
+    def masters(self):
+        return [line["status"] for line in self.lines if line.get("request") == "master.m3u8"]
+
+    def answers(self):
+        return [line["status"] for line in self.lines if "answered" in line]
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    paths = []
+
+    def do_GET(self):
+        self.paths.append(self.path)
+        super().do_GET()
+
     def log_message(self, *args):
         pass
 
@@ -119,7 +163,7 @@ def simctl(*args, env=None):
 class App:
     """One launch of the sample app."""
 
-    def __init__(self, screen, player=True, file="master.m3u8", hold=0, start=0):
+    def __init__(self, screen, player=True, file="master.m3u8", hold=0, start=0, swap=None, url=None):
         subprocess.run(["xcrun", "simctl", "terminate", UDID, APP], stderr=subprocess.DEVNULL)
         time.sleep(0.5)
         listener.hold = hold
@@ -130,7 +174,9 @@ class App:
         env = {"DYLD_INSERT_LIBRARIES": PROBE, "SCOUT_HOST_PORT": str(listener.port)}
         if player:
             env["SCOUT_PLAYER"] = "1"
-        url = "http://127.0.0.1:%d/%s?token=%s" % (web.server_port, file, SECRET)
+        if swap:
+            env["SCOUT_PLAYER_SWAP"] = swapper.begin(swap)
+        url = url or "http://127.0.0.1:%d/%s?token=%s" % (web.server_port, file, SECRET)
         simctl("launch", UDID, APP, "-screen", screen, "-url", url, "-start", str(start), env=env)
         self.until(lambda: self.of("hello"), 20)
 
@@ -339,10 +385,82 @@ listener.send("cmd.player.start", {})
 app.check("reading starts when asked", app.until(lambda: len(app.events("load")) == 1 and
           any(s["status"] == "playing" for s in app.states()), 10), app.events())
 
+
+# Another video, or a failure on purpose. The app's own stream is never asked for: example.com has none.
+swapper = Swap()
+STREAM = "https://example.com/video/main.m3u8?token=" + SECRET
+NAME = "example.com/main.m3u8"
+
+
+def playing(app):
+    return lambda: any(s["status"] == "playing" and s["position"] > 1 for s in app.states())
+
+
+for status in [403, 404, 500, 503]:
+    app = App("layer", url=STREAM, swap={"video": "scout", "fail": {"status": status}})
+    app.name = "fail %d" % status
+    app.until(lambda: app.events("error"), 15)
+    time.sleep(2)
+    app.read()
+    app.check("one load, reported once", swapper.answers() == [status] and len(app.events("load")) == 1,
+              (swapper.answers(), app.events()))
+    # AVPlayer repeats a 403 by itself. SCOUT depends on these numbers.
+    app.check("%d request(s) for it" % (2 if status == 403 else 1),
+              swapper.masters() == [status] * (2 if status == 403 else 1), swapper.masters())
+    app.check("the app sees the failure", app.last().get("status") == "failed", app.last())
+
+for screen in ["retry-asset", "retry-item", "retry-player"]:
+    for status in [404, 403]:
+        app = App(screen, url=STREAM, swap={"video": "scout", "fail": {"status": status, "loads": 2}})
+        app.name = "%s, %d twice" % (screen, status)
+        app.check("then plays the clip", app.until(playing(app), 20), app.last())
+        time.sleep(1)
+        app.check("three loads", swapper.answers() == [status, status, 200], swapper.answers())
+        app.check("requests", swapper.masters() == [status] * (4 if status == 403 else 2) + [200], swapper.masters())
+        names_told = {e["name"] for e in app.events("load")} | {l["answered"] for l in swapper.lines if "answered" in l}
+        app.check("the app's own stream is named, on both sides", names_told == {NAME}, names_told)
+        if screen == "retry-asset":
+            app.check("the asset keeps its options", {l.get("sample") for l in swapper.lines
+                      if l.get("request") == "master.m3u8"} == {"kept"}, swapper.lines[:5])
+
+for file in ["master.m3u8", "MASTER.M3U8"]:  # the disk of a Mac ignores case
+    Quiet.paths.clear()
+    app = App("retry-item", file=file, swap={"video": "app", "fail": {"status": 500, "loads": 1}})
+    app.name = "the app's own " + file
+    app.check("plays after one failure", app.until(playing(app), 20), app.last())
+    time.sleep(1)
+    app.check("two requests to SCOUT, no loop", swapper.masters() == [500, 302] == swapper.answers(),
+              (swapper.masters(), swapper.answers()))
+    own = [p for p in Quiet.paths if p.split("?")[0] == "/" + file]
+    app.check("the original is asked for once, with its query", own == ["/%s?token=%s" % (file, SECRET)], own)
+    app.check("the segments come from the original", any(".m4s" in p for p in Quiet.paths) and
+              not any(".m4s" in l.get("request", "") for l in swapper.lines), swapper.lines[-3:])
+
+app = App("layer", swap={"video": "url", "url": "http://127.0.0.1:%d/master.m3u8" % web.server_port}, url=STREAM)
+app.name = "a video of the tester"
+app.check("plays", app.until(playing(app), 20), app.last())
+app.check("one redirect", swapper.masters() == [302], swapper.masters())
+
+app = App("layer", file="v360-init.mp4", swap={"video": "scout"})
+app.name = "a direct file"
+app.until(lambda: app.events("load"), 10)
+time.sleep(1)
+app.check("is not replaced", not swapper.masters() and
+          [e["name"] for e in app.events("load")] == ["127.0.0.1/v360-init.mp4"], (swapper.lines, app.events("load")))
+
+app = App("preview", url=STREAM, swap={"video": "scout", "fail": {"status": 404, "loads": 2}})
+app.name = "preview and player"
+app.until(lambda: swapper.answers() == [404], 10)
+at = app.press("play")
+app.until(lambda: len(swapper.answers()) == 2 and len(app.events("error")) == 2, 10)
+app.check("both use up failing loads", swapper.answers() == [404, 404] and
+          len({e["player"] for e in app.events("error")}) == 2, (swapper.answers(), app.events()))
+
 # The network messages (`net.*`) are apart: SCOUT's request list shows whole URLs.
 told = [m for m in listener.raw if json.loads(m)["type"].startswith("player.")]
 leaks = [m[:300] for m in told if SECRET in m]
 check("the token of the stream is in no player message", told and not leaks, leaks[:3])
 
+swapper.process.terminate()
 print("%d failed" % failures if failures else "all ok")
 sys.exit(1 if failures else 0)

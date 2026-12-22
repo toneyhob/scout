@@ -18,8 +18,10 @@ build() {
 }
 
 probe() {
-  local probe=$PWD/build/tvos/ScoutProbe.dylib runtime
+  local probe=$PWD/build/tvos/ScoutProbe.dylib scout runtime
+  scout=$(swift build --show-bin-path)/scout
   [ -f "$probe" ] || { echo "Couldn't find $probe — run scripts/build-probe.sh"; exit 1; }
+  [ -x "$scout" ] || { echo "Couldn't find $scout — run scripts/build-probe.sh"; exit 1; }
   runtime=$(xcrun simctl list runtimes available | sed -n 's/^tvOS .* - \(com\.apple\.[^ ]*\).*/\1/p' | tail -1)
   [ -n "$runtime" ] || { echo "No tvOS Simulator runtime is installed"; exit 1; }
 
@@ -40,7 +42,7 @@ probe() {
   xcrun simctl bootstatus "$UDID" -b >/dev/null
   xcrun simctl install "$UDID" "$APP"
   # In the background, so an interruption is handled at once.
-  python3 scripts/player-sample-probe.py "$UDID" "$probe" assets/player-clip &
+  python3 scripts/player-sample-probe.py "$UDID" "$probe" assets/player-clip "$scout" &
   CHECK=$!
   wait "$CHECK"
 }

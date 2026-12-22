@@ -72,7 +72,9 @@ final class PlayerScreen: UIViewController {
     init(kind: Kind, url: URL) {
         self.kind = kind
         self.url = url
-        asset = kind == .retryAsset ? AVURLAsset(url: url) : nil
+        // The option is there to prove that it reaches the server.
+        asset = kind == .retryAsset
+            ? AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Sample": "kept"]]) : nil
         super.init(nibName: nil, bundle: nil)
     }
 

@@ -351,7 +351,7 @@ private final class ItemWatch: NSObject, AVPlayerItemLegibleOutputPushDelegate {
     static func watch(_ item: AVPlayerItem, of player: PlayerWatch) -> ItemWatch {
         if let known = existing(for: item), known.player === player { return known }
         // Before the lock: AVFoundation may take locks of its own.
-        let name = (item.asset as? AVURLAsset).map { PlayerRules.shortURL($0.url) }
+        let name = (item.asset as? AVURLAsset).map { PlayerSwap.name(for: $0.url) ?? PlayerRules.shortURL($0.url) }
         lock.lock(); defer { lock.unlock() }
         let old = existing(for: item)
         if let old, old.player === player { return old }

@@ -82,16 +82,17 @@ extension FakeSignals: ScreenSource {}
 
 final class FakeLauncher: AppRelauncher, @unchecked Sendable {
     private let lock = NSLock()
-    private var _launches: [(dataFile: URL?, recordBodies: Bool)] = []
+    private var _launches: [(dataFile: URL?, recordBodies: Bool, player: PlayerSettings?, readPlayer: Bool)] = []
     private var _onRelaunch: (@Sendable () async -> Void)?
     let error: Error?
     init(error: Error? = nil) { self.error = error }
     var calls: Int { lock.withLock { _launches.count } }
     /// The data file and whole-bodies flag of every relaunch, in order.
-    var launches: [(dataFile: URL?, recordBodies: Bool)] { lock.withLock { _launches } }
+    var launches: [(dataFile: URL?, recordBodies: Bool, player: PlayerSettings?, readPlayer: Bool)] { lock.withLock { _launches } }
     func set(onRelaunch: @escaping @Sendable () async -> Void) { lock.withLock { _onRelaunch = onRelaunch } }
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
-        lock.withLock { _launches.append((dataFile, recordBodies)) }
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool,
+                  player: PlayerSettings?, readPlayer: Bool) async throws {
+        lock.withLock { _launches.append((dataFile, recordBodies, player, readPlayer)) }
         if let hook = lock.withLock({ _onRelaunch }) { await hook() }
         if let error { throw error }
     }
@@ -945,6 +946,18 @@ final class RunnerTests: XCTestCase {
         XCTAssertNil(launcher.launches[1].dataFile)
     }
 
+    func testEveryPlayReadsThePlayerAndPassesItsSettings() async throws {
+        var test = try makeTest([step("a", .down)])
+        let saved = PlayerSettings(video: .scout)
+        test.settings?.player = saved
+        let launcher = FakeLauncher()
+        _ = await play(test, driver: FakeDriver(), launcher: launcher)
+        _ = await play(try makeTest([step("b", .down)]), driver: FakeDriver(), launcher: launcher)
+        _ = try await runLead(makeRunner(launcher: launcher), test, steps: 0, factory: FakeDriverFactory())
+        XCTAssertEqual(launcher.launches.map(\.player), [saved, nil, saved])
+        XCTAssertEqual(launcher.launches.map(\.readPlayer), [true, true, true])
+    }
+
     func testLeadInAsksForWholeBodies() async throws {
         let test = try makeTest([step("a", .down), step("b", .down)])
         let launcher = FakeLauncher()
@@ -1183,7 +1196,7 @@ final class RunnerTests: XCTestCase {
         let recorder = Recorder(store: store, link: FakeLink(), shots: shots, screens: rec, settle: .milliseconds(30),
                                 helloTimeout: .milliseconds(200), match: Self.sameBytes, onChange: { _ in })
         let u = udid, b = bundle, id = test.id
-        let starting = Task { try await recorder.start(udid: u, bundleId: b, testId: id, launch: {}) }
+        let starting = Task { try await recorder.start(udid: u, bundleId: b, testId: id, launch: { _ in }) }
         for _ in 0..<100 where await recorder.state == nil { try await Task.sleep(for: .milliseconds(10)) }
         await recorder.probeHello(udid: u, bundleId: b, supportsCommands: true)
         try await starting.value

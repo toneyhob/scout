@@ -132,7 +132,7 @@ final class RecorderTests: XCTestCase {
     /// Starts a session and delivers the hello.
     private func startRecording() async throws {
         let r = recorder!, b = bundle, u = udid, t = test.id
-        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: { _ in }) }
         let ok = await poll { await r.state != nil }
         XCTAssertTrue(ok)
         await r.probeHello(udid: u, bundleId: b, supportsCommands: true)
@@ -142,6 +142,24 @@ final class RecorderTests: XCTestCase {
     private func imageExists(_ stepId: String) throws -> Bool {
         let url = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: stepId)
         return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// The video is chosen at launch, so the launch gets the test's saved choice.
+    func testStartLaunchesWithTheTestsVideo() async throws {
+        struct Boom: Error {}
+        let saved = PlayerSettings(video: .scout, fail: .init(status: 404, loads: 2))
+        test.settings?.player = saved
+        try store.save(test)
+        let launched = expectation(description: "launched")
+        do {
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id) { player in
+                XCTAssertEqual(player, saved)
+                launched.fulfill()
+                throw Boom()
+            }
+            XCTFail("expected throw")
+        } catch is Boom {}
+        await fulfillment(of: [launched], timeout: 1)
     }
 
     func testStartSendsCommandsAfterHello() async throws {
@@ -154,7 +172,7 @@ final class RecorderTests: XCTestCase {
     func testStartTimesOutWithoutHello() async throws {
         let t0 = Date()
         do {
-            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: {})
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { _ in })
             XCTFail("expected timeout")
         } catch RecorderError.appDidNotConnect {}
         XCTAssertLessThan(Date().timeIntervalSince(t0), 1)
@@ -166,7 +184,7 @@ final class RecorderTests: XCTestCase {
     func testStartClearsStateWhenLaunchFails() async throws {
         struct Boom: Error {}
         do {
-            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { throw Boom() })
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { _ in throw Boom() })
             XCTFail("expected throw")
         } catch is Boom {}
         let s = await recorder.state
@@ -273,7 +291,7 @@ final class RecorderTests: XCTestCase {
     func testSecondStartIsRejected() async throws {
         try await startRecording()
         do {
-            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: {})
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { _ in })
             XCTFail("expected rejection")
         } catch RecorderError.alreadyRecording {}
         let s = await recorder.state
@@ -356,7 +374,7 @@ final class RecorderTests: XCTestCase {
 
     func testOldProbeFailsStart() async throws {
         let r = recorder!, b = bundle, u = udid, t = test.id
-        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: { _ in }) }
         let ok = await poll { await r.state != nil }
         XCTAssertTrue(ok)
         await r.probeHello(udid: u, bundleId: b, supportsCommands: false)
@@ -587,7 +605,7 @@ final class RecorderTests: XCTestCase {
         let r = recorder!, u = udid
         do {
             // A press that arrives while the launch is failing: the session is dropped with its screen data.
-            try await r.start(udid: u, bundleId: bundle, testId: test.id, launch: {
+            try await r.start(udid: u, bundleId: bundle, testId: test.id, launch: { _ in
                 await r.press(udid: u, key: .right, target: nil, ts: 1)
                 await r.press(udid: u, key: .select, target: nil, ts: 2)
                 throw Boom()
@@ -977,7 +995,7 @@ final class RecorderTests: XCTestCase {
     func testTakeOverKeepsPrefix() async throws {
         try saveSteps(3)
         try await takeOver(keep: 1)
-        XCTAssertEqual(link.sent, ["cmd.data.off", "cmd.ax.enable", "cmd.record.start"])
+        XCTAssertEqual(link.sent, ["cmd.data.off", "cmd.player.start", "cmd.ax.enable", "cmd.record.start"])
         let s = await recorder.state
         XCTAssertEqual(s?.connected, true)
         XCTAssertEqual(s?.keep, 1)
