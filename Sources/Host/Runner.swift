@@ -134,6 +134,17 @@ private extension PlayerReading {
     }
 }
 
+extension PlayerReading {
+    /// What a step keeps of its window, in a recording and in a run: the state at its end and the events. An app
+    /// that has gone leaves what was known of it; an old probe leaves nothing.
+    var kept: (state: PlayerState?, events: [PlayerEvent]?) {
+        switch self {
+        case .window(let w), .unreadable(let w?): return (w.state, w.events.isEmpty ? nil : w.events)
+        case .outOfDate, .unreadable(nil): return (nil, nil)
+        }
+    }
+}
+
 /// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
 /// A queue plays one or more tests with one driver; one queue at a time.
 actor Runner {
@@ -569,17 +580,10 @@ actor Runner {
         let activity = await signals.stepActivity(udid: run.udid, from: from, to: to)
         let events = activity.events.map(\.name)
         let dataMisses = misses(activity.requests, settings: settings)
-        var player: PlayerState?
-        var playerEvents: [PlayerEvent]?
-        switch await signals.playerReading(udid: run.udid, bundleId: run.bundleId, from: from, to: to) {
-        case .window(let w), .unreadable(let w?):
-            player = w.state
-            playerEvents = w.events.isEmpty ? nil : w.events
-        case .outOfDate, .unreadable(nil): break
-        }
+        let player = await signals.playerReading(udid: run.udid, bundleId: run.bundleId, from: from, to: to).kept
         if let b = bucket {
-            run.steps[b].player = player
-            run.steps[b].playerEvents = playerEvents
+            run.steps[b].player = player.state
+            run.steps[b].playerEvents = player.events
             run.steps[b].requests = activity.requests
             run.steps[b].events = events
             run.steps[b].dataMisses = dataMisses
@@ -587,8 +591,8 @@ actor Runner {
                                                baseline: baseline.steps[run.steps[b].stepId], background: baseline.background)
         } else {
             var launch = run.launch ?? RunLaunch()
-            launch.player = player
-            launch.playerEvents = playerEvents
+            launch.player = player.state
+            launch.playerEvents = player.events
             launch.requests = activity.requests
             launch.events = events
             launch.dataMisses = dataMisses

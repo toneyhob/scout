@@ -60,7 +60,7 @@ struct CapturedResponse: Sendable {
 ///
 /// Each step also keeps its screen data (`steps/<id>.json`): the AX snapshot taken just before
 /// its screenshot (only while the step is still the last one, else none), and the activity
-/// between its press and the next press (or stop). When a next step exists, the focused element
+/// between its press and the next press (or stop), with what the app's players did then. When a next step exists, the focused element
 /// is that step's target: what replay sees before pressing it.
 ///
 /// A plain recording of a test without steps captures the screen the app opens on the same way, under
@@ -102,6 +102,8 @@ actor Recorder {
     private var launchStart: Double?
     /// The launch screen has its screenshot (`steps/launch.png`) in this session.
     private var launchShot = false
+    /// What the players did before the first press. Read then, not at stop: the probe keeps only so much.
+    private var launchPlayer: Task<PlayerReading, Never>?
     /// Steps whose window has closed; each one has a task writing its screen file.
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
@@ -141,6 +143,7 @@ actor Recorder {
         onChange(state)
         launchStart = now()
         launchShot = false
+        launchPlayer = nil
         // `launch` is a fixed key: nothing of an earlier session may stand in for this launch.
         settledAt[LaunchScreen.id] = nil
         snapshots[LaunchScreen.id] = nil
@@ -221,6 +224,7 @@ actor Recorder {
         tookOver = true
         self.launchStart = openingScreen ? launchStart : nil
         launchShot = false
+        launchPlayer = nil
         // The opening screen settled during the lead-in: that is its cut, and the first attempt keeps it.
         settledAt[LaunchScreen.id] = openingScreen ? launchSettledAt : nil
         snapshots[LaunchScreen.id] = nil
@@ -240,6 +244,11 @@ actor Recorder {
         guard state?.udid == udid else { return }
         // The first press cuts the launch's capture short.
         captures[LaunchScreen.id]?.cancel()
+        if openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart {
+            launchPlayer = Task { [screens] in
+                await screens.playerReading(udid: s.udid, bundleId: s.bundleId, from: start, to: ts)
+            }
+        }
         if let prev = state?.steps.last {
             // The next press cuts the settle short: the capture keeps its last frame.
             captures[prev.id]?.cancel()
@@ -316,6 +325,7 @@ actor Recorder {
         keptVideoRect = [:]
         windowed = []
         captured = []
+        launchPlayer = nil
         state = nil
         onChange(nil)
         _ = await link.send(udid: final.udid, bundleId: final.bundleId, type: "cmd.record.stop")
@@ -328,11 +338,13 @@ actor Recorder {
         guard openingScreen, session.keep == 0, let start = launchStart, let first = session.steps.first else { return nil }
         let snapshot = snapshots.removeValue(forKey: LaunchScreen.id)
         let activity = await screens.stepActivity(udid: session.udid, from: start, to: first.ts)
+        let player = await launchPlayer?.value.kept
         // A settle the first press cut short ended at that press.
         return StepScreen(snapshot: snapshot, focused: Self.focused(next: first, snapshot: snapshot),
                           requests: activity.requests, events: activity.events,
                           settledAt: settledAt[LaunchScreen.id].map { min($0, first.ts) },
-                          settled: keptSettled[LaunchScreen.id], videoRect: keptVideoRect[LaunchScreen.id])
+                          settled: keptSettled[LaunchScreen.id], player: player?.state,
+                          playerEvents: player?.events, videoRect: keptVideoRect[LaunchScreen.id])
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
@@ -376,6 +388,7 @@ actor Recorder {
         keptVideoRect = [:]
         windowed = []
         captured = []
+        launchPlayer = nil
         helloWaiter = nil
         state = nil
         onChange(nil)
@@ -572,13 +585,15 @@ actor Recorder {
         guard session == mine, let s = state, let step = s.steps.first(where: { $0.id == stepId }) else { return }
         let snapshot = snapshots.removeValue(forKey: stepId)
         let activity = await screens.stepActivity(udid: s.udid, from: step.ts, to: end)
-        // The session may have ended (abort) while the activity was read.
+        let player = await screens.playerReading(udid: s.udid, bundleId: s.bundleId, from: step.ts, to: end).kept
+        // The session may have ended (abort) while these were read.
         guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else { return }
         let next = state?.steps.dropFirst(idx + 1).first
         // A settle the next press cut short ended at that press.
         let screen = StepScreen(snapshot: snapshot, focused: Self.focused(next: next, snapshot: snapshot),
                                 requests: activity.requests, events: activity.events, settledAt: settledAt[stepId].map { min($0, end) },
-                                settled: keptSettled[stepId], videoRect: keptVideoRect[stepId])
+                                settled: keptSettled[stepId], player: player.state, playerEvents: player.events,
+                                videoRect: keptVideoRect[stepId])
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true
         onChange(state)
