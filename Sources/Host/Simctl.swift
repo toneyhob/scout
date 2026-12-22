@@ -96,9 +96,13 @@ enum Simctl {
         try await simctl(["bootstatus", udid, "-b"])
     }
 
+    /// Set once at start: false for a script's own SCOUT, whose many launches would take over the Mac's screen.
+    nonisolated(unsafe) static var opensWindows = true
+
     /// Bring the Simulator window for this device to the front (Phase 1 has no live mirror), through the active
     /// Xcode: `open -a Simulator` can pick another Xcode's app, which shows a second window of the same device.
     static func showWindow(_ udid: String) async {
+        guard opensWindows else { return }
         var dir: String?
         if let r = try? await run("/usr/bin/xcode-select", ["-p"]), r.code == 0 {
             dir = String(decoding: r.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

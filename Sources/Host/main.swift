@@ -8,9 +8,10 @@ scout \(version): network and Firebase inspector for tvOS / iOS Simulator apps
 
 usage:
   scout run [--port 7420] [--no-open] [--builds <dir>]... [--log file.jsonl] [--web <dir>]
-            [--probe-dir <dir>] [--driver-dir <dir>] [--clip-dir <dir>]
+            [--probe-dir <dir>] [--driver-dir <dir>] [--clip-dir <dir>] [--test-root <dir>]
             start SCOUT and open http://127.0.0.1:7420 in the default browser
-            (--no-open leaves the browser alone; serve is the same command)
+            (--no-open leaves the browser alone; serve is the same command;
+            --test-root keeps tests and everything else SCOUT saves in <dir>, and opens no Simulator window)
   scout snapcheck <udid> [--runs 3] [--out dir]
   scout diff <a.png> <b.png>
   scout stats <file.jsonl> [--from ts] [--to ts]
@@ -47,6 +48,12 @@ case "run", "serve":
     opt.clipDir = option("--clip-dir").map { URL(fileURLWithPath: $0) } ?? share?.appendingPathComponent("player") ?? opt.clipDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
+    if args.contains("--test-root") {
+        // Without its folder the option must not fall back on the user's own tests.
+        guard let root = option("--test-root"), !root.hasPrefix("--") else { print(usage); exit(2) }
+        opt.testRoot = URL(fileURLWithPath: root)
+        Simctl.opensWindows = false
+    }
     opt.openBrowser = !args.contains("--no-open")
     try await Server.run(opt)
 case "snapcheck" where args.count >= 2:

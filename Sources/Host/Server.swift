@@ -13,13 +13,12 @@ struct ServerOptions {
     var driverDir: String = "driver"
     /// Holds SCOUT's own test video, master.m3u8 and its files (scripts/make-player-clip.sh).
     var clipDir = URL(fileURLWithPath: "assets/player-clip")
-    /// Where assembled runner apps are cached per Xcode build.
-    var driverCache: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/SCOUT/driver")
     var buildRoots: [String] = []
     var logPath: String?
-    /// Where UI tests are stored.
+    /// Where SCOUT keeps everything it saves: UI tests, imports and exports, and the driver.
     var testRoot: URL = TestStore.defaultRoot
+    /// Where assembled runner apps are cached per Xcode build.
+    var driverCache: URL { testRoot.appendingPathComponent("driver") }
     /// Open the web UI in the default browser once the server listens (`scout run` without --no-open).
     var openBrowser = false
 }

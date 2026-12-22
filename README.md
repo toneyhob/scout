@@ -44,8 +44,10 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Recording also saves the app's API responses with the test. Set a test's "API data" to "Recorded" and it plays on those responses, so the screens look the same every run; open "API data" on a test card to see or edit a response
 - "Duplicate" copies a test with its steps, settings and recorded data
 - "Export" in a test's menu saves it as a `.scout` file with its steps, checks, recorded data and baselines, without run history; "Import" (or dropping the file on the tab) shows what is in it before adding it. If you already have that test, "Keep both" adds it as a copy and "Replace" puts it in place of yours, keeping your run history; Replace can't be undone. The file holds real screenshots and responses, so share it with care
-- Screen compare: after a run or queue ends, each played screen is compared to its baseline for the same device and OS. Differing spots are boxed on the image (and named by element on tvOS), moving parts are masked, and a difference is a warning, never a failure. The recording's settled frame is the first baseline, otherwise the first settled run becomes it; "Use this as the baseline" and "Accept all differing" update baselines, and "max changed %" and "min spot %" in Advanced settings tune the comparison
-- iOS, and checks other than focus, come in later milestones
+- Screen compare: after a run or queue ends, each played screen is compared to its baseline for the same device and OS. Differing spots are boxed on the image (and named by element on tvOS), moving parts are masked, and a difference is a warning, never a failure. The recording's settled frame is the first baseline, otherwise the first settled run becomes it; "Use this as the baseline" and "Accept all differing" update baselines, and "max changed %" and "min spot %" in Advanced settings tune the comparison. The part a video covers is left out, and a screen that a video fills is not compared at all ("Video fills the screen")
+- Player checks: for an app that plays with AVPlayer, check after any step, or on the opening screen, that the video plays, is paused or has ended, where it is, how far a press skipped, the audio, the subtitles and their text, the picture quality, how often the stream was loaded, and that it failed with a given error or had none. A check can wait up to a time you set. The report shows what the player did after each press
+- "Video" on a test chooses what the app plays when SCOUT opens it for that test: the app's own video, a short test video that comes with SCOUT, or a stream of yours. "Make the stream fail" answers every load, or only the first ones, with an HTTP error, to see what the app does then
+- iOS comes in a later milestone
 
 **Storage**
 - The Storage tab shows, edits and deletes an app's UserDefaults, then saves and relaunches the app
@@ -133,6 +135,7 @@ The web UI is in English or Thai: the "EN" / "TH" button at the right of the top
 | `--port <n>` | `7420` | Port for the Web UI, REST and WebSocket. SCOUT listens on 127.0.0.1 only |
 | `--no-open` | opens | Don't open the Web UI in the browser when SCOUT starts |
 | `--builds <dir>` | none (`~/Library/Developer/Xcode/DerivedData` is always searched) | Extra folder to search for simulator `.app` builds. Can be given more than once |
+| `--test-root <dir>` | `~/Library/Application Support/SCOUT` | Keep the UI tests and everything else SCOUT saves in another folder. Opens no Simulator window either (for scripts) |
 | `--log <file.jsonl>` | off | Records every message from the probe as JSONL, for `scout stats` |
 | `--web <dir>` | the installed Web UI | Serve the Web UI from another folder (development) |
 | `--probe-dir <dir>` | the installed probes | Folder with `tvos/ScoutProbe.dylib` and `ios/ScoutProbe.dylib` (development) |
@@ -164,6 +167,7 @@ Requires Swift 6 and Node 22 or later as well.
 ```bash
 scripts/build-probe.sh                            # probes for tvOS and iOS, and the scout CLI (debug)
 cd web && npm install && npm run build && cd ..   # web UI → web/dist
+scripts/player-sample.sh test                     # plays UI tests of a sample player app on a simulator of its own
 .build/debug/scout run --builds /path/to/YourApp/DerivedData
 scripts/package.sh                                # release build of the npm package → dist/*.tgz
 ```
@@ -176,6 +180,15 @@ Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches `let v
 - Requests must go through a URLSession made from `.default` or `.ephemeral` configuration (Alamofire, Moya, Apollo and Kingfisher do). Requests through `URLSession.shared` don't show up.
 - The Firebase tab works when the app uses Firebase Analytics. Without it, the tab stays empty.
 - Screen names in the separators come from Firebase `screen_view`. If the app doesn't send one, the view controller's class or route name is shown instead.
+- Cookies that belong to one session or video only, such as those an app gives `AVURLAsset`, are not sent while SCOUT is attached: SCOUT forwards each request in a session of its own.
+
+Player checks and the choice of video have limits of their own:
+
+- They work in the Simulator only, and only with AVPlayer (AVQueuePlayer, AVPlayerViewController and your own subclasses included). Other players are not seen: a check then says "No AVPlayer found in the app".
+- The picture of a DRM-protected video is black in the Simulator. An app that waits for a licence before it plays may not start the video that replaces its own.
+- Only HLS streams (`.m3u8`) are replaced or made to fail. Any other video plays as it is.
+- While its video is replaced or made to fail, an app that reads `asset.url` back sees SCOUT's address (127.0.0.1) instead of its own.
+- With "App's video" and a stream that fails at first, SCOUT sends the loads after that on to the app's own stream. An `Authorization` header the app gave the asset is missing from the first request there; AVPlayer asks again with it after a 401 or 403.
 
 ## Project layout
 
@@ -185,13 +198,14 @@ Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches `let v
 | `Sources/Host` | The `scout` CLI and Host: server, stores, `simctl`, Firebase debug log |
 | `Sources/Shared` | Message format between the probe and the Host |
 | `web/` | Web UI (Svelte 5) |
-| `scripts/` | Build the probes, build the npm package, launch an app from the command line |
+| `Samples/PlayerSample` | A small tvOS app with an AVPlayer, and the UI tests that prove the player checks on it |
+| `scripts/` | Build the probes, build the npm package, launch an app from the command line, run the sample player app |
 | `assets/` | Images used by this README |
 | `licenses/` | Licenses of the bundled fonts and CodeMirror |
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Tests can be exported to a file and imported on another Mac.
+Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data, check the video player and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Tests can be exported to a file and imported on another Mac.
 
 ## Changelog
 

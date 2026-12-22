@@ -4,10 +4,12 @@ import UIKit
 
 /// A small tvOS app that plays one stream in the ways apps do, to prove that SCOUT reads any AVPlayer.
 ///
-///     -screen layer|controller|queue|subclass|retry-asset|retry-item|retry-player|preview|none
+///     -screen layer|controller|queue|subclass|full|retry-asset|retry-item|retry-player|preview|header|cookie|none
 ///     -url <stream>
 ///     -start <seconds>    skips there before the stream is ready, as apps do to resume
 ///
+/// They are user defaults too, for launches by SCOUT, which passes no arguments of a test's own.
+/// `header` and `cookie` play a stream that needs one: `Authorization: Bearer sample`, or the cookie `sample=yes`.
 /// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -50,7 +52,7 @@ final class SamplePlayer: AVPlayer {
 
 final class PlayerScreen: UIViewController {
     enum Kind: String {
-        case layer, controller, queue, subclass, preview, none
+        case layer, controller, queue, subclass, full, preview, header, cookie, none
         case retryAsset = "retry-asset", retryItem = "retry-item", retryPlayer = "retry-player"
     }
 
@@ -72,9 +74,18 @@ final class PlayerScreen: UIViewController {
     init(kind: Kind, url: URL) {
         self.kind = kind
         self.url = url
-        // The option is there to prove that it reaches the server.
-        asset = kind == .retryAsset
-            ? AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Sample": "kept"]]) : nil
+        // The options are there to prove that they reach the server.
+        switch kind {
+        case .retryAsset:
+            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["X-Sample": "kept"]])
+        case .header:
+            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": ["Authorization": "Bearer sample"]])
+        case .cookie:
+            let cookie = HTTPCookie(properties: [.name: "sample", .value: "yes", .originURL: url, .path: "/"])
+            asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: [cookie].compactMap { $0 }])
+        default:
+            asset = nil
+        }
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -116,6 +127,8 @@ final class PlayerScreen: UIViewController {
             let controller = AVPlayerViewController()
             controller.showsPlaybackControls = false
             controller.player = player
+            // Else it takes the focus from the buttons.
+            controller.view.isUserInteractionEnabled = false
             addChild(controller)
             show(controller.view)
             controller.didMove(toParent: self)
@@ -139,8 +152,9 @@ final class PlayerScreen: UIViewController {
     }
 
     private func show(_ video: UIView) {
-        video.frame = CGRect(x: 240, y: 40, width: 1440, height: 810)
-        view.insertSubview(video, belowSubview: errorLabel)
+        video.frame = kind == .full ? view.bounds : CGRect(x: 240, y: 40, width: 1440, height: 810)
+        // Behind the buttons: what is covered can't have focus.
+        view.insertSubview(video, at: 0)
         videoView = video
     }
 
@@ -248,13 +262,11 @@ final class PlayerScreen: UIViewController {
         guard let queue = player as? AVQueuePlayer, let item = firstItem else { return }
         queue.removeAllItems()
         queue.insert(newItem(), after: nil)
-        let end = CMTimeSubtract(item.duration, CMTime(seconds: 3, preferredTimescale: 600))
-        item.seek(to: end) { _ in
-            DispatchQueue.main.async {
-                queue.insert(item, after: nil)
-                queue.advanceToNextItem()
-                queue.play()
-            }
+        queue.insert(item, after: nil)
+        queue.advanceToNextItem()
+        // Only once it is back in a player: on tvOS 18 the seek of an item without one never ends.
+        item.seek(to: CMTimeSubtract(item.duration, CMTime(seconds: 3, preferredTimescale: 600))) { _ in
+            DispatchQueue.main.async { queue.play() }
         }
     }
 

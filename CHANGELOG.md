@@ -5,6 +5,12 @@ All notable changes to SCOUT, newest first.
 ## Unreleased
 
 - UI Tests: export a test to a `.scout` file and import it on another Mac, as a new test, a copy, or in place of the existing one
+- UI Tests: check the video player after a step or on the opening screen: playing, position, skip, audio, subtitles, picture quality, stream loads and errors. The report shows what the player did after each press. For apps that play with AVPlayer
+- UI Tests: choose the video a test plays (the app's own, a test video that comes with SCOUT, or your own stream) and make the stream fail with an HTTP error, always or for the first loads only. Only HLS streams (`.m3u8`) are replaced; an app that reads `asset.url` back then sees SCOUT's address
+- Screens settle while a video plays. The part a video covers is left out of screen compare, and a screen that a video fills is not compared
+- On tvOS 26 and later, a focused system button no longer keeps every step waiting until its timeout
+- xcodebuild's results stay in SCOUT's own folder, of the last start only, instead of piling up in the Mac's temporary folder
+- `scout run --test-root <dir>` keeps everything SCOUT saves in another folder
 - SCOUT refuses requests and WebSocket connections from other web pages open in your browser
 
 ## 0.4.2

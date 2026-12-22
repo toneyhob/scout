@@ -2,18 +2,17 @@
 
 usage: player-sample-probe.py <udid> <ScoutProbe.dylib> <folder with master.m3u8> <scout>
 """
-import base64
 import functools
-import hashlib
 import http.server
 import json
 import os
 import socket
-import struct
 import subprocess
 import sys
 import threading
 import time
+
+from player_sample_listener import Listener
 
 UDID, PROBE, WWW, SCOUT = sys.argv[1:5]
 APP = "com.example.playersample"
@@ -25,74 +24,6 @@ def check(name, passed, seen=""):
     global failures
     failures += not passed
     print(("ok    " if passed else "FAIL  ") + name + ("" if passed else " · got: %s" % (seen,)), flush=True)
-
-
-class Listener:
-    """A WebSocket server with just what the probe needs: text messages, one app at a time."""
-
-    def __init__(self):
-        self.messages = []  # (connection number, message) in the order they came
-        self.raw = []
-        self.conn = None
-        self.conns = 0
-        self.hold = 0
-        self.server = socket.create_server(("127.0.0.1", 0))
-        self.port = self.server.getsockname()[1]
-        threading.Thread(target=self.accept, daemon=True).start()
-
-    def accept(self):
-        while True:
-            conn, _ = self.server.accept()
-            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
-
-    def serve(self, conn):
-        try:
-            f = conn.makefile("rb")
-            key = None
-            while True:
-                line = f.readline().strip()
-                if not line:
-                    break
-                if line.lower().startswith(b"sec-websocket-key:"):
-                    key = line.split(b":", 1)[1].strip()
-            if key is None:
-                return
-            time.sleep(self.hold)
-            accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
-            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                         b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
-            self.conns += 1
-            number = self.conns
-            self.conn = conn
-            text = b""
-            while True:
-                head = f.read(2)
-                if len(head) < 2:
-                    return
-                size = head[1] & 127
-                if size > 125:
-                    size = struct.unpack(">H" if size == 126 else ">Q", f.read(2 if size == 126 else 8))[0]
-                mask = f.read(4)
-                data = f.read(size)
-                data = bytes(a ^ b for a, b in zip(data, mask * (size // 4 + 1)))
-                if head[0] & 15 in (0, 1):
-                    text += data
-                    if head[0] & 128:
-                        self.raw.append(text.decode())
-                        self.messages.append((number, json.loads(text)))
-                        text = b""
-        except OSError:
-            pass
-        finally:
-            conn.close()
-
-    def send(self, kind, data):
-        text = json.dumps({"v": 1, "udid": UDID, "type": kind, "ts": time.time(), "data": data}).encode()
-        size = bytes([len(text)]) if len(text) < 126 else b"\x7e" + struct.pack(">H", len(text))
-        self.conn.sendall(b"\x81" + size + text)
-
-    def drop(self):
-        self.conn.shutdown(socket.SHUT_RDWR)
 
 
 class Swap:
@@ -134,10 +65,20 @@ class Swap:
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
+    """Serves the clip. Under /header/ and /cookie/ only to requests with what the sample app's asset options hold."""
     paths = []
+    told = []  # for each request there, whether it had it
 
     def do_GET(self):
         self.paths.append(self.path)
+        lock = self.path.split("/")[1]
+        if lock in ("header", "cookie"):
+            has = "sample=yes" in (self.headers["Cookie"] or "") if lock == "cookie" else \
+                self.headers["Authorization"] == "Bearer sample"
+            self.told.append(has)
+            if not has:
+                return self.send_error(401)
+            self.path = self.path[len(lock) + 1:]
         super().do_GET()
 
     def log_message(self, *args):
@@ -153,6 +94,10 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
 listener = Listener()
 web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=WWW))
 threading.Thread(target=web.serve_forever, daemon=True).start()
+
+
+def tell(kind, data):
+    listener.send({"v": 1, "udid": UDID, "type": kind, "ts": time.time(), "data": data})
 
 
 def simctl(*args, env=None):
@@ -193,7 +138,7 @@ class App:
         """Asks for the samples since the last answer, as the Host does. None when there is no answer."""
         self.requests += 1
         req = "%s-%d-%d" % (self.name, self.first, self.requests)
-        listener.send("cmd.player.state", {"reqId": req, **({"after": max(self.samples)} if self.samples else {})})
+        tell("cmd.player.state", {"reqId": req, **({"after": max(self.samples)} if self.samples else {})})
         found = []
 
         def answered():
@@ -381,7 +326,7 @@ app.check("no samples and no events", samples == [] and not app.events(), (sampl
 app = App("layer", player=False)
 time.sleep(4)
 app.check("nothing is read without SCOUT_PLAYER", app.read() == [] and not app.events(), app.events())
-listener.send("cmd.player.start", {})
+tell("cmd.player.start", {})
 app.check("reading starts when asked", app.until(lambda: len(app.events("load")) == 1 and
           any(s["status"] == "playing" for s in app.states()), 10), app.events())
 
@@ -435,6 +380,22 @@ for file in ["master.m3u8", "MASTER.M3U8"]:  # the disk of a Mac ignores case
     app.check("the original is asked for once, with its query", own == ["/%s?token=%s" % (file, SECRET)], own)
     app.check("the segments come from the original", any(".m4s" in p for p in Quiet.paths) and
               not any(".m4s" in l.get("request", "") for l in swapper.lines), swapper.lines[-3:])
+
+# What the app gives its asset, on the way to its own stream. That is on another host than SCOUT, as a real one is.
+for swap in [None, {"video": "app"}]:
+    Quiet.told.clear()
+    app = App("header", url="http://localhost:%d/header/master.m3u8" % web.server_port, swap=swap)
+    app.name = "an asset with an Authorization header, %s SCOUT's redirect" % ("through" if swap else "without")
+    app.check("plays", app.until(playing(app), 15), Quiet.told[:4])
+    # A redirect to another host drops the header. AVPlayer asks again with it after a 401 or 403.
+    app.check("the header is there on request %d" % (2 if swap else 1),
+              Quiet.told[:2] == ([False, True] if swap else [True, True]), Quiet.told[:4])
+Quiet.told.clear()
+app = App("cookie", url="http://localhost:%d/cookie/master.m3u8" % web.server_port)
+app.name = "an asset with cookies"
+app.until(lambda: app.events("error"), 15)
+# A known limit, also without another video: the probe forwards each request in a session of its own.
+app.check("they don't reach the server", Quiet.told and not any(Quiet.told), Quiet.told[:4])
 
 app = App("layer", swap={"video": "url", "url": "http://127.0.0.1:%d/master.m3u8" % web.server_port}, url=STREAM)
 app.name = "a video of the tester"

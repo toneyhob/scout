@@ -18,7 +18,6 @@ final class CallerCheckTests: XCTestCase {
         var opt = ServerOptions()
         opt.port = port
         opt.webDir = web.path
-        opt.driverCache = root.appendingPathComponent("driver")
         opt.testRoot = root.appendingPathComponent("tests")
         server = Task { [opt] in try await Server.run(opt) }
         let deadline = ContinuousClock.now + .seconds(10)

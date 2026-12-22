@@ -1,0 +1,10 @@
+{
+  "name": "Must fail: a player check without a player",
+  "screens": ["none"],
+  "player": {"video": "scout"},
+  "launchChecks": [{"kind": "playerStatus", "status": "playing"}],
+  "steps": [
+    {"focus": "play", "press": "right"}
+  ],
+  "expected": {"status": "failed", "at": "launch", "wanted": "playing", "got": "No AVPlayer found in the app"}
+}
