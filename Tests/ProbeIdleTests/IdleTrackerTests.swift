@@ -120,6 +120,15 @@ final class IdleTrackerTests: XCTestCase {
         XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: true, runningFor: 2, horizon: 1.5, activeDuration: .infinity))
     }
 
+    /// tvOS 26 and later keep animations with an endless duration on the glass of a focused system button.
+    /// They never get anywhere, so they move nothing, however young they are.
+    func testAnEndlessDurationNeverCounts() {
+        let active = IdleTracker.activeDuration(duration: .infinity, repeatCount: 0, repeatDuration: 0, autoreverses: false, speed: 1)
+        for age in [0, 0.1, 100] {
+            XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: false, runningFor: age, horizon: 1.5, activeDuration: active))
+        }
+    }
+
     func testFiniteAnimationStopsCountingOnceEnded() {   // `isRemovedOnCompletion = false` keeps it on the layer
         XCTAssertTrue(IdleTracker.animationCounts(repeatsForever: false, runningFor: 0.2, horizon: 1.5, activeDuration: 0.3))
         XCTAssertFalse(IdleTracker.animationCounts(repeatsForever: false, runningFor: 0.4, horizon: 1.5, activeDuration: 0.3))

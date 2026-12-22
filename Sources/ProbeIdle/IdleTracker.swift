@@ -76,12 +76,14 @@ public final class IdleTracker: @unchecked Sendable {
     public static func animationCounts(repeatsForever: Bool, runningFor: TimeInterval, horizon: TimeInterval,
                                        activeDuration: TimeInterval) -> Bool {
         if repeatsForever { return runningFor <= horizon }
-        return runningFor <= activeDuration
+        return runningFor < activeDuration
     }
 
     /// How long a Core Animation animation plays, from its timing fields. A zero duration plays as 0.25 s.
+    /// An endless duration counts as none: such an animation makes no progress, so it moves nothing.
     public static func activeDuration(duration: Double, repeatCount: Float, repeatDuration: Double, autoreverses: Bool,
                                       speed: Float) -> TimeInterval {
+        guard duration < .infinity else { return 0 }
         let once = duration > 0 ? duration : 0.25
         let total = repeatDuration > 0 ? repeatDuration : once * Double(max(repeatCount, 1))
         return total * (autoreverses ? 2 : 1) / Double(max(speed, .ulpOfOne))
