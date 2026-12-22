@@ -60,6 +60,18 @@ final class PlayerTests: XCTestCase {
         XCTAssertNil(PlayerRules.jump(from: sample(0, 10, item: nil), to: sample(0.25, 90, item: nil)))
     }
 
+    /// This runs inside the tested app: bad input gives no jump, never a trap.
+    func testNoJumpFromBadInput() {
+        XCTAssertNil(PlayerRules.jump(from: sample(3, 10), to: sample(0, 90)))
+        XCTAssertNil(PlayerRules.jump(from: sample(1, 10), to: sample(1, 90)))
+        XCTAssertNil(PlayerRules.jump(from: sample(0, .nan), to: sample(0.25, 90)))
+        XCTAssertNil(PlayerRules.jump(from: sample(0, 10), to: sample(0.25, .nan)))
+        XCTAssertNil(PlayerRules.jump(from: sample(0, 10), to: sample(0.25, .infinity)))
+        XCTAssertNil(PlayerRules.jump(from: sample(.nan, 10), to: sample(0.25, 90)))
+        // A rate that is not a number only has to not trap.
+        _ = PlayerRules.jump(from: sample(0, 10, rate: .nan), to: sample(0.25, 90, rate: .nan))
+    }
+
     func testChanges() {
         let before = sample(0, 10, audio: "English", subtitle: "Thai")
         let after = sample(0.25, 10.25, audio: "Thai")

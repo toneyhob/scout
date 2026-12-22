@@ -143,13 +143,15 @@ public enum PlayerRules {
     }
 
     /// The position moved more than 1 s away from where playback would have put it. The rate may have changed
-    /// between the samples, so both count.
+    /// between the samples, so both count. Bad input (time not increasing, a position that is not finite) is no
+    /// jump: this runs inside the tested app, so it must never trap.
     public static func jump(from a: PlayerSample, to b: PlayerSample) -> (from: Double, to: Double)? {
         guard a.player == b.player, let item = a.item, item == b.item else { return nil }
         let p0 = a.state.position, p1 = b.state.position, dt = b.ts - a.ts
         let lowest = p0 + min(0, a.state.rate, b.state.rate) * dt - 1
         let highest = p0 + max(0, a.state.rate, b.state.rate) * dt + 1
-        return (lowest...highest).contains(p1) ? nil : (p0, p1)
+        guard dt > 0, p0.isFinite, p1.isFinite else { return nil }
+        return p1 < lowest || p1 > highest ? (p0, p1) : nil
     }
 
     /// The events between two samples of one player. A sample does not say whether its player is the main one,
