@@ -194,7 +194,7 @@ struct TestStore: Sendable {
     }
 
     func stepImageURL(bundleId: String, testId: String, stepId: String) throws -> URL {
-        guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        guard Self.isStepId(stepId) else { throw TestStoreError.invalidId }
         return try testDir(bundleId, testId).appendingPathComponent("steps")
             .appendingPathComponent("\(stepId).png")
     }
@@ -251,7 +251,7 @@ struct TestStore: Sendable {
     }
 
     private func checkStep(_ stepId: String) throws {
-        guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        guard Self.isStepId(stepId) else { throw TestStoreError.invalidId }
     }
 
     /// `<device>-<os>` for the folder of one device's baselines, with anything outside `[A-Za-z0-9._-]` as `_`.
@@ -396,7 +396,7 @@ struct TestStore: Sendable {
     }
 
     func runImageURL(bundleId: String, testId: String, runId: String, stepId: String) throws -> URL {
-        guard stepId.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        guard Self.isStepId(stepId) else { throw TestStoreError.invalidId }
         return try runDir(bundleId, testId, runId).appendingPathComponent("steps")
             .appendingPathComponent("\(stepId).png")
     }
@@ -420,12 +420,25 @@ struct TestStore: Sendable {
 
     private func testDir(_ bundleId: String, _ id: String) throws -> URL {
         try checkBundle(bundleId)
-        guard id.range(of: "^t-[0-9a-f]{8}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
+        guard Self.isTestId(id) else { throw TestStoreError.invalidId }
         return bundleDir(bundleId).appendingPathComponent(id)
     }
 
     private func checkBundle(_ bundleId: String) throws {
-        guard bundleId.range(of: "^[A-Za-z0-9.\\-]+$", options: .regularExpression) != nil,
-              bundleId != ".", bundleId != ".." else { throw TestStoreError.invalidId }
+        guard Self.isBundleId(bundleId) else { throw TestStoreError.invalidId }
+    }
+
+    // The ids that become folder and file names, also checked on imported tests.
+
+    static func isTestId(_ id: String) -> Bool {
+        id.range(of: "^t-[0-9a-f]{8}$", options: .regularExpression) != nil
+    }
+
+    static func isBundleId(_ id: String) -> Bool {
+        id.range(of: "^[A-Za-z0-9.\\-]+$", options: .regularExpression) != nil && id != "." && id != ".."
+    }
+
+    static func isStepId(_ id: String) -> Bool {
+        id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil
     }
 }

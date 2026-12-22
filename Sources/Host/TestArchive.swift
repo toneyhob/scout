@@ -1,4 +1,5 @@
 import Foundation
+import UITest
 
 /// `manifest.json` of a `.scout` file.
 struct ArchiveManifest: Codable, Equatable {
@@ -9,6 +10,14 @@ struct ArchiveManifest: Codable, Equatable {
 }
 
 enum TestArchiveError: Error, Equatable { case damaged, newer, tooBig(Int) }   // bytes
+
+/// What `unpack` found in a file.
+struct ArchiveContent: Sendable {
+    var test: UITestCase
+    var manifest: ArchiveManifest
+    var responseCount: Int
+    var madeByNewer: Bool
+}
 
 /// One test as a zip named `<test>.scout`: the files of its folder that another Mac needs, plus a manifest.
 struct TestArchive: Sendable {
@@ -80,6 +89,149 @@ struct TestArchive: Sendable {
         } catch {
             try? fm.removeItem(at: file)
             throw error
+        }
+    }
+
+    /// Checks `file`, unpacks it into the new folder `dir` and checks what came out. Removes `dir` on any error.
+    static func unpack(_ file: URL, into dir: URL, scoutVersion: String,
+                       maxUnpacked: Int = maxUnpacked) async throws -> ArchiveContent {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Fails on an existing folder, which the cleanup below must not remove.
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        do {
+            let largest = try await checkListing(file, maxUnpacked: maxUnpacked)
+            // A size in the listing can lie, so the kernel stops any file that outgrows the largest one.
+            // `-P ""` and an empty stdin: unzip fails on a password or a question instead of waiting.
+            let unzip = try await Simctl.run(
+                "/bin/sh", ["-c", "ulimit -f \"$1\"; exec /usr/bin/unzip -P '' -q \"$2\" -d \"$3\"",
+                            "sh", String(largest / 512 + (largest % 512 == 0 ? 1 : 2)), file.path, dir.path],
+                stdin: Data())
+            guard unzip.code == 0 else { throw TestArchiveError.damaged }
+            try checkFiles(dir, maxUnpacked: maxUnpacked)
+            return try checkContent(dir, scoutVersion: scoutVersion)
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
+        }
+    }
+
+    /// Compares dotted numbers: "0.10.0" is newer than "0.9.1", "0.5" is the same as "0.5.0".
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        var x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        let count = max(x.count, y.count)
+        x += Array(repeating: 0, count: count - x.count)
+        y += Array(repeating: 0, count: count - y.count)
+        return y.lexicographicallyPrecedes(x)
+    }
+
+    /// Checks the names, types and sizes `file` lists, before anything is unpacked. Returns the largest size.
+    private static func checkListing(_ file: URL, maxUnpacked: Int) async throws -> Int {
+        func lines(_ options: [String]) async throws -> [Substring] {
+            let r = try await Simctl.run("/usr/bin/unzip", options + [file.path], stdin: Data())
+            guard r.code == 0 else { throw TestArchiveError.damaged }
+            return String(decoding: r.out, as: UTF8.self).split(separator: "\n")
+        }
+        let names = try await lines(["-Z1"])
+        var seen = Set<String>()
+        for name in names {
+            guard isAllowed(String(name)) || isIgnoredFolder(name), seen.insert(name.lowercased()).inserted else {
+                throw TestArchiveError.damaged
+            }
+        }
+        // Two header lines, one line per entry, one line of totals.
+        let listing = try await lines(["-Z", "-l"]).dropFirst(2).dropLast()
+        guard listing.count == names.count else { throw TestArchiveError.damaged }
+        var total = 0, largest = 0
+        for line in listing {
+            let fields = line.split(separator: " ")
+            guard fields.count > 3, fields[0].hasPrefix("-") || fields[0].hasPrefix("d"),
+                  let size = Int(fields[3]), size >= 0 else { throw TestArchiveError.damaged }
+            let (sum, overflow) = total.addingReportingOverflow(size)
+            guard !overflow, sum <= maxUnpacked else { throw TestArchiveError.tooBig(overflow ? .max : sum) }
+            total = sum
+            largest = max(largest, size)
+        }
+        return largest
+    }
+
+    /// `steps/`, `baselines/` or `baselines/<safe>/`.
+    private static func isIgnoredFolder(_ entry: Substring) -> Bool {
+        let parts = entry.split(separator: "/", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 2: return (parts[0] == "steps" || parts[0] == "baselines") && parts[1].isEmpty
+        case 3: return parts[0] == "baselines" && isSafe(parts[1]) && parts[2].isEmpty
+        default: return false
+        }
+    }
+
+    /// Only regular files and folders, within the limit as they are on disk.
+    private static func checkFiles(_ dir: URL, maxUnpacked: Int) throws {
+        let fm = FileManager.default
+        var total = 0
+        for entry in try fm.subpathsOfDirectory(atPath: dir.path) {
+            // Does not follow links.
+            let attributes = try fm.attributesOfItem(atPath: dir.appendingPathComponent(entry).path)
+            switch attributes[.type] as? FileAttributeType {
+            case .typeDirectory: continue
+            case .typeRegular: total += attributes[.size] as? Int ?? 0
+            default: throw TestArchiveError.damaged
+            }
+        }
+        guard total <= maxUnpacked else { throw TestArchiveError.tooBig(total) }
+    }
+
+    /// Decodes every JSON file as `TestStore` will read it, and checks the ids the store makes paths from.
+    private static func checkContent(_ dir: URL, scoutVersion: String) throws -> ArchiveContent {
+        struct Format: Decodable { var format: Int }
+        struct Schema: Decodable { var schema: Int }
+
+        func data(_ name: String) throws -> Data {
+            guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)) else { throw TestArchiveError.damaged }
+            return data
+        }
+        func decode<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
+            guard let value = try? JSONDecoder().decode(type, from: data(name)) else { throw TestArchiveError.damaged }
+            return value
+        }
+        func checkVersion(_ version: Int, _ current: Int) throws {
+            if version > current { throw TestArchiveError.newer }
+            if version < current { throw TestArchiveError.damaged }
+        }
+
+        try checkVersion(decode(Format.self, "manifest.json").format, format)
+        let manifest = try decode(ArchiveManifest.self, "manifest.json")
+        let entries = try FileManager.default.subpathsOfDirectory(atPath: dir.path)
+        let hasData = entries.contains("data.json")
+        do {
+            try checkVersion(decode(Schema.self, "test.json").schema, 1)
+            if hasData { try checkVersion(decode(Schema.self, "data.json").schema, 1) }
+
+            let test = try decode(UITestCase.self, "test.json")
+            let responses = hasData ? try decode(RecordedData.self, "data.json").entries.count : 0
+            for entry in entries where entry.lowercased().hasSuffix(".json") {
+                let name = (entry as NSString).lastPathComponent.lowercased()
+                if entry == "launch.json" || entry.hasPrefix("steps/") {
+                    _ = try decode(StepScreen.self, entry)
+                } else if entry.hasPrefix("baselines/") {
+                    if name == "baselines.json" {
+                        _ = try decode([String: BaselineInfo].self, entry)
+                    } else {
+                        _ = try decode(AXSnapshot.self, entry)
+                    }
+                }
+            }
+
+            let steps = test.steps.map(\.id)
+            guard TestStore.isTestId(test.id), TestStore.isBundleId(test.bundleId), steps.allSatisfy(TestStore.isStepId),
+                  Set(steps).count == steps.count, test.settings?.validationError == nil else {
+                throw TestArchiveError.damaged
+            }
+            return ArchiveContent(test: test, manifest: manifest, responseCount: responses,
+                                  madeByNewer: isNewer(manifest.scoutVersion, than: scoutVersion))
+        } catch TestArchiveError.damaged where isNewer(manifest.scoutVersion, than: scoutVersion) {
+            // A newer SCOUT may write what this one can't read, such as a new kind of check.
+            throw TestArchiveError.newer
         }
     }
 }
