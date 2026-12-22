@@ -53,6 +53,9 @@ public struct PlayerState: Codable, Equatable, Sendable {
         self.stalls = stalls; self.droppedFrames = droppedFrames; self.bitrate = bitrate
         self.videoRect = videoRect; self.players = players
     }
+
+    /// Until the item has loaded, `position` says nothing: a player that starts at 10:00 was never at 0:00.
+    var hasPosition: Bool { status != .loading && status != PlayerStatus.none }
 }
 
 public struct PlayerEvent: Codable, Equatable, Sendable {
@@ -146,7 +149,8 @@ public enum PlayerRules {
     /// between the samples, so both count. Bad input (time not increasing, a position that is not finite) is no
     /// jump: this runs inside the tested app, so it must never trap.
     public static func jump(from a: PlayerSample, to b: PlayerSample) -> (from: Double, to: Double)? {
-        guard a.player == b.player, let item = a.item, item == b.item else { return nil }
+        guard a.player == b.player, let item = a.item, item == b.item,
+              a.state.hasPosition, b.state.hasPosition else { return nil }
         let p0 = a.state.position, p1 = b.state.position, dt = b.ts - a.ts
         let lowest = p0 + min(0, a.state.rate, b.state.rate) * dt - 1
         let highest = p0 + max(0, a.state.rate, b.state.rate) * dt + 1

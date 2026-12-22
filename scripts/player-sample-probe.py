@@ -119,7 +119,7 @@ def simctl(*args, env=None):
 class App:
     """One launch of the sample app."""
 
-    def __init__(self, screen, player=True, file="master.m3u8", hold=0):
+    def __init__(self, screen, player=True, file="master.m3u8", hold=0, start=0):
         subprocess.run(["xcrun", "simctl", "terminate", UDID, APP], stderr=subprocess.DEVNULL)
         time.sleep(0.5)
         listener.hold = hold
@@ -131,7 +131,7 @@ class App:
         if player:
             env["SCOUT_PLAYER"] = "1"
         url = "http://127.0.0.1:%d/%s?token=%s" % (web.server_port, file, SECRET)
-        simctl("launch", UDID, APP, "-screen", screen, "-url", url, env=env)
+        simctl("launch", UDID, APP, "-screen", screen, "-url", url, "-start", str(start), env=env)
         self.until(lambda: self.of("hello"), 20)
 
     def check(self, name, passed, seen=""):
@@ -245,6 +245,26 @@ def plays(screen):
     return app
 
 
+def ends(app):
+    while app.last().get("position", 40) < 25:
+        app.press("forward")
+        time.sleep(1)
+        app.read()
+    app.until(lambda: app.events("ended"), 20)
+    time.sleep(1.5)
+    app.read()
+    ended = app.events("ended")
+    after = app.states(ended[0]["ts"] + 0.3) if ended else []
+    app.check("ends once", len(ended) == 1, ended)
+    app.check("stays ended at the end", len(after) >= 4 and all(
+        s["status"] == "ended" and abs(s["position"] - 40) < 1 and abs(s.get("duration", 0) - 40) < 1 for s in after),
+        [(s["status"], s["position"], s.get("duration")) for s in after])
+    app.check("never without an item on the way", not [e for e in app.events("state") if e["status"] == "none"],
+              app.events("state"))
+    app.check("the end changes no track and is no jump or load", not app.new(ended[0]["ts"] if ended else 0,
+              "audio", "subtitle", "jump", "load"), app.events())
+
+
 for screen in ["layer", "controller", "queue", "subclass"]:
     app = plays(screen)
     if screen == "layer":
@@ -254,18 +274,12 @@ for screen in ["layer", "controller", "queue", "subclass"]:
         time.sleep(1)
         app.check("no event again after a reconnect", len(app.of("hello")) == 2 and len(app.events()) == before,
                   app.events()[before:])
-        while app.last().get("position", 40) < 25:
-            app.press("forward")
-            time.sleep(1)
-            app.read()
-        app.until(lambda: app.last().get("status") == "ended", 20)
-        time.sleep(1)
-        app.read()
-        app.check("ends once", app.last().get("status") == "ended" and len(app.events("ended")) == 1,
-                  (app.last(), app.events("ended")))
+        ends(app)
         at = app.press("back")
         app.check("skipping back leaves the end", app.until(lambda: app.states(at + 1) and
                   app.last().get("status") != "ended", 5), app.last())
+    if screen == "queue":
+        ends(app)  # the player drops its last item there
     app.press("close")
     time.sleep(1)
     gone = time.time()
@@ -279,6 +293,12 @@ hello = app.of("hello")[0]
 order = [m["type"] for _, m in listener.messages[app.first:]]
 app.check("the first load arrives although it was before hello",
           [e["ts"] < hello["ts"] for e in app.events("load")] == [True] and order[0] == "hello", (hello["ts"], app.events()))
+
+app = App("layer", start=20)
+app.until(lambda: app.last().get("status") == "playing" and app.last()["position"] > 21.5, 15)
+positions = [s["position"] for s in app.states() if s["status"] not in ("none", "loading")]
+app.check("starting at 0:20 is no jump", not app.events("jump"), app.events("jump"))
+app.check("the position goes on from 0:20", positions and min(positions) > 19 and 21.5 < positions[-1] < 30, positions)
 
 app = App("layer", file="missing.m3u8")
 app.until(lambda: app.last().get("status") == "failed" and app.events("error"), 20)

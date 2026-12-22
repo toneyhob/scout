@@ -55,6 +55,14 @@ final class PlayerTests: XCTestCase {
         XCTAssertNotNil(PlayerRules.jump(from: paused, to: sample(0.25, 20, status: .paused, rate: 0)))
     }
 
+    /// A player that starts at 10:00 was never at 0:00.
+    func testNoJumpFromOrToASampleWithoutAPosition() {
+        for status in [PlayerStatus.loading, .none] {
+            XCTAssertNil(PlayerRules.jump(from: sample(0, 0, status: status), to: sample(0.25, 600)), "\(status)")
+            XCTAssertNil(PlayerRules.jump(from: sample(0, 600), to: sample(0.25, 0, status: status)), "\(status)")
+        }
+    }
+
     func testNoJumpAcrossItems() {
         XCTAssertNil(PlayerRules.jump(from: sample(0, 10, item: 1), to: sample(0.25, 90, item: 2)))
         XCTAssertNil(PlayerRules.jump(from: sample(0, 10, item: nil), to: sample(0.25, 90, item: nil)))

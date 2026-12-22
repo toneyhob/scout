@@ -40,7 +40,8 @@ public enum PlayerCheckEval {
                 // The jump carries the time of the first sample after it, which counts.
                 let jumped = window.events.filter { $0.kind == .jump && $0.player == last.player && $0.ts <= last.ts }
                 let from = max(last.ts - 1.5, jumped.map(\.ts).max() ?? -.infinity)
-                let positions = samples.filter { $0.ts >= from && $0.player == last.player && $0.item == last.item }
+                let positions = samples.filter { $0.ts >= from && $0.player == last.player && $0.item == last.item
+                    && $0.state.hasPosition }
                     .map(\.state.position)
                 guard let low = positions.min(), let high = positions.max(), high - low >= 0.5 else {
                     return result(false, "playing, but the position is not moving")
@@ -52,9 +53,9 @@ public enum PlayerCheckEval {
             guard let last = samples.last else { return noPlayerNow }
             let want = c.seconds ?? 0
             let passed = c.compare == .atLeast
-                ? last.state.position >= want
-                : sincePress.contains { abs($0.state.position - want) <= tolerance }
-            return result(passed, time(last.state.position))
+                ? last.state.hasPosition && last.state.position >= want
+                : sincePress.contains { $0.state.hasPosition && abs($0.state.position - want) <= tolerance }
+            return result(passed, last.state.hasPosition ? time(last.state.position) : last.state.status.rawValue)
 
         case .playerSkipped:
             let jumps = window.counted(.jump)

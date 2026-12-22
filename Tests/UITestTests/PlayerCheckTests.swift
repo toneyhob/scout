@@ -48,6 +48,23 @@ final class PlayerCheckTests: XCTestCase {
         }
     }
 
+    func testPositionIgnoresSamplesWithoutAPosition() {
+        for status in [PlayerStatus.loading, .none] {
+            let start = check(.playerPosition) { $0.seconds = 0; $0.compare = .at }
+            XCTAssertFalse(eval(start, window([(1, status, 0), (2, .playing, 600)])).passed, "\(status)")
+
+            let atLeast = check(.playerPosition) { $0.seconds = 0; $0.compare = .atLeast }
+            let r = eval(atLeast, window([(1, .playing, 40), (2, status, 40)]))
+            XCTAssertFalse(r.passed, "\(status)")
+            XCTAssertEqual(r.actual, status.rawValue)
+        }
+    }
+
+    func testLoadingDoesNotCountAsMovement() {
+        let c = check(.playerStatus) { $0.status = .playing }
+        XCTAssertFalse(eval(c, window([(1, .loading, 0), (1.25, .playing, 600), (1.5, .playing, 600)])).passed)
+    }
+
     func testNoPlayerFailsEveryKind() {
         for kind in kinds {
             let c = valid(kind)

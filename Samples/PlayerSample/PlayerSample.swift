@@ -6,6 +6,7 @@ import UIKit
 ///
 ///     -screen layer|controller|queue|subclass|retry-asset|retry-item|retry-player|preview|none
 ///     -url <stream>
+///     -start <seconds>    skips there before the stream is ready, as apps do to resume
 ///
 /// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
 @main
@@ -121,6 +122,8 @@ final class PlayerScreen: UIViewController {
             show(playerView)
         }
         watch(player)
+        let start = UserDefaults.standard.double(forKey: "start")
+        if start > 0 { player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) }
         player.play()
     }
 

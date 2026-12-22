@@ -60,6 +60,7 @@ final class PlayerReader {
     private func loaded(_ watch: ItemWatch) {
         guard !watch.loaded else { return }
         watch.loaded = true
+        watch.player.lastItem = watch.id
         emit(PlayerEvent(ts: watch.loadedAt, player: watch.player.id, main: false, kind: .load, name: watch.name),
              of: watch.player)
         watch.token = watch.item?.observe(\.status, options: .initial) { [weak self, weak watch] item, _ in
@@ -81,9 +82,9 @@ final class PlayerReader {
             onMain { self.happened(.stall, to: watch, at: ts) }
         }
         observe(.AVPlayerItemDidPlayToEndTime) { [self] watch, item, _ in
-            let ts = now(), end = seconds(item.currentTime())
+            let ts = now(), end = seconds(item.currentTime()), duration = seconds(item.duration)
             onMain {
-                watch.endedAt = end
+                watch.player.end = end.map { PlayerWatch.End(item: watch.id, position: $0, duration: duration) }
                 self.happened(.ended, to: watch, at: ts)
             }
         }
@@ -142,7 +143,7 @@ final class PlayerReader {
             updateItem(of: watch, player: player)
             let ts = now()
             if player.timeControlStatus == .playing { watch.lastPlayed = ts }
-            new.append((watch, PlayerSample(ts: ts, player: id, item: watch.item?.id,
+            new.append((watch, PlayerSample(ts: ts, player: id, item: watch.item?.id ?? watch.endWithoutItem?.item,
                                             state: state(of: player, watch, rect: rects[id], players: live.count))))
         }
         findMain()
@@ -175,7 +176,20 @@ final class PlayerReader {
         let rate = Double(player.rate)
         var state = PlayerState(status: PlayerStatus.none, position: 0, rate: rate.isFinite ? rate : 0,
                                 muted: player.isMuted, players: players)
-        guard let current = watch.item, let item = current.item else { return state }
+        guard let current = watch.item, let item = current.item else {
+            guard let end = watch.endWithoutItem else { return state }
+            // As it was last seen, tracks included.
+            if let last = watch.last, last.item == end.item { state = last.state }
+            state.status = .ended
+            state.position = end.position
+            state.duration = end.duration
+            state.rate = 0
+            state.muted = player.isMuted
+            state.subtitleText = nil
+            state.videoRect = rect
+            state.players = players
+            return state
+        }
         // Without a time of its own, the player is still where it was. Not asked while the item loads: `currentTime`
         // then blocks the app's main thread, for 0.2 s in a trial.
         state.position = (item.status == .readyToPlay ? seconds(player.currentTime()) : nil)
@@ -255,10 +269,23 @@ private final class PlayerWatch {
     var isMain = false
     var lastPlayed: Double?
     var last: PlayerSample?
+    /// The item that last played to its end, and where that was.
+    var end: End?
+    /// The newest item it loaded.
+    var lastItem: Int?
     /// The item's tracks were known at `last`.
     var knewTracks = false
 
     init(id: Int) { self.id = id }
+
+    struct End {
+        var item: Int
+        var position: Double
+        var duration: Double?
+    }
+
+    /// A queue drops its last item when that ends. The player has still ended, until a new item comes.
+    var endWithoutItem: End? { item == nil && end?.item == lastItem ? end : nil }
 }
 
 /// What is known of one item in one player. The item owns it, so the observers go with the item.
@@ -295,14 +322,13 @@ private final class ItemWatch: NSObject, AVPlayerItemLegibleOutputPushDelegate {
     var token: NSKeyValueObservation?
     var loaded = false
     var failed = false
-    /// The position at which it played to its end.
-    var endedAt: Double?
     var text: String?
     private(set) var tracks: Tracks?
     private(set) var stalls = 0
     private(set) var droppedFrames = 0
     private(set) var bitrate: Double?
-    private var askedForTracks = false
+    private var needsTracks = true
+    private var askedForTracks = -Double.infinity
     private var hasPlayed = false
     private var output: AVPlayerItemLegibleOutput?
     private var readings = 0
@@ -311,19 +337,22 @@ private final class ItemWatch: NSObject, AVPlayerItemLegibleOutputPushDelegate {
     private static var key: UInt8 = 0
     private static var nextId = 1
 
-    private init(id: Int, item: AVPlayerItem, player: PlayerWatch) {
+    private init(id: Int, item: AVPlayerItem, player: PlayerWatch, name: String?) {
         self.id = id
         self.item = item
         self.player = player
-        name = (item.asset as? AVURLAsset).map { PlayerRules.shortURL($0.url) }
+        self.name = name
     }
 
     /// Any thread. A new one when the item is new to the player.
     static func watch(_ item: AVPlayerItem, of player: PlayerWatch) -> ItemWatch {
+        if let known = existing(for: item), known.player === player { return known }
+        // Before the lock: AVFoundation may take locks of its own.
+        let name = (item.asset as? AVURLAsset).map { PlayerRules.shortURL($0.url) }
         lock.lock(); defer { lock.unlock() }
         let old = existing(for: item)
         if let old, old.player === player { return old }
-        let new = ItemWatch(id: nextId, item: item, player: player)
+        let new = ItemWatch(id: nextId, item: item, player: player, name: name)
         nextId += 1
         objc_setAssociatedObject(item, &key, new, .OBJC_ASSOCIATION_RETAIN)
         // Also keeps the old one until the lock is free.
@@ -347,17 +376,23 @@ private final class ItemWatch: NSObject, AVPlayerItemLegibleOutputPushDelegate {
             self.output = output
         }
         // Asked for only once the item is ready, when they are known already and nothing more is downloaded.
-        if item.status == .readyToPlay, !askedForTracks {
-            askedForTracks = true
+        if item.status == .readyToPlay, needsTracks, now() - askedForTracks >= 1 {
+            needsTracks = false
+            askedForTracks = now()
             let asset = item.asset
             Task { [weak self] in
-                let audio = try? await asset.loadMediaSelectionGroup(for: .audible)
-                let subtitles = try? await asset.loadMediaSelectionGroup(for: .legible)
-                let variants = try? await (asset as? AVURLAsset)?.load(.variants)
-                let tallest = variants?.compactMap { $0.videoAttributes?.presentationSize.height }.max()
-                let tracks = Tracks(audio: audio.map(Group.init), subtitles: subtitles.map(Group.init),
-                                    maxHeight: tallest.flatMap(lines))
-                await MainActor.run { [weak self] in self?.tracks = tracks }
+                do {
+                    let audio = try await asset.loadMediaSelectionGroup(for: .audible)
+                    let subtitles = try await asset.loadMediaSelectionGroup(for: .legible)
+                    let variants = try await (asset as? AVURLAsset)?.load(.variants) ?? []
+                    let tallest = variants.compactMap { $0.videoAttributes?.presentationSize.height }.max()
+                    let tracks = Tracks(audio: audio.map(Group.init), subtitles: subtitles.map(Group.init),
+                                        maxHeight: tallest.flatMap(lines))
+                    await MainActor.run { [weak self] in self?.tracks = tracks }
+                } catch {
+                    // Still unknown, which is not the same as none: asked again a second after this try began.
+                    await MainActor.run { [weak self] in self?.needsTracks = true }
+                }
             }
         }
     }
@@ -378,11 +413,11 @@ private final class ItemWatch: NSObject, AVPlayerItemLegibleOutputPushDelegate {
 
     func status(of player: AVPlayer, item: AVPlayerItem, position: Double) -> PlayerStatus {
         if item.status == .failed || player.status == .failed { return .failed }
-        if let end = endedAt {
-            if abs(position - end) < 0.5 { return .ended }
-            endedAt = nil
-        }
         if item.status != .readyToPlay { return .loading }
+        if let end = self.player.end, end.item == id {
+            if abs(position - end.position) < 0.5 { return .ended }
+            self.player.end = nil
+        }
         switch player.timeControlStatus {
         case .playing:
             hasPlayed = true
