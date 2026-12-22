@@ -176,7 +176,8 @@ actor Runner {
         }
     }
 
-    /// The test being played ends `.stopped` before its next step; the tests after it are not played.
+    /// The test being played sends no further press and ends `.stopped`; the tests after it are not played. A test that
+    /// had nothing left to wait for keeps its result, and so does one that had already failed.
     func stop() throws {
         guard progress != nil else { throw RunnerError.notRunning }
         stopped = true
@@ -244,7 +245,7 @@ actor Runner {
                              driver: driver ?? NoDriver(), isStopped: { await self.stopped },
                              onUpdate: { run in self.assumeIsolated { $0.update { $0.current = run } } },
                              leadSteps: steps)
-        // A stop during the relaunch or the last step comes after `playSteps` last looked; it still must not hand over.
+        // Also a stop that came too late to change the result must not hand over to a recording.
         if stopped { run.status = .stopped }
         await driver?.stop()
         end()
@@ -322,6 +323,8 @@ actor Runner {
         var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
                                settled: launched.settled, settleReason: launched.reason)
         update { $0.phase = .playing }
+        /// A stop ended the wait for the opening screen.
+        var launchCut = launched.stopped
         var launchSnapshot: AXSnapshot??
         var pending: PendingChecks?
         var launchStopped = false
@@ -329,7 +332,8 @@ actor Runner {
         if !test.launchChecks.isEmpty, leadSteps != 0 {
             let done = await runChecks(test.launchChecks, test: test, recorded: baseline.launch, udid: udid,
                                        since: launchFrom, settings: s, background: baseline.background,
-                                       atEnd: steps.isEmpty ? .atLimit : save ? .beforeNextPress : .leadIn, isStopped: isStopped)
+                                       atEnd: steps.isEmpty ? .atLimit : save ? .beforeNextPress : .leadIn,
+                                       cutShort: launchCut, isStopped: isStopped)
             // As for steps, the strict check and the diff both look at the calls until the checks ended.
             launch.settledAt = now()
             if done.waited, !done.stopped {
@@ -337,6 +341,7 @@ actor Runner {
                 if again.image { launch.screenshot = true }
                 launch.settled = again.settled
                 launch.settleReason = again.reason
+                launchCut = again.stopped
             }
             launch.checks = done.results.compactMap { $0 }
             launchSnapshot = done.snapshot
@@ -345,17 +350,17 @@ actor Runner {
         }
         if save { await saveSnapshot(run, test, stepId: LaunchScreen.id, read: launchSnapshot, udid: udid) }
         run.launch = launch
-        if launchStopped || launch.checks.contains(where: { !$0.passed }) {
+        let launchFailed = launch.checks.contains { !$0.passed }
+        if launchStopped || launchFailed {
             await closeWindow(&run, bucket: nil, from: launchFrom, to: now(), settings: s, baseline: baseline)
             skip(&run, from: 0, onUpdate: onUpdate)
             run.warning = swapWarning(run, settings: s)
-            // A stop while the checks polled ends the run as a stop, as it would before any step.
-            return finish(&run, await isStopped() ? .stopped : .failed, save: save, onUpdate: onUpdate)
+            return finish(&run, launchFailed ? .failed : .stopped, save: save, onUpdate: onUpdate)
         }
 
         let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
                                      capture: save, isStopped: isStopped, onUpdate: onUpdate,
-                                     baseline: baseline, launchFrom: launchFrom, pending: pending)
+                                     baseline: baseline, launchFrom: launchFrom, launchCut: launchCut, pending: pending)
         run.warning = swapWarning(run, settings: s)
         return finish(&run, status, save: save, onUpdate: onUpdate)
     }
@@ -364,12 +369,15 @@ actor Runner {
     /// the remaining steps are marked skipped. Does not save or finish the run. Takes no screenshots when `capture` is false.
     /// A request belongs to the last step pressed before it started, or to the launch before the first press:
     /// each window runs from its press (or `launchFrom`) to the next press, or to the end of play.
-    /// `pending` holds the launch checks to judge before the first press.
+    /// `launchCut` says that a stop ended the wait for the opening screen. `pending` holds the launch checks to judge
+    /// before the first press.
     private func playSteps(_ steps: [Step], test: UITestCase, run: inout TestRun, udid: String, settings s: TestSettings,
                            driver: ReplayDriver, capture: Bool, isStopped: @Sendable () async -> Bool,
                            onUpdate: @Sendable (TestRun) -> Void, baseline: ApiBaseline, launchFrom: Double,
-                           pending: PendingChecks?) async -> RunStatus {
+                           launchCut: Bool, pending: PendingChecks?) async -> RunStatus {
         var pending = pending
+        /// A stop ended the newest wait for a screen, so that screen is not known to be complete.
+        var cut = launchCut
         /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
         /// the screen the test expects next. Holds that step's index until then.
         var deferred: Int?
@@ -402,8 +410,11 @@ actor Runner {
         }
         /// Ends the play before the press of step `i`.
         func stop(before i: Int) async -> RunStatus {
-            // The deferred step keeps the frame of its own settle.
-            if let d = deferred { await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid) }
+            // The deferred step keeps the frame of its own settle, which no focus confirmed: never a baseline.
+            if let d = deferred {
+                run.steps[d].frameSettled = false
+                await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
+            }
             // A step with a check nobody judged did not pass.
             if let b = pending?.bucket { run.steps[b].status = .skipped }
             await close(at: now())
@@ -421,7 +432,11 @@ actor Runner {
             var pendingFailed = false
             var checksStopped = false
             let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
-                                        settle: { await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped) },
+                                        settle: {
+                let r = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped)
+                cut = r.stopped
+                return r
+            },
                                         focusReady: { focusSnapshot in
                 if let d = deferred {
                     let t = now()
@@ -458,7 +473,7 @@ actor Runner {
                     let done = await runChecks(step.checks, test: test, recorded: baseline.steps[step.id], udid: udid,
                                                since: pressed, settings: s, background: baseline.background,
                                                atEnd: capture ? (last ? .atLimit : .beforeNextPress) : last ? .leadInEnd : .leadIn,
-                                               isStopped: isStopped)
+                                               cutShort: cut, isStopped: isStopped)
                     // The strict check and the diff both look at the calls until the checks ended.
                     let checksEnd = now()
                     result.settledAt = checksEnd
@@ -468,6 +483,7 @@ actor Runner {
                         // The frame after the checks is the step's screen: its settle decides.
                         result.settled = again.settled
                         result.settleReason = again.reason
+                        cut = again.stopped
                     }
                     result.checks = done.results.compactMap { $0 }
                     checksStopped = done.stopped
@@ -523,20 +539,14 @@ actor Runner {
             run.steps[i] = result
             onUpdate(run)
 
-            if checksStopped {
+            if result.status == .failed || checksStopped {
                 await close(at: now())
                 skip(&run, from: i + 1, onUpdate: onUpdate)
-                return .stopped
-            }
-            if result.status == .failed {
-                await close(at: now())
-                skip(&run, from: i + 1, onUpdate: onUpdate)
-                return .failed
+                return result.status == .failed ? .failed : .stopped
             }
         }
         await close(at: now())
-        // A stop may have cut the last step's settle short.
-        return await isStopped() ? .stopped : .passed
+        return cut ? .stopped : .passed
     }
 
     /// Gives one window's requests and events, data misses and API diff to its step, or to the launch when `bucket` is nil.
@@ -654,10 +664,12 @@ actor Runner {
     /// - Something that happened (`sticks`, `apiMatchesRecording`) stays passed.
     /// - The others are read again on each poll until all pass in the same one, or until their own limit.
     /// - An at-end check is judged once, at the time `atEnd` says.
-    /// A stop ends the wait between two polls. `recorded` is the baseline of the screen being checked: a step's, or the launch's.
+    /// A stop ends the wait between two polls. When one already cut the settle before the checks short (`cutShort`),
+    /// a passed `noApiErrors` counts as not judged: the calls still to come are unknown.
+    /// `recorded` is the baseline of the screen being checked: a step's, or the launch's.
     private func runChecks(_ checks: [Check], test: UITestCase, recorded: StepBaseline?, udid: String, since: Double,
                            settings s: TestSettings, background: Set<String>, atEnd: AtEnd,
-                           isStopped: @Sendable () async -> Bool) async -> ChecksDone {
+                           cutShort: Bool, isStopped: @Sendable () async -> Bool) async -> ChecksDone {
         let start = now()
         func limit(_ c: Check) -> Double {
             c.within.map { since + $0 } ?? start + s.focusRecheck
@@ -717,9 +729,11 @@ actor Runner {
             done.waited = true
         }
         for j in checks.indices where checks[j].kind == .noApiErrors {
-            done.results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: done.activity.requests,
-                                                 events: done.activity.events, baseline: recorded, background: background)
+            let result = CheckEval.evaluate(checks[j], snapshot: nil, requests: done.activity.requests,
+                                            events: done.activity.events, baseline: recorded, background: background)
+            if cutShort, result.passed { done.stopped = true } else { done.results[j] = result }
         }
+        if done.stopped { return done }
         // After a failure, and at the end of a lead-in, no press follows to judge the rest before.
         if done.failed || atEnd == .leadInEnd, done.results.contains(where: { $0 == nil }) {
             if await isStopped() {

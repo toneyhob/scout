@@ -433,6 +433,95 @@ final class RunnerPlayerTests: XCTestCase {
         XCTAssertLessThan(finished(run) - presses.all[0], 31)
     }
 
+    /// Everything was settled and judged; only the closing reads were left.
+    func testStopAfterTheLastStepIsDoneChangesNothing() async throws {
+        enum Read: CaseIterable { case snapshot, player }
+        for read in Read.allCases {
+            for checks in [[], [loads(0, within: 5)]] {
+                try reset()
+                let signals = signals!, presses = pressTimes!, stop = Clock()
+                signals.onSnapshot = { if read == .snapshot, !presses.all.isEmpty { stop.value = 1 } }
+                signals.onReading = { w in
+                    // The step's own window, read after its check was judged and the screen settled again.
+                    if read == .player, let p = presses.all.first, w.from == p, w.to > p + (checks.isEmpty ? 0 : 5) { stop.value = 1 }
+                    return nil
+                }
+                onPress { _, t in signals.player?.add(event: PlayerEvent(ts: t, player: 1, main: true, kind: .state)) }
+                let run = await play(try makeTest([step("a", checks)]), isStopped: { stop.value == 1 })
+
+                XCTAssertEqual(stop.value, 1, "\(read)")
+                XCTAssertEqual(run.status, .passed, "\(read)")
+                XCTAssertEqual(run.steps.map(\.status), [.passed], "\(read)")
+            }
+        }
+    }
+
+    func testStopAfterALaunchCheckFailedKeepsTheFailure() async throws {
+        let signals = signals!, stop = Clock(), start = time.now
+        signals.set(snapshots: [snapshot("Other")])
+        signals.onReading = { w in
+            if w.from == start { stop.value = 1 }
+            return nil
+        }
+        let run = await play(try makeTest([step("a")], launchChecks: [check(1, .textIs) { $0.text = "Play" }]),
+                             isStopped: { stop.value == 1 })
+        XCTAssertEqual(stop.value, 1)
+        XCTAssertEqual(run.status, .failed)
+        XCTAssertEqual(run.launch?.checks.map(\.passed), [false])
+        XCTAssertEqual(run.steps.map(\.status), [.skipped])
+    }
+
+    /// One check has failed at its limit while another still waits: the run can only be a failure.
+    func testStopAfterACheckFailedForGoodKeepsTheFailure() async throws {
+        let checks = [status(.playing, id: 1, within: 2), status(.ended, id: 2, within: 600)]
+        for onLaunch in [true, false] {
+            try reset()
+            let time = time!, start = time.now
+            let test = try makeTest([step("a", onLaunch ? [] : checks), step("b")], launchChecks: onLaunch ? checks : [])
+            let run = await play(test, isStopped: { time.now >= start + 30 })
+
+            XCTAssertEqual(run.status, .failed, "\(onLaunch)")
+            XCTAssertEqual((onLaunch ? run.launch?.checks : run.steps[0].checks)?.map(\.checkId), ["c-00000001"])
+            XCTAssertEqual(run.steps.map(\.status), [onLaunch ? .skipped : .failed, .skipped])
+            XCTAssertLessThan(finished(run) - start, 31)
+        }
+    }
+
+    /// The next focus never confirmed the frame, so it may be of a screen that was still changing.
+    func testStopKeepsAnUnconfirmedFrameOutOfTheBaselines() async throws {
+        let test = try makeTest([step("a"), step("b", label: "Play")])
+        try store.save(test)
+        signals.set(snapshots: [snapshot("Other")])
+        let time = time!, presses = pressTimes!
+        let run = await play(test, isStopped: { presses.all.first.map { time.now >= $0 + 3 } ?? false })
+
+        XCTAssertEqual(run.status, .stopped)
+        XCTAssertTrue(run.steps[0].screenshot)
+        XCTAssertEqual(run.steps[0].frameSettled, false)
+        let compared = await ScreenPass(store: store, onRun: { _ in }).compare(run)
+        XCTAssertEqual(compared.steps[0].screen?.status, .noBaseline)
+    }
+
+    /// No error so far says nothing about the calls the step was still waiting for; an error is an error.
+    func testNoApiErrorsDoesNotPassOnASettleCutShort() async throws {
+        let failed = RunRequest(method: "GET", path: "/home", status: 500)
+        for steps in [[step("a", [check(1, .noApiErrors)])], [step("a", [check(1, .noApiErrors)]), step("b")]] {
+            for requests in [[], [failed]] {
+                try reset()
+                let time = time!, presses = pressTimes!, signals = signals!
+                signals.set(activity: (requests, []))
+                onPress { _, _ in signals.set(inFlight: 1) }
+                let run = await play(try makeTest(steps), isStopped: { presses.all.first.map { time.now >= $0 + 1 } ?? false })
+
+                XCTAssertEqual(run.status, requests.isEmpty ? .stopped : .failed)
+                XCTAssertEqual(run.steps[0].status, requests.isEmpty ? .skipped : .failed)
+                XCTAssertEqual(run.steps[0].checks.map(\.passed), requests.isEmpty ? [] : [false])
+                XCTAssertEqual(run.steps.dropFirst().map(\.status), steps.dropFirst().map { _ in .skipped })
+                XCTAssertLessThan(finished(run) - presses.all[0], 1.5)
+            }
+        }
+    }
+
     // MARK: - Limits
 
     private func addPlayback(to signals: FakeSignals, from start: Double, seconds: Double) {

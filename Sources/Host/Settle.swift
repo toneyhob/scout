@@ -35,6 +35,8 @@ struct SettleResult: Sendable, Equatable {
     var settledAt: Double?
     /// `url` holds the last captured frame.
     var image: Bool
+    /// A stop ended the wait before the screen settled.
+    var stopped = false
 }
 
 /// Waits until the app is idle, then until two frames taken at least `stableFor` apart match.
@@ -155,7 +157,8 @@ struct Settler: Sendable {
             image = (try? fm.moveItem(at: slots[last.slot], to: url)) != nil
         }
         if let settledAt { return SettleResult(settled: true, reason: nil, settledAt: settledAt, image: image) }
-        return SettleResult(settled: false, reason: cleared ? .screenMoving : .appBusy, settledAt: nil, image: image)
+        return SettleResult(settled: false, reason: cleared ? .screenMoving : .appBusy, settledAt: nil, image: image,
+                            stopped: stopped)
     }
 
     private func gateClear(udid: String, bundleId: String, after: Double, settings: TestSettings) async -> Bool {
