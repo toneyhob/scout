@@ -3,7 +3,7 @@ import CoreImage
 import Foundation
 import UITest
 
-enum ScreenPassError: Error { case unknownStep, noFrame }
+enum ScreenPassError: Error { case unknownStep, noFrame, videoFillsScreen }
 
 /// Compares each screen of a finished run with its baseline and writes the results into the run.
 struct ScreenPass: Sendable {
@@ -31,7 +31,8 @@ struct ScreenPass: Sendable {
             let ctx = context(run, test)
             if var launch = run.launch {
                 launch.screen = screen(LaunchScreen.id, run: run, ctx: ctx, frame: launch.screenshot, copied: false,
-                                       videoRect: launch.videoRect, settled: launch.settled, requests: launch.requests,
+                                       videoRect: launch.videoRect, player: launch.player?.status,
+                                       settled: launch.settled, requests: launch.requests,
                                        checksBefore: [], previousId: nil, ownChecks: test.launchChecks)
                 run.launch = launch
             }
@@ -49,7 +50,8 @@ struct ScreenPass: Sendable {
                     previousId = nil
                 }
                 run.steps[i].screen = screen(s.stepId, run: run, ctx: ctx, frame: s.screenshot, copied: s.frameCopied,
-                                             videoRect: s.videoRect, settled: s.frameSettled ?? s.settled, requests: s.requests,
+                                             videoRect: s.videoRect, player: s.player?.status,
+                                             settled: s.frameSettled ?? s.settled, requests: s.requests,
                                              checksBefore: before, previousId: previousId, ownChecks: checks[s.stepId] ?? [])
             }
         }
@@ -77,7 +79,7 @@ struct ScreenPass: Sendable {
     }
 
     /// Accepts every screen that differs or has no baseline, then compares once. Steps deleted from the test since
-    /// the run are left out.
+    /// the run are left out, and so are screens a video fills.
     func acceptAll(run: TestRun) async throws -> TestRun {
         let key = comparing.enter(run)
         defer { comparing.leave(key) }
@@ -87,7 +89,9 @@ struct ScreenPass: Sendable {
         var ids = run.steps.filter { inTest.contains($0.stepId) && ($0.screen.map { wanted.contains($0.status) } ?? false) }
             .map(\.stepId)
         if let s = run.launch?.screen, wanted.contains(s.status) { ids.insert(LaunchScreen.id, at: 0) }
-        for id in ids { try copyIn(run, test, stepId: id) }
+        for id in ids {
+            do { try copyIn(run, test, stepId: id) } catch ScreenPassError.videoFillsScreen {}
+        }
         return await compare(run)
     }
 
@@ -163,7 +167,7 @@ struct ScreenPass: Sendable {
 
     /// Nil when the screen has no played frame or its images cannot be read.
     private func screen(_ id: String, run: TestRun, ctx: Context, frame: Bool, copied: Bool, videoRect: PlayerRect?,
-                        settled: Bool, requests: [RunRequest], checksBefore: [Check], previousId: String?,
+                        player: PlayerStatus?, settled: Bool, requests: [RunRequest], checksBefore: [Check], previousId: String?,
                         ownChecks: [Check]) -> ScreenResult? {
         let b = run.bundleId, t = run.testId
         guard let played = try? store.runImageURL(bundleId: b, testId: t, runId: run.id, stepId: id) else { return nil }
@@ -180,15 +184,11 @@ struct ScreenPass: Sendable {
         }
 
         let base = baseline(id, run: run, ctx: ctx, recorded: recorded)
-        // The picture of a video is never the same twice, so where it was on either side is left out.
-        let video = [base?.videoRect, videoRect].compactMap { $0 }
+        // The picture of a video is never the same twice, so where it was on either side is left out. A run that shows
+        // no video leaves out the baseline's only while it still loads: an error page in its place must be compared.
+        let video = [videoRect != nil || player == .loading ? base?.videoRect : nil, videoRect].compactMap { $0 }
             .map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
-        if !video.isEmpty, let size = CIImage(contentsOf: played)?.extent.size, size.width > 0 {
-            let screen = CGSize(width: ScreenCompare.pointsWide, height: size.height * ScreenCompare.pointsWide / size.width)
-            if ScreenCompare.remaining(screen: screen, leaveOut: video) < Self.minRemaining {
-                return ScreenResult(status: .skipped, skip: .video)
-            }
-        }
+        if fills(video, image: played) { return ScreenResult(status: .skipped, skip: .video) }
 
         let realApi = requests.contains { r in
             !DataRules.isExcluded(host: r.host ?? "", list: ctx.excludeHosts)
@@ -242,6 +242,13 @@ struct ScreenPass: Sendable {
                             spots: spots, realApi: realApi, baseline: base.source)
     }
 
+    /// Whether too little of the screen in `image` is left around `video` for a comparison.
+    private func fills(_ video: [CGRect], image: URL) -> Bool {
+        guard !video.isEmpty, let size = CIImage(contentsOf: image)?.extent.size, size.width > 0 else { return false }
+        let screen = CGSize(width: ScreenCompare.pointsWide, height: size.height * ScreenCompare.pointsWide / size.width)
+        return ScreenCompare.remaining(screen: screen, leaveOut: video) < Self.minRemaining
+    }
+
     private struct Baseline {
         var frame: URL
         var prev: URL?
@@ -282,7 +289,7 @@ struct ScreenPass: Sendable {
     }
 
     /// Copies the played frame of `stepId`, with its previous frame and snapshot when they exist, into the baselines of
-    /// the run's device and OS, and records the run as its source.
+    /// the run's device and OS, and records the run as its source. Changes nothing when a video fills the screen.
     private func copyIn(_ run: TestRun, _ test: UITestCase, stepId: String) throws {
         let frame: Bool, videoRect: PlayerRect?
         if stepId == LaunchScreen.id {
@@ -297,6 +304,9 @@ struct ScreenPass: Sendable {
         let b = run.bundleId, t = run.testId
         let played = try store.runImageURL(bundleId: b, testId: t, runId: run.id, stepId: stepId)
         guard frame, exists(played) else { throw ScreenPassError.noFrame }
+        if let r = videoRect, fills([CGRect(x: r.x, y: r.y, width: r.width, height: r.height)], image: played) {
+            throw ScreenPassError.videoFillsScreen
+        }
 
         let key = store.baselineKey(device: run.device, osVersion: run.osVersion)
         let pairs = [

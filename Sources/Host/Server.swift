@@ -237,6 +237,8 @@ func acceptScreens(store: TestStore, pass: ScreenPass, queued: Bool, bundleId: S
         throw HTTPError(.notFound, message: "This step is no longer in the test")
     } catch ScreenPassError.noFrame {
         throw HTTPError(.notFound, message: "This run has no screen image for that step")
+    } catch ScreenPassError.videoFillsScreen {
+        throw HTTPError(.conflict, message: "The video fills this screen, so it can't be a baseline")
     }
 }
 

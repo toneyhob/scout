@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 import Hummingbird
 import UITest
@@ -153,6 +154,35 @@ final class ServerTests: XCTestCase {
             _ = try await acceptScreens(store: store, pass: pass, queued: false, bundleId: bundle, testId: t.id,
                                         runId: "r-00000000", stepId: nil)
         }
+    }
+
+    func testAcceptOfAFullScreenVideoIsConflict() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = try setUpStore()
+        let video = PlayerRect(x: 0, y: 0, width: 1920, height: 1080)
+        let run = TestRun(id: store.newRunId(), testId: t.id, bundleId: bundle, udid: "U", device: "Apple TV 4K",
+                          osVersion: "18.0", startedAt: 1, finishedAt: 2, status: .passed,
+                          steps: [RunStep(stepId: "s1", screenshot: true, videoRect: video)])
+        try store.saveRun(run)
+        let url = try store.runImageURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 192, height: 108, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        do {
+            _ = try await acceptScreens(store: store, pass: ScreenPass(store: store, onRun: { _ in }), queued: false,
+                                        bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+            XCTFail("expected a conflict")
+        } catch let e as HTTPError {
+            XCTAssertEqual(e.status, .conflict)
+            XCTAssertEqual(e.body, "The video fills this screen, so it can't be a baseline")
+        }
+        let key = store.baselineKey(device: "Apple TV 4K", osVersion: "18.0")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: "s1").path))
     }
 
     func testAcceptWhileQueuedIsConflict() async throws {

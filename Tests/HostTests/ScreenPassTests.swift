@@ -72,9 +72,13 @@ final class ScreenPassTests: XCTestCase {
     }
 
     private func played(_ id: String, settled: Bool = true, frameSettled: Bool? = nil, copied: Bool = false,
-                        requests: [RunRequest] = [], videoRect: PlayerRect? = nil) -> RunStep {
+                        requests: [RunRequest] = [], player: PlayerStatus? = nil, videoRect: PlayerRect? = nil) -> RunStep {
         RunStep(stepId: id, status: .passed, settled: settled, screenshot: true, requests: requests,
-                frameSettled: frameSettled, frameCopied: copied, videoRect: videoRect)
+                frameSettled: frameSettled, frameCopied: copied, player: player.map(state), videoRect: videoRect)
+    }
+
+    private func state(_ status: PlayerStatus) -> PlayerState {
+        PlayerState(status: status, position: 0, rate: 0, muted: false, players: status == .none ? 0 : 1)
     }
 
     private func pass() -> ScreenPass { ScreenPass(store: store, onRun: { _ in }) }
@@ -548,6 +552,68 @@ final class ScreenPassTests: XCTestCase {
         let out = await pass().compare(run)
         XCTAssertEqual(out.steps[0].screen?.status, .differs)
         XCTAssertEqual(out.steps[0].screen?.spots.count, 1)
+    }
+
+    func testVideoOfTheBaselineHidesNoErrorPage() async throws {
+        let page = [CGRect(x: 50, y: 40, width: 40, height: 20)]
+        for (name, area) in [("full screen", video(0, 0, 400, 300)), ("partial", video(20, 10, 200, 150))] {
+            let t = try makeTest(steps: ["s1"])
+            try record(t, LaunchScreen.id, settled: true, videoRect: area)
+            try record(t, "s1", settled: true, videoRect: area)
+            // A run whose player is `status`, with no picture, on the opening screen and on s1.
+            func compared(_ status: PlayerStatus?) async throws -> TestRun {
+                let run = makeRun(t, steps: [played("s1", player: status)],
+                                  launch: RunLaunch(screenshot: true, settled: true, player: status.map(state)))
+                try play(run, LaunchScreen.id, squares: page)
+                try play(run, "s1", squares: page)
+                return await pass().compare(run)
+            }
+            for status in [PlayerStatus.failed, PlayerStatus.none, nil] {
+                let out = try await compared(status)
+                XCTAssertEqual(out.launch?.screen?.status, .differs, "\(name) \(String(describing: status))")
+                XCTAssertEqual(out.steps[0].screen?.status, .differs, "\(name) \(String(describing: status))")
+            }
+            let loading = try await compared(.loading)
+            let want: ScreenStatus = name == "partial" ? .match : .skipped
+            XCTAssertEqual(loading.launch?.screen?.status, want, name)
+            XCTAssertEqual(loading.steps[0].screen?.status, want, name)
+
+            let failed = try await compared(.failed)
+            let accepted = try await pass().accept(run: failed, stepId: "s1")
+            XCTAssertEqual(accepted.steps[0].screen?.status, .match, name)
+            XCTAssertNil(baselineRect(t, "s1"), name)
+            let next = try await compared(.failed)
+            XCTAssertEqual(next.steps[0].screen?.status, .match, name)
+        }
+    }
+
+    func testAcceptRefusesAFullScreenVideo() async throws {
+        let t = try makeTest(steps: ["s1", "s2"])
+        let first = makeRun(t, steps: [played("s1")])
+        try play(first, "s1")
+        _ = await pass().compare(first)
+        let url = try store.baselineURL(bundleId: bundle, testId: t.id, key: key(), stepId: "s1")
+        let image = try Data(contentsOf: url), index = store.baselineIndex(bundleId: bundle, testId: t.id, key: key())
+
+        var run = makeRun(t, steps: [played("s1", videoRect: video(0, 0, 400, 300)), played("s2", settled: false)],
+                          launch: RunLaunch(screenshot: true, settled: true, videoRect: video(0, 0, 400, 300)))
+        for id in [LaunchScreen.id, "s1", "s2"] { try play(run, id, squares: [square]) }
+        for id in [LaunchScreen.id, "s1"] {
+            do {
+                _ = try await pass().accept(run: run, stepId: id)
+                XCTFail("expected videoFillsScreen for \(id)")
+            } catch ScreenPassError.videoFillsScreen {}
+        }
+        XCTAssertFalse(try hasBaseline(t, LaunchScreen.id))
+        XCTAssertEqual(try Data(contentsOf: url), image)
+        XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: key()), index)
+
+        // Accept all passes over such a step, whatever result the run holds for it, and takes the others.
+        run.steps[0].screen = ScreenResult(status: .differs)
+        run.steps[1].screen = ScreenResult(status: .noBaseline)
+        let out = try await pass().acceptAll(run: run)
+        XCTAssertEqual(out.steps.map { $0.screen?.status }, [.skipped, .match])
+        XCTAssertEqual(try Data(contentsOf: url), image)
     }
 
     func testImageStandingInBringsItsVideoRect() async throws {
