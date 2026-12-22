@@ -1,0 +1,310 @@
+"""Runs the sample player app with the probe and checks what the probe sends. Started by player-sample.sh.
+
+usage: player-sample-probe.py <udid> <ScoutProbe.dylib> <folder with master.m3u8>
+"""
+import base64
+import functools
+import hashlib
+import http.server
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+UDID, PROBE, WWW = sys.argv[1:4]
+APP = "com.example.playersample"
+SECRET = "secret"
+failures = 0
+
+
+def check(name, passed, seen=""):
+    global failures
+    failures += not passed
+    print(("ok    " if passed else "FAIL  ") + name + ("" if passed else " · got: %s" % (seen,)), flush=True)
+
+
+class Listener:
+    """A WebSocket server with just what the probe needs: text messages, one app at a time."""
+
+    def __init__(self):
+        self.messages = []  # (connection number, message) in the order they came
+        self.raw = []
+        self.conn = None
+        self.conns = 0
+        self.hold = 0
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            conn, _ = self.server.accept()
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        try:
+            f = conn.makefile("rb")
+            key = None
+            while True:
+                line = f.readline().strip()
+                if not line:
+                    break
+                if line.lower().startswith(b"sec-websocket-key:"):
+                    key = line.split(b":", 1)[1].strip()
+            if key is None:
+                return
+            time.sleep(self.hold)
+            accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                         b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            self.conns += 1
+            number = self.conns
+            self.conn = conn
+            text = b""
+            while True:
+                head = f.read(2)
+                if len(head) < 2:
+                    return
+                size = head[1] & 127
+                if size > 125:
+                    size = struct.unpack(">H" if size == 126 else ">Q", f.read(2 if size == 126 else 8))[0]
+                mask = f.read(4)
+                data = f.read(size)
+                data = bytes(a ^ b for a, b in zip(data, mask * (size // 4 + 1)))
+                if head[0] & 15 in (0, 1):
+                    text += data
+                    if head[0] & 128:
+                        self.raw.append(text.decode())
+                        self.messages.append((number, json.loads(text)))
+                        text = b""
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def send(self, kind, data):
+        text = json.dumps({"v": 1, "udid": UDID, "type": kind, "ts": time.time(), "data": data}).encode()
+        size = bytes([len(text)]) if len(text) < 126 else b"\x7e" + struct.pack(">H", len(text))
+        self.conn.sendall(b"\x81" + size + text)
+
+    def drop(self):
+        self.conn.shutdown(socket.SHUT_RDWR)
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:  # the player stops reading when it skips
+            pass
+
+
+listener = Listener()
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=WWW))
+threading.Thread(target=web.serve_forever, daemon=True).start()
+
+
+def simctl(*args, env=None):
+    return subprocess.run(["xcrun", "simctl", *args], check=True, stdout=subprocess.PIPE, text=True,
+                          env={**os.environ, **{"SIMCTL_CHILD_" + k: v for k, v in (env or {}).items()}}).stdout
+
+
+class App:
+    """One launch of the sample app."""
+
+    def __init__(self, screen, player=True, file="master.m3u8", hold=0):
+        subprocess.run(["xcrun", "simctl", "terminate", UDID, APP], stderr=subprocess.DEVNULL)
+        time.sleep(0.5)
+        listener.hold = hold
+        self.name = screen
+        self.first = len(listener.messages)
+        self.samples = {}
+        self.requests = 0
+        env = {"DYLD_INSERT_LIBRARIES": PROBE, "SCOUT_HOST_PORT": str(listener.port)}
+        if player:
+            env["SCOUT_PLAYER"] = "1"
+        url = "http://127.0.0.1:%d/%s?token=%s" % (web.server_port, file, SECRET)
+        simctl("launch", UDID, APP, "-screen", screen, "-url", url, env=env)
+        self.until(lambda: self.of("hello"), 20)
+
+    def check(self, name, passed, seen=""):
+        check(self.name + ": " + name, passed, seen)
+
+    def of(self, kind):
+        return [m for _, m in listener.messages[self.first:] if m["type"] == kind]
+
+    def events(self, *kinds):
+        return [m["data"] for m in self.of("player.event") if not kinds or m["data"]["kind"] in kinds]
+
+    def read(self):
+        """Asks for the samples since the last answer, as the Host does. None when there is no answer."""
+        self.requests += 1
+        req = "%s-%d-%d" % (self.name, self.first, self.requests)
+        listener.send("cmd.player.state", {"reqId": req, **({"after": max(self.samples)} if self.samples else {})})
+        found = []
+
+        def answered():
+            found[:] = [m for m in self.of("player.state") if m["data"].get("reqId") == req]
+            return found
+        if not self.until(answered, 3, reading=False):
+            return None
+        self.samples.update({s["ts"]: s for s in found[0]["data"]["samples"]})
+        return found[0]["data"]["samples"]
+
+    def states(self, since=0):
+        return [s["state"] for ts, s in sorted(self.samples.items()) if ts >= since]
+
+    def last(self):
+        return (self.states() or [{}])[-1]
+
+    def until(self, condition, timeout, reading=True):
+        end = time.time() + timeout
+        while time.time() < end:
+            if condition():
+                return True
+            if reading and listener.conn and self.of("hello") and self.of("hello")[0]["data"].get("player"):
+                try:
+                    self.read()
+                except OSError:  # between two connections
+                    pass
+            time.sleep(0.1)
+        return bool(condition())
+
+    def press(self, button):
+        at = time.time()
+        simctl("spawn", UDID, "notifyutil", "-p", APP + "." + button)
+        return at
+
+    def new(self, since, *kinds):
+        return [e for e in self.events(*kinds) if e["ts"] >= since]
+
+
+def names(options):
+    return [(o["name"], o.get("language")) for o in options]
+
+
+LANGUAGES = [("English", "en"), ("Thai", "th")]
+
+
+def plays(screen):
+    app = App(screen)
+    hello = app.of("hello")[0]["data"] if app.of("hello") else {}
+    app.check("hello says it can read players", hello.get("player") == 1, hello)
+    if hello.get("player") != 1:
+        sys.exit(1)
+    app.check("plays", app.until(lambda: any(s["status"] == "playing" and s["position"] > 1 for s in app.states()), 30),
+              app.last())
+    playing = [s["position"] for s in app.states() if s["status"] == "playing"]
+    app.check("the position moves", playing and playing[-1] - playing[0] >= 0.5, playing[-5:])
+    app.until(lambda: any(s.get("videoRect") and s["subtitleOptions"] for s in app.states()), 5)
+    last = app.last()
+    app.check("one load", len(app.events("load")) == 1, app.events("load"))
+    app.check("the load names host and file only",
+              [e["name"] for e in app.events("load")] == ["127.0.0.1/master.m3u8"], app.events("load"))
+    app.check("audio of the stream", names(last.get("audioOptions", [])) == LANGUAGES and
+              last.get("audio", {}).get("language") == "en", last)
+    app.check("subtitles of the stream", names(last.get("subtitleOptions", [])) == LANGUAGES and
+              "subtitle" not in last, last)
+    app.check("length and picture", abs(last.get("duration", 0) - 40) < 1 and last.get("videoHeight") == 360 and
+              last.get("maxHeight") == 360, last)
+    rect = last.get("videoRect", {})
+    app.check("where the video is", rect == {"x": 240, "y": 40, "width": 1440, "height": 810}, rect)
+    app.check("the main player never changes", app.samples and {(s["player"], s.get("item") is None) for s in app.samples.values()} ==
+              {(e["player"], False) for e in app.events("load")}, {s["player"] for s in app.samples.values()})
+    app.check("no jump, audio or subtitle event before a press", not app.events("jump", "audio", "subtitle"),
+              app.events("jump", "audio", "subtitle"))
+    app.check("no error or stall", not app.events("error", "stall"), app.events("error", "stall"))
+    load, states = app.events("load")[:1], app.events("state")
+    app.check("the load comes before the states it leads to",
+              load and all(e["ts"] >= load[0]["ts"] for e in states if e["player"] == load[0]["player"]), app.events())
+
+    at = app.press("subtitles")
+    app.until(lambda: any(s.get("subtitleText") for s in app.states(at)), 10)
+    texts = [s["subtitleText"] for s in app.states(at) if s.get("subtitleText")]
+    app.check("subtitle text", texts and all(t.startswith("en ") for t in texts), texts)
+    app.check("one subtitle event", [e.get("name") for e in app.new(at, "subtitle")] == ["English"], app.new(at, "subtitle"))
+
+    at = app.press("forward")
+    app.until(lambda: app.new(at, "jump"), 5)
+    time.sleep(1.5)
+    jumps = [e["to"] - e["from"] for e in app.new(at, "jump")]
+    app.check("one jump of +10", len(jumps) == 1 and 9 <= jumps[0] <= 11, app.new(at, "jump"))
+
+    at = app.press("audio")
+    app.until(lambda: app.new(at, "audio"), 5)
+    time.sleep(1.5)
+    app.check("one audio event", [e.get("name") for e in app.new(at, "audio")] == ["Thai"], app.new(at, "audio"))
+    app.check("events are of the main player", all(e["main"] for e in app.new(at)) and app.new(at), app.new(at))
+    return app
+
+
+for screen in ["layer", "controller", "queue", "subclass"]:
+    app = plays(screen)
+    if screen == "layer":
+        before = len(app.events())
+        listener.drop()
+        app.until(lambda: len(app.of("hello")) == 2, 10)
+        time.sleep(1)
+        app.check("no event again after a reconnect", len(app.of("hello")) == 2 and len(app.events()) == before,
+                  app.events()[before:])
+        while app.last().get("position", 40) < 25:
+            app.press("forward")
+            time.sleep(1)
+            app.read()
+        app.until(lambda: app.last().get("status") == "ended", 20)
+        time.sleep(1)
+        app.read()
+        app.check("ends once", app.last().get("status") == "ended" and len(app.events("ended")) == 1,
+                  (app.last(), app.events("ended")))
+        at = app.press("back")
+        app.check("skipping back leaves the end", app.until(lambda: app.states(at + 1) and
+                  app.last().get("status") != "ended", 5), app.last())
+    app.press("close")
+    time.sleep(1)
+    gone = time.time()
+    time.sleep(1)
+    answer = app.read()
+    app.check("a closed player is let go", answer is not None and not app.states(gone), (answer, app.states(gone)))
+
+app = App("layer", hold=3)
+app.until(lambda: app.events("load"), 5)
+hello = app.of("hello")[0]
+order = [m["type"] for _, m in listener.messages[app.first:]]
+app.check("the first load arrives although it was before hello",
+          [e["ts"] < hello["ts"] for e in app.events("load")] == [True] and order[0] == "hello", (hello["ts"], app.events()))
+
+app = App("layer", file="missing.m3u8")
+app.until(lambda: app.last().get("status") == "failed" and app.events("error"), 20)
+time.sleep(1)
+app.read()
+last = app.last()
+app.check("a missing stream is one error", len(app.events("error")) == 1 and app.events("error")[0].get("code") and
+          app.events("error")[0]["main"], app.events())
+app.check("a failed player has no picture", last.get("status") == "failed" and "videoRect" not in last, last)
+
+app = App("none")
+time.sleep(4)
+samples = app.read()
+app.check("no samples and no events", samples == [] and not app.events(), (samples, app.events()))
+
+app = App("layer", player=False)
+time.sleep(4)
+app.check("nothing is read without SCOUT_PLAYER", app.read() == [] and not app.events(), app.events())
+listener.send("cmd.player.start", {})
+app.check("reading starts when asked", app.until(lambda: len(app.events("load")) == 1 and
+          any(s["status"] == "playing" for s in app.states()), 10), app.events())
+
+# The network messages (`net.*`) are apart: SCOUT's request list shows whole URLs.
+told = [m for m in listener.raw if json.loads(m)["type"].startswith("player.")]
+leaks = [m[:300] for m in told if SECRET in m]
+check("the token of the stream is in no player message", told and not leaks, leaks[:3])
+
+print("%d failed" % failures if failures else "all ok")
+sys.exit(1 if failures else 0)

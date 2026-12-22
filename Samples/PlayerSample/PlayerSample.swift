@@ -1,0 +1,250 @@
+import AVKit
+import notify
+import UIKit
+
+/// A small tvOS app that plays one stream in the ways apps do, to prove that SCOUT reads any AVPlayer.
+///
+///     -screen layer|controller|queue|subclass|retry-asset|retry-item|retry-player|preview|none
+///     -url <stream>
+///
+/// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        // Launch arguments of the form `-name value` are user defaults.
+        let arguments = UserDefaults.standard
+        let screen = arguments.string(forKey: "screen").flatMap(PlayerScreen.Kind.init(rawValue:)) ?? .layer
+        let url = arguments.string(forKey: "url") ?? "https://example.com/video/master.m3u8"
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = PlayerScreen(kind: screen, url: URL(string: url)!)
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+}
+
+final class PlayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var player: AVPlayer? {
+        get { (layer as! AVPlayerLayer).player }
+        set { (layer as! AVPlayerLayer).player = newValue }
+    }
+}
+
+/// Plays without calling `-[AVPlayer play]`.
+final class SamplePlayer: AVPlayer {
+    override func play() { rate = 1 }
+}
+
+final class PlayerScreen: UIViewController {
+    enum Kind: String {
+        case layer, controller, queue, subclass, preview, none
+        case retryAsset = "retry-asset", retryItem = "retry-item", retryPlayer = "retry-player"
+    }
+
+    private static let maxRetries = 3
+    private static let retryDelay = 1.0
+
+    private let kind: Kind
+    private let url: URL
+    private let asset: AVURLAsset?
+    private var player: AVPlayer?
+    private var videoView: UIView?
+    private var controller: AVPlayerViewController?
+    private var preview: AVPlayer?
+    private var failure: NSKeyValueObservation?
+    private var retries = 0
+    private let errorLabel = UILabel()
+
+    init(kind: Kind, url: URL) {
+        self.kind = kind
+        self.url = url
+        asset = kind == .retryAsset ? AVURLAsset(url: url) : nil
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .darkGray
+        addButtons()
+        errorLabel.accessibilityIdentifier = "error"
+        errorLabel.font = .preferredFont(forTextStyle: .title2)
+        errorLabel.textAlignment = .center
+        errorLabel.isHidden = true
+        errorLabel.frame = CGRect(x: 160, y: 400, width: 1600, height: 120)
+        view.addSubview(errorLabel)
+
+        switch kind {
+        case .none: break
+        case .preview: openPreview()
+        default: open()
+        }
+    }
+
+    // MARK: Playing
+
+    private func open() {
+        errorLabel.isHidden = true
+        let player: AVPlayer
+        switch kind {
+        case .queue: player = AVQueuePlayer(items: [newItem()])
+        case .subclass: player = SamplePlayer(playerItem: newItem())
+        case .layer: player = AVPlayer(url: url)
+        default: player = AVPlayer(playerItem: newItem())
+        }
+        silence(player)
+        self.player = player
+        if kind == .controller {
+            let controller = AVPlayerViewController()
+            controller.showsPlaybackControls = false
+            controller.player = player
+            addChild(controller)
+            show(controller.view)
+            controller.didMove(toParent: self)
+            self.controller = controller
+        } else {
+            let playerView = PlayerView()
+            playerView.player = player
+            show(playerView)
+        }
+        watch(player)
+        player.play()
+    }
+
+    /// The Simulator plays through the Mac's speakers. Not `isMuted`: SCOUT reports that.
+    private func silence(_ player: AVPlayer) { player.volume = 0 }
+
+    private func newItem() -> AVPlayerItem {
+        asset.map { AVPlayerItem(asset: $0) } ?? AVPlayerItem(url: url)
+    }
+
+    private func show(_ video: UIView) {
+        video.frame = CGRect(x: 240, y: 40, width: 1440, height: 810)
+        view.insertSubview(video, belowSubview: errorLabel)
+        videoView = video
+    }
+
+    private func openPreview() {
+        let player = AVPlayer(url: url)
+        silence(player)
+        player.isMuted = true
+        let playerView = PlayerView()
+        playerView.player = player
+        playerView.frame = CGRect(x: 80, y: 80, width: 480, height: 270)
+        view.insertSubview(playerView, belowSubview: errorLabel)
+        preview = player
+        player.play()
+    }
+
+    private func close() {
+        failure = nil
+        player?.pause()
+        player = nil
+        controller?.willMove(toParent: nil)
+        videoView?.removeFromSuperview()
+        controller?.removeFromParent()
+        controller = nil
+        videoView = nil
+        errorLabel.isHidden = true
+        preview?.play()
+    }
+
+    // MARK: Failing
+
+    private func watch(_ player: AVPlayer) {
+        failure = player.observe(\.currentItem?.status) { [weak self] player, _ in
+            guard let item = player.currentItem, item.status == .failed else { return }
+            let code = (item.error as NSError?)?.code ?? 0
+            DispatchQueue.main.async { self?.failed(code) }
+        }
+    }
+
+    private func failed(_ code: Int) {
+        guard [.retryAsset, .retryItem, .retryPlayer].contains(kind), retries < Self.maxRetries else {
+            errorLabel.text = "Playback error \(code)"
+            errorLabel.isHidden = false
+            return
+        }
+        retries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in self?.retry() }
+    }
+
+    private func retry() {
+        guard let player else { return }
+        if kind == .retryPlayer {
+            close()
+            open()
+        } else {
+            player.replaceCurrentItem(with: newItem())
+            player.play()
+        }
+    }
+
+    // MARK: Buttons
+
+    private func addButtons() {
+        let row = UIStackView()
+        row.spacing = 40
+        row.distribution = .fillEqually
+        row.frame = CGRect(x: 160, y: 920, width: 1600, height: 80)
+        view.addSubview(row)
+        let actions: [(String, () -> Void)] = [
+            ("play", { [weak self] in self?.playPressed() }),
+            ("forward", { [weak self] in self?.skip(10) }),
+            ("back", { [weak self] in self?.skip(-10) }),
+            ("audio", { [weak self] in self?.selectNext(.audible) }),
+            ("subtitles", { [weak self] in self?.selectNext(.legible) }),
+            ("close", { [weak self] in self?.close() }),
+        ]
+        for (name, action) in actions {
+            let button = UIButton(type: .system, primaryAction: UIAction(title: name.capitalized) { _ in action() })
+            button.accessibilityIdentifier = name
+            row.addArrangedSubview(button)
+            var token: Int32 = 0
+            notify_register_dispatch("com.example.playersample.\(name)", &token, .main) { _ in action() }
+        }
+    }
+
+    private func playPressed() {
+        guard let player else {
+            guard kind != .none else { return }
+            preview?.pause()
+            retries = 0
+            return open()
+        }
+        if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+    }
+
+    private func skip(_ seconds: Double) {
+        guard let player else { return }
+        let to = CMTimeAdd(player.currentTime(), CMTime(seconds: seconds, preferredTimescale: 600))
+        player.seek(to: to, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// The next option of the group; subtitles also go through "off".
+    private func selectNext(_ characteristic: AVMediaCharacteristic) {
+        guard let item = player?.currentItem else { return }
+        Task {
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: characteristic) else { return }
+            var options: [AVMediaSelectionOption?] = group.options
+            if characteristic == .legible { options.insert(nil, at: 0) }
+            let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+            let index = options.firstIndex { $0 == selected } ?? 0
+            guard !options.isEmpty else { return }
+            item.select(options[(index + 1) % options.count], in: group)
+        }
+    }
+}

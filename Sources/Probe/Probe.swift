@@ -35,6 +35,9 @@ final class Probe {
         hookStatus.merge(ScreenHook.install()) { $1 }
         hookStatus.merge(InputHook.install()) { $1 }
         hookStatus.merge(TimerHook.install()) { $1 }
+        hookStatus.merge(PlayerHook.install()) { $1 }
+        // On in launches made for a recording or a replay, so the first load is not missed.
+        if env["SCOUT_PLAYER"] == "1" { PlayerReader.shared.start() }
         _ = AXReader.available  // resolve the symbols now so hello can report capability
         log("hooks: \(hookStatus)")
 
@@ -63,6 +66,7 @@ final class Probe {
             "ax": AXReader.available ? "ok" : "unavailable",
             "replay": 1,
             "idle": 1,
+            "player": 1,
         ]
         return ScoutMessage(udid: udid, type: "hello", data: JSONValue(any: data))
     }

@@ -32,6 +32,11 @@ enum Commands {
                 Probe.shared.emit("idle.report", data)
             case "cmd.data.off":
                 NetworkHook.server?.off()
+            case "cmd.player.start":
+                PlayerReader.shared.start()
+            case "cmd.player.state":
+                guard let reqId = m.data["reqId"]?.string else { return }
+                PlayerReader.shared.report(reqId: reqId, after: m.data["after"]?.number)
             default:
                 break
             }
