@@ -190,7 +190,9 @@ def names(options):
     return [(o["name"], o.get("language")) for o in options]
 
 
+# As the player shows them, in the language of the device. The playlist says ไทย.
 LANGUAGES = [("English", "en"), ("Thai", "th")]
+LENGTH = 60
 
 
 def plays(screen):
@@ -215,8 +217,8 @@ def plays(screen):
               last.get("audio", {}).get("language") == "en", last)
     app.check("subtitles of the stream", names(last.get("subtitleOptions", [])) == LANGUAGES and
               "subtitle" not in last, last)
-    app.check("length and picture", abs(last.get("duration", 0) - 40) < 1 and last.get("videoHeight") == 360 and
-              last.get("maxHeight") == 360, last)
+    app.check("length and picture", abs(last.get("duration", 0) - LENGTH) < 1 and
+              last.get("videoHeight") in (360, 720, 1080) and last.get("maxHeight") == 1080, last)
     rect = last.get("videoRect", {})
     app.check("where the video is", rect == {"x": 240, "y": 40, "width": 1440, "height": 810}, rect)
     app.check("the main player never changes", app.samples and {(s["player"], s.get("item") is None) for s in app.samples.values()} ==
@@ -230,8 +232,9 @@ def plays(screen):
 
     at = app.press("subtitles")
     app.until(lambda: any(s.get("subtitleText") for s in app.states(at)), 10)
-    texts = [s["subtitleText"] for s in app.states(at) if s.get("subtitleText")]
-    app.check("subtitle text", texts and all(t.startswith("en ") for t in texts), texts)
+    texts = [(s["subtitleText"], s["position"]) for s in app.states(at) if s.get("subtitleText")]
+    app.check("subtitle text of the second it is shown", texts and all(
+        t.startswith("English ") and abs(int(t.split()[1]) + 0.5 - position) < 1 for t, position in texts), texts)
     app.check("one subtitle event", [e.get("name") for e in app.new(at, "subtitle")] == ["English"], app.new(at, "subtitle"))
 
     at = app.press("forward")
@@ -249,7 +252,7 @@ def plays(screen):
 
 
 def ends(app):
-    while app.last().get("position", 40) < 25:
+    while app.last().get("position", LENGTH) < LENGTH - 15:
         app.press("forward")
         time.sleep(1)
         app.read()
@@ -260,7 +263,7 @@ def ends(app):
     after = app.states(ended[0]["ts"] + 0.3) if ended else []
     app.check("ends once", len(ended) == 1, ended)
     app.check("stays ended at the end", len(after) >= 4 and all(
-        s["status"] == "ended" and abs(s["position"] - 40) < 1 and abs(s.get("duration", 0) - 40) < 1 for s in after),
+        s["status"] == "ended" and abs(s["position"] - LENGTH) < 1 and abs(s.get("duration", 0) - LENGTH) < 1 for s in after),
         [(s["status"], s["position"], s.get("duration")) for s in after])
     app.check("never without an item on the way", not [e for e in app.events("state") if e["status"] == "none"],
               app.events("state"))
@@ -305,11 +308,15 @@ order = [m["type"] for _, m in listener.messages[app.first:]]
 app.check("the first load arrives although it was before hello",
           [e["ts"] < hello["ts"] for e in app.events("load")] == [True] and order[0] == "hello", (hello["ts"], app.events()))
 
-app = App("layer", start=20)
-app.until(lambda: app.last().get("status") == "playing" and app.last()["position"] > 21.5, 15)
-positions = [s["position"] for s in app.states() if s["status"] not in ("none", "loading")]
-app.check("starting at 0:20 is no jump", not app.events("jump"), app.events("jump"))
-app.check("the position goes on from 0:20", positions and min(positions) > 19 and 21.5 < positions[-1] < 30, positions)
+# An ordinary seek, without tolerances: it may land at the start of a segment, so those are short.
+for start in [20, 23]:
+    app = App("layer", start=start)
+    app.until(lambda: app.last().get("status") == "playing" and app.last()["position"] > start + 1.5, 15)
+    positions = [s["position"] for s in app.states() if s["status"] not in ("none", "loading")]
+    app.check("starting at 0:%d is no jump" % start, not app.events("jump"), app.events("jump"))
+    app.check("the position goes on from 0:%d" % start, positions and abs(positions[0] - start) <= 2 and
+              start + 1.5 < positions[-1] < start + 10, positions)
+    print("      asked for %d s, began at %.2f s" % (start, positions[0] if positions else -1), flush=True)
 
 app = App("layer", file="missing.m3u8")
 app.until(lambda: app.last().get("status") == "failed" and app.events("error"), 20)

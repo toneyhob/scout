@@ -11,6 +11,8 @@ struct ServerOptions {
     var probeDir: String = "build"
     /// Holds ScoutDriverUITests.swift (the XCUITest source the Host compiles into the runner).
     var driverDir: String = "driver"
+    /// Holds SCOUT's own test video, master.m3u8 and its files (scripts/make-player-clip.sh).
+    var clipDir = URL(fileURLWithPath: "assets/player-clip")
     /// Where assembled runner apps are cached per Xcode build.
     var driverCache: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/SCOUT/driver")
