@@ -140,17 +140,9 @@ struct TestStore: Sendable {
     /// Copies the test with its steps, screens, settings and data (not its runs) as "<name> (copy)".
     func duplicate(bundleId: String, id: String) throws -> UITestCase {
         let source = try load(bundleId: bundleId, id: id)
-        let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: bundleDir(bundleId).path)) ?? [])
-            .compactMap { try? load(bundleId: bundleId, id: $0).name })
-        var name = "\(source.name) (copy)"
-        var n = 2
-        while names.contains(name) {
-            name = "\(source.name) (copy \(n))"
-            n += 1
-        }
         var copy = source
         copy.id = "t-" + String(format: "%08x", UInt32.random(in: .min ... .max))
-        copy.name = name
+        copy.name = freeName(source.name, "copy", bundleId: bundleId)
         copy.createdAt = Date().timeIntervalSince1970
         copy.updatedAt = copy.createdAt
         let from = try testDir(bundleId, id), to = try testDir(bundleId, copy.id)
@@ -161,6 +153,54 @@ struct TestStore: Sendable {
         }
         try write(copy)
         return copy
+    }
+
+    /// "<name> (<suffix>)", with a number from 2 when that name is taken.
+    private func freeName(_ base: String, _ suffix: String, bundleId: String) -> String {
+        let names = Set(((try? FileManager.default.contentsOfDirectory(atPath: bundleDir(bundleId).path)) ?? [])
+            .compactMap { try? load(bundleId: bundleId, id: $0).name })
+        var name = "\(base) (\(suffix))"
+        var n = 2
+        while names.contains(name) {
+            name = "\(base) (\(suffix) \(n))"
+            n += 1
+        }
+        return name
+    }
+
+    func exists(bundleId: String, id: String) throws -> Bool {
+        FileManager.default.fileExists(atPath: try testDir(bundleId, id).path)
+    }
+
+    /// Moves the unpacked test at `content` into the store. `.replace` swaps it with the local test in one step,
+    /// keeping the local runs: until the swap succeeds the local test is untouched.
+    func install(_ content: URL, mode: ImportMode) throws -> UITestCase {
+        let fm = FileManager.default
+        // Read now, so nothing can fail once the test is in place.
+        var test = try JSONDecoder().decode(UITestCase.self, from: Data(contentsOf: content.appendingPathComponent("test.json")))
+        try? fm.removeItem(at: content.appendingPathComponent("manifest.json"))
+        if mode == .copy {
+            test.id = "t-" + String(format: "%08x", UInt32.random(in: .min ... .max))
+            test.name = freeName(test.name, "imported", bundleId: test.bundleId)
+            test.createdAt = Date().timeIntervalSince1970
+            test.updatedAt = test.createdAt
+            try write(test, in: content)
+        }
+        let dir = try testDir(test.bundleId, test.id)
+        if try exists(bundleId: test.bundleId, id: test.id) {
+            guard mode == .replace else { throw TestImportError.alreadyExists }
+            let runs = dir.appendingPathComponent("runs")
+            if fm.fileExists(atPath: runs.path) { try fm.copyItem(at: runs, to: content.appendingPathComponent("runs")) }
+            guard renamex_np(content.path, dir.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            // The old test is now at `content`.
+            try? fm.removeItem(at: content)
+        } else {
+            try fm.createDirectory(at: bundleDir(test.bundleId), withIntermediateDirectories: true)
+            try fm.moveItem(at: content, to: dir)
+        }
+        return test
     }
 
     /// When the test last changed: the newest of its JSON files and its baseline indexes.
@@ -407,7 +447,10 @@ struct TestStore: Sendable {
     }
 
     private func write(_ t: UITestCase) throws {
-        let dir = try testDir(t.bundleId, t.id)
+        try write(t, in: testDir(t.bundleId, t.id))
+    }
+
+    private func write(_ t: UITestCase, in dir: URL) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]

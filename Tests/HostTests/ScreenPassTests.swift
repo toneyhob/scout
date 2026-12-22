@@ -497,6 +497,33 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertEqual(out.steps[0].screen?.status, .match)
         XCTAssertEqual(out.steps[0].screen?.baseline, run.id)
     }
+
+    func testBusyWhilePendingOrComparing() async throws {
+        let t = try makeTest(steps: ["s1"])
+        let other = try makeTest(steps: ["s1"])
+        var run = makeRun(t, steps: [played("s1")])
+        try store.saveRun(run)
+        XCTAssertTrue(pass().isBusy(bundleId: bundle, testId: t.id))
+        XCTAssertFalse(pass().isBusy(bundleId: bundle, testId: other.id))
+
+        run.screensPending = false
+        try store.saveRun(run)
+        let box = PassBox()
+        let p = ScreenPass(store: store, onRun: { [bundle] r in await box.check(bundle, r.testId) })
+        await box.set(p)
+        XCTAssertFalse(p.isBusy(bundleId: bundle, testId: t.id))
+        _ = await p.compare(run)
+        let during = await box.busy
+        XCTAssertEqual(during, true)
+        XCTAssertFalse(p.isBusy(bundleId: bundle, testId: t.id))
+    }
+}
+
+private actor PassBox {
+    var pass: ScreenPass?
+    var busy: Bool?
+    func set(_ p: ScreenPass) { pass = p }
+    func check(_ bundleId: String, _ testId: String) { busy = pass?.isBusy(bundleId: bundleId, testId: testId) }
 }
 
 private actor Seen {

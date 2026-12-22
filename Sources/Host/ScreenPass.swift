@@ -9,6 +9,8 @@ struct ScreenPass: Sendable {
     let store: TestStore
     let onRun: @Sendable (TestRun) async -> Void
 
+    private let comparing = Comparing()
+
     /// Spots kept per screen, largest first.
     static let maxSpots = 10
     /// Width in points of a tvOS screen, for turning pixel boxes into points.
@@ -21,6 +23,8 @@ struct ScreenPass: Sendable {
 
     /// Sets `screen` on the launch and each step that has a played frame, clears `screensPending`, saves and reports the run.
     func compare(_ run: TestRun) async -> TestRun {
+        let key = comparing.enter(run)
+        defer { comparing.leave(key) }
         var run = run
         if let test = try? store.load(bundleId: run.bundleId, id: run.testId) {
             let ctx = context(run, test)
@@ -64,6 +68,8 @@ struct ScreenPass: Sendable {
 
     /// Makes the played frame of `stepId` the baseline for the run's device and OS, then compares the run again.
     func accept(run: TestRun, stepId: String) async throws -> TestRun {
+        let key = comparing.enter(run)
+        defer { comparing.leave(key) }
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
         try copyIn(run, test, stepId: stepId)
         return await compare(run)
@@ -72,6 +78,8 @@ struct ScreenPass: Sendable {
     /// Accepts every screen that differs or has no baseline, then compares once. Steps deleted from the test since
     /// the run are left out.
     func acceptAll(run: TestRun) async throws -> TestRun {
+        let key = comparing.enter(run)
+        defer { comparing.leave(key) }
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
         let wanted: Set<ScreenStatus> = [.differs, .noBaseline]
         let inTest = Set(test.steps.map(\.id))
@@ -80,6 +88,33 @@ struct ScreenPass: Sendable {
         if let s = run.launch?.screen, wanted.contains(s.status) { ids.insert(LaunchScreen.id, at: 0) }
         for id in ids { try copyIn(run, test, stepId: id) }
         return await compare(run)
+    }
+
+    /// Whether the test has a run whose screens are still to be compared, or being compared or accepted now.
+    func isBusy(bundleId: String, testId: String) -> Bool {
+        comparing.contains("\(bundleId)/\(testId)")
+            || store.pendingScreenRuns().contains { $0.bundleId == bundleId && $0.testId == testId }
+    }
+
+    /// Counts the comparisons in progress per `bundleId/testId`; `accept` compares inside its own count.
+    private final class Comparing: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+
+        func enter(_ run: TestRun) -> String {
+            let key = "\(run.bundleId)/\(run.testId)"
+            lock.withLock { counts[key, default: 0] += 1 }
+            return key
+        }
+
+        func leave(_ key: String) {
+            lock.withLock {
+                let left = (counts[key] ?? 1) - 1
+                counts[key] = left > 0 ? left : nil
+            }
+        }
+
+        func contains(_ key: String) -> Bool { lock.withLock { counts[key] != nil } }
     }
 
     // MARK: - One screen
