@@ -265,4 +265,101 @@ final class HubTests: XCTestCase {
         XCTAssertNil(json["run"])
         await hub.removeClient(id)
     }
+
+    // MARK: player
+
+    /// Runs one `playerReading`, answering its command with `samples`.
+    private func read(_ hub: Hub, _ conn: Int, _ commands: inout AsyncStream<String>.Iterator,
+                      from: Double = 0, to: Double = 100, samples: String = "[]") async throws -> (PlayerWindow, ScoutMessage) {
+        let task = Task { await hub.playerReading(udid: "U", bundleId: "b", from: from, to: to) }
+        let next = await commands.next()
+        let cmd = try JSONDecoder().decode(ScoutMessage.self, from: Data(try XCTUnwrap(next).utf8))
+        let reqId = try XCTUnwrap(cmd.data["reqId"]?.string)
+        await msg(hub, conn, "player.state", #"{"reqId":"\#(reqId)","samples":\#(samples)}"#)
+        var window: PlayerWindow?
+        if case .window(let w) = await task.value { window = w }
+        return (try XCTUnwrap(window), cmd)
+    }
+
+    private func load(_ hub: Hub, _ conn: Int, ts: Double) async {
+        await msg(hub, conn, "player.event", ts: ts, #"{"ts":\#(ts),"player":1,"main":true,"kind":"load"}"#)
+    }
+
+    private let oneSample = #"[{"ts":10,"player":1,"state":{"status":"playing","position":4,"rate":1,"muted":false,"audioOptions":[],"subtitleOptions":[],"stalls":0,"droppedFrames":0,"players":1}}]"#
+
+    func testReadingAsksAndWaits() async throws {
+        let hub = Hub(logPath: nil, playerTimeout: .seconds(5))
+        let (conn, stream) = await connect(hub, extra: #","player":1,"pid":7"#)
+        var commands = stream.makeAsyncIterator()
+        await load(hub, conn, ts: 9)
+
+        let (window, first) = try await read(hub, conn, &commands, from: 8, to: 11, samples: oneSample)
+        XCTAssertEqual(first.type, "cmd.player.state")
+        XCTAssertNil(first.data["after"])
+        XCTAssertEqual(window.samples.map(\.ts), [10])
+        XCTAssertEqual(window.state?.position, 4)
+        XCTAssertEqual(window.events.map(\.kind), [.load])
+
+        let (_, second) = try await read(hub, conn, &commands, from: 8, to: 11)
+        XCTAssertEqual(second.data["after"]?.number, 10)
+    }
+
+    func testReadingFailures() async {
+        let hub = Hub(logPath: nil, playerTimeout: .milliseconds(50))
+        func reading() async -> PlayerReading { await hub.playerReading(udid: "U", bundleId: "b", from: 0, to: 1) }
+        guard case .unreadable = await reading() else { return XCTFail("no probe") }
+        _ = await connect(hub)
+        guard case .outOfDate = await reading() else { return XCTFail("old probe") }
+        let (_, stream) = await connect(hub, extra: #","player":1"#)
+        guard case .unreadable = await reading() else { return XCTFail("no reply") }
+        _ = stream
+    }
+
+    func testNewProcessClearsTheLog() async throws {
+        let hub = Hub(logPath: nil, playerTimeout: .seconds(5))
+        // With no earlier process, every answer is kept.
+        await hub.playerAnswer(udid: "U", name: "example.com/first.m3u8", status: 200, ts: 0.5)
+        let (old, oldStream) = await connect(hub, extra: #","player":1,"pid":7"#)
+        var commands = oldStream.makeAsyncIterator()
+        await load(hub, old, ts: 2)
+        var (window, _) = try await read(hub, old, &commands, samples: oneSample)
+        XCTAssertEqual(window.events.map(\.ts), [0.5, 2])
+
+        // The same pid again: nothing is lost.
+        let (again, againStream) = await connect(hub, extra: #","player":1,"pid":7"#)
+        commands = againStream.makeAsyncIterator()
+        (window, _) = try await read(hub, again, &commands)
+        XCTAssertEqual(window.events.map(\.ts), [0.5, 2])
+        XCTAssertEqual(window.samples.map(\.ts), [10])
+
+        // Given to the next launch before its hello. The old process was last heard at 1 (hello and state).
+        await hub.playerAnswer(udid: "U", name: "example.com/second.m3u8", status: 404, ts: 3)
+        await hub.playerAnswer(udid: "other", name: "example.com/other.m3u8", status: 404, ts: 3)
+        let (new, newStream) = await connect(hub, extra: #","player":1,"pid":8"#)
+        commands = newStream.makeAsyncIterator()
+        await load(hub, new, ts: 4)
+        await load(hub, again, ts: 5)   // the old process is no longer listened to
+        let cmd: ScoutMessage
+        (window, cmd) = try await read(hub, new, &commands)
+        XCTAssertEqual(window.events.map(\.ts), [3, 4])
+        XCTAssertEqual(window.events.first?.name, "example.com/second.m3u8")
+        XCTAssertEqual(window.events.first?.http, 404)
+        XCTAssertEqual(window.events.first?.player, 0)
+        XCTAssertEqual(window.events.first?.main, false)
+        XCTAssertEqual(window.samples, [])
+        XCTAssertNil(cmd.data["after"])
+    }
+
+    func testAnswersBeforeADisconnectBelongToTheOldProcess() async throws {
+        let hub = Hub(logPath: nil, playerTimeout: .seconds(5))
+        let (old, _) = await connect(hub, extra: #","player":1,"pid":7"#)
+        await hub.playerAnswer(udid: "U", name: "example.com/old.m3u8", status: 200, ts: 3)
+        await hub.probeDisconnected(old)
+        let later = Date().timeIntervalSince1970 + 1
+        await hub.playerAnswer(udid: "U", name: "example.com/new.m3u8", status: 200, ts: later)
+        let (new, stream) = await connect(hub, extra: #","player":1,"pid":8"#)
+        var commands = stream.makeAsyncIterator()
+        let (window, _) = try await read(hub, new, &commands, to: later + 10)
+        XCTAssertEqual(window.events.map(\.name), ["example.com/new.m3u8"])
+    }
 }

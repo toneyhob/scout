@@ -20,6 +20,8 @@ struct ProbeInfo: Codable, Sendable {
     var replay: Bool = false
     /// The probe answers `cmd.idle` with its pending timers, animations and loads (hello.idle).
     var idle: Bool = false
+    /// The probe reports what the app's players do (hello.player == 1).
+    var player: Bool = false
 }
 
 /// Which run just got its screen results; the Web fetches the run itself.
@@ -59,6 +61,10 @@ struct UIEvent: Encodable {
     }
 }
 
+protocol PlayerSource: Sendable {
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading
+}
+
 /// Central state: connected Probes, the network ring buffer, the Firebase timeline and Web clients.
 /// Rows and events are pushed to the Web in batches every 100 ms.
 actor Hub {
@@ -85,8 +91,25 @@ actor Hub {
     private var lastFocus: [String: Double] = [:]
     private var axWaiters: [String: CheckedContinuation<AXSnapshot?, Never>] = [:]
     private var idleWaiters: [String: CheckedContinuation<IdleReport?, Never>] = [:]
+    /// What the players of each app did, by udid|bundleId. It belongs to one process of the app.
+    private var playerApps: [String: PlayerApp] = [:]
+    /// The test server's answers, by udid: it does not know which app asked.
+    private var playerAnswers: [String: [PlayerEvent]] = [:]
+    /// True when the samples arrived.
+    private var playerWaiters: [String: CheckedContinuation<Bool, Never>] = [:]
+    private let playerTimeout: Duration
 
-    init(logPath: String?) {
+    private struct PlayerApp {
+        var pid: Int
+        /// When the process last sent anything, or disconnected.
+        var heard: Double = -.infinity
+        /// Answers up to this time were given to an earlier process.
+        var answersAfter: Double = -.infinity
+        var log = PlayerLog()
+    }
+
+    init(logPath: String?, playerTimeout: Duration = .seconds(1)) {
+        self.playerTimeout = playerTimeout
         if let logPath {
             FileManager.default.createFile(atPath: logPath, contents: nil)
             log = FileHandle(forWritingAtPath: logPath)
@@ -138,6 +161,7 @@ actor Hub {
         inFlightByConn.removeValue(forKey: conn)
         guard let info = probes.removeValue(forKey: conn) else { return }
         print("[host] probe disconnected \(info.bundleId) \(info.udid)")
+        playerHeard(info, at: Date().timeIntervalSince1970)
         broadcastProbes()
     }
 
@@ -145,6 +169,7 @@ actor Hub {
         log?.write(Data(text.utf8) + Data("\n".utf8))
         guard let m = try? decoder.decode(ScoutMessage.self, from: Data(text.utf8)) else { return }
         let d = m.data
+        if m.type != "hello", let info = probes[conn] { playerHeard(info, at: m.ts) }
         switch m.type {
         case "hello":
             let hooks = d["hooks"]?.stringMap ?? [:]
@@ -155,9 +180,11 @@ actor Hub {
                 connectedAt: m.ts, hooks: hooks, device: d["device"]?.string ?? "")
             info.replay = d["replay"] != nil
             info.idle = d["idle"] != nil
+            info.player = d["player"]?.number == 1
             // A reconnect of the same app run keeps its count.
             info.dropped = droppedByRun[Self.runKey(info)] ?? 0
             probes[conn] = info
+            playerHello(info, at: m.ts)
             print("[host] probe hello \(probes[conn]!.bundleId) \(m.udid) pid \(probes[conn]!.pid)")
             broadcastProbes()
             if let recorder { await recorder.probeHello(udid: m.udid, bundleId: info.bundleId, supportsCommands: d["ax"] != nil) }
@@ -175,6 +202,15 @@ actor Hub {
             let nodes = d["nodes"].flatMap { try? decoder.decode([AXNode].self, from: encoder.encode($0)) } ?? []
             let focus = d["focus"].flatMap { try? decoder.decode(Rect.self, from: encoder.encode($0)) }
             waiter.resume(returning: AXSnapshot(nodes: nodes, focus: focus))
+        case "player.event":
+            guard let key = playerKey(of: conn),
+                  let event = try? decoder.decode(PlayerEvent.self, from: encoder.encode(d)) else { break }
+            playerApps[key]?.log.add(event: event)
+        case "player.state":
+            guard let reqId = d["reqId"]?.string, let waiter = playerWaiters.removeValue(forKey: reqId) else { break }
+            let samples = d["samples"].flatMap { try? decoder.decode([PlayerSample].self, from: encoder.encode($0)) }
+            if let samples, let key = playerKey(of: conn) { playerApps[key]?.log.add(samples: samples) }
+            waiter.resume(returning: samples != nil)
         case "idle.report":
             guard let reqId = d["reqId"]?.string, let waiter = idleWaiters.removeValue(forKey: reqId) else { break }
             func count(_ key: String) -> Int {
@@ -351,6 +387,66 @@ actor Hub {
         idleWaiters.removeValue(forKey: reqId)?.resume(returning: .noAnswer)
     }
 
+    // MARK: Player
+
+    /// A request the video server answered, which may be before the app that asked has said hello.
+    func playerAnswer(udid: String, name: String, status: Int, ts: Double) {
+        playerAnswers[udid, default: []].append(
+            PlayerEvent(ts: ts, player: 0, main: false, kind: .answer, name: name, http: status))
+        let extra = playerAnswers[udid]!.count - PlayerLog.eventCap
+        if extra > 0 { playerAnswers[udid]!.removeFirst(extra) }
+    }
+
+    /// Asks the app for its samples, then returns what the log holds for the time asked about.
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
+        guard let probe = replayProbe(udid: udid, bundleId: bundleId) else { return .unreadable }
+        guard probe.player else { return .outOfDate }
+        let key = Self.appKey(probe)
+        let reqId = UUID().uuidString
+        var data: [String: JSONValue] = ["reqId": .string(reqId)]
+        if let after = playerApps[key]?.log.lastSample { data["after"] = .number(after) }
+        let answered = await withCheckedContinuation { cont in
+            playerWaiters[reqId] = cont
+            guard send(udid: udid, bundleId: bundleId, type: "cmd.player.state", data: .object(data)) else {
+                playerWaiters.removeValue(forKey: reqId)?.resume(returning: false)
+                return
+            }
+            Task {
+                try? await Task.sleep(for: playerTimeout)
+                self.playerTimedOut(reqId)
+            }
+        }
+        guard answered, let app = playerApps[key] else { return .unreadable }
+        var log = app.log
+        for answer in playerAnswers[udid] ?? [] where answer.ts > app.answersAfter { log.add(event: answer) }
+        return .window(log.window(from: from, to: to))
+    }
+
+    private func playerTimedOut(_ reqId: String) {
+        playerWaiters.removeValue(forKey: reqId)?.resume(returning: false)
+    }
+
+    private func playerHello(_ info: ProbeInfo, at ts: Double) {
+        let key = Self.appKey(info)
+        var app = playerApps[key] ?? PlayerApp(pid: info.pid)
+        if app.pid != info.pid { app = PlayerApp(pid: info.pid, answersAfter: app.heard) }
+        app.heard = max(app.heard, ts)
+        playerApps[key] = app
+    }
+
+    private func playerHeard(_ info: ProbeInfo, at ts: Double) {
+        let key = Self.appKey(info)
+        guard let app = playerApps[key], app.pid == info.pid else { return }
+        playerApps[key]?.heard = max(app.heard, ts)
+    }
+
+    /// The log a connection may write to: none once a newer process of its app has said hello.
+    private func playerKey(of conn: Int) -> String? {
+        guard let info = probes[conn] else { return nil }
+        let key = Self.appKey(info)
+        return playerApps[key]?.pid == info.pid ? key : nil
+    }
+
     /// API and other requests, and Firebase events, with `from <= ts < to`.
     func stepActivity(udid: String, from: Double, to: Double) -> (requests: [RunRequest], events: [RunEvent]) {
         let requests = store.rows.compactMap { r -> RunRequest? in
@@ -458,7 +554,9 @@ actor Hub {
         }
     }
 
-    private static func runKey(_ p: ProbeInfo) -> String { "\(p.udid)|\(p.bundleId)|\(p.pid)" }
+    private static func appKey(_ p: ProbeInfo) -> String { "\(p.udid)|\(p.bundleId)" }
+
+    private static func runKey(_ p: ProbeInfo) -> String { "\(appKey(p))|\(p.pid)" }
 
     private func broadcastProbes() {
         broadcast(UIEvent(t: "probes", probes: Array(probes.values)))
@@ -474,6 +572,8 @@ actor Hub {
         (try? String(decoding: encoder.encode(e), as: UTF8.self)) ?? "{}"
     }
 }
+
+extension Hub: PlayerSource {}
 
 extension Hub: ProbeLink {
     func send(udid: String, bundleId: String, type: String) async -> Bool {
