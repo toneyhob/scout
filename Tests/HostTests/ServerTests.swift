@@ -162,6 +162,22 @@ final class ServerTests: XCTestCase {
         XCTAssertEqual(try fetch(other), Data("explicit".utf8))
     }
 
+    // MARK: - Checks
+
+    /// Adding a check and editing one both go through the test's PUT, which runs `prepareChecks`.
+    func testPlayerCheckWithoutItsFieldsIsBadRequest() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var t = try setUpStore()
+        for id in ["", "c-00000001"] {
+            t.steps[0].checks = [Check(id: id, kind: .playerLoads)]
+            await expectStatus(.badRequest) { try prepareChecks(&t) }
+            t.steps[0].checks = []
+            t.launchChecks = [Check(id: id, kind: .playerLoads)]
+            await expectStatus(.badRequest) { try prepareChecks(&t) }
+            t.launchChecks = []
+        }
+    }
+
     // MARK: - Accept body
 
     private func acceptBody(_ text: String) async throws -> String? {

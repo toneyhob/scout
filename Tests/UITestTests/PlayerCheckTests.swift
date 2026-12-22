@@ -1,0 +1,329 @@
+import XCTest
+@testable import UITest
+
+final class PlayerCheckTests: XCTestCase {
+    private typealias Tuple = (ts: Double, status: PlayerStatus, position: Double)
+
+    private let kinds: [CheckKind] = [.playerStatus, .playerPosition, .playerSkipped, .playerAudio, .playerSubtitles,
+                                      .playerSubtitleText, .playerPicture, .playerLoads, .playerError, .playerNoErrors]
+
+    private let english = PlayerOption(name: "English", language: "en")
+    private let french = PlayerOption(name: "French", language: "fr")
+
+    private func window(_ tuples: [Tuple] = [], events: [PlayerEvent] = [],
+                        edit: (inout PlayerState) -> Void = { _ in }) -> PlayerWindow {
+        let samples = tuples.map { t in
+            var state = PlayerState(status: t.status, position: t.position, rate: 1, muted: false)
+            edit(&state)
+            return PlayerSample(ts: t.ts, player: 1, item: 1, state: state)
+        }
+        return PlayerWindow(from: 0, to: 100, samples: samples, events: events)
+    }
+
+    private func event(_ kind: PlayerEvent.Kind, from: Double? = nil, to: Double? = nil, domain: String? = nil,
+                       code: Int? = nil, http: Int? = nil) -> PlayerEvent {
+        PlayerEvent(ts: 1, player: 1, main: true, kind: kind, from: from, to: to, domain: domain, code: code, http: http)
+    }
+
+    private func check(_ kind: CheckKind, _ edit: (inout Check) -> Void = { _ in }) -> Check {
+        var c = Check(id: "c-00000001", kind: kind)
+        edit(&c)
+        return c
+    }
+
+    private func eval(_ c: Check, _ w: PlayerWindow) -> CheckResult { PlayerCheckEval.evaluate(c, .window(w)) }
+
+    private func valid(_ kind: CheckKind) -> Check {
+        check(kind) {
+            switch kind {
+            case .playerStatus: $0.status = .playing
+            case .playerPosition: $0.seconds = 30; $0.compare = .at
+            case .playerSkipped: $0.seconds = -10
+            case .playerAudio: $0.option = english
+            case .playerSubtitleText: $0.text = "Hello"
+            case .playerPicture: $0.number = 720; $0.compare = .atMost
+            case .playerLoads: $0.number = 0; $0.compare = .atMost
+            default: break
+            }
+        }
+    }
+
+    func testNoPlayerFailsEveryKind() {
+        for kind in kinds {
+            let c = valid(kind)
+            // The server's answer alone does not show that there was a player.
+            for w in [window(), window(events: [event(.answer, http: 200)])] {
+                let r = eval(c, w)
+                XCTAssertFalse(r.passed, "\(kind)")
+                XCTAssertEqual(r.actual, "No AVPlayer found in the app", "\(kind)")
+                XCTAssertFalse(r.expected.isEmpty, "\(kind)")
+            }
+            let outOfDate = PlayerCheckEval.evaluate(c, .outOfDate)
+            XCTAssertFalse(outOfDate.passed)
+            XCTAssertEqual(outOfDate.actual, "The probe in the app is out of date")
+            let unreadable = PlayerCheckEval.evaluate(c, .unreadable)
+            XCTAssertFalse(unreadable.passed)
+            XCTAssertEqual(unreadable.actual, "Couldn't read the player")
+        }
+    }
+
+    func testCheckEvalHandsTheReadingOn() {
+        let c = valid(.playerStatus)
+        let without = CheckEval.evaluate(c, snapshot: nil, requests: [], events: [])
+        XCTAssertEqual(without.actual, "Couldn't read the player")
+        let with = CheckEval.evaluate(c, snapshot: nil, requests: [], events: [],
+                                      player: .window(window([(0, .playing, 1), (1, .playing, 2)])))
+        XCTAssertTrue(with.passed)
+    }
+
+    func testPlayingNeedsMovement() {
+        let c = valid(.playerStatus)
+        XCTAssertTrue(eval(c, window([(10, .playing, 5.0), (11.5, .playing, 5.6)])).passed)
+        let frozen = eval(c, window([(10, .playing, 5.0), (11.5, .playing, 5.0)]))
+        XCTAssertFalse(frozen.passed)
+        XCTAssertEqual(frozen.actual, "playing, but the position is not moving")
+        XCTAssertFalse(eval(c, window([(10, .playing, 5.0)])).passed)
+        // Movement older than 1.5 s before the last sample does not count.
+        XCTAssertFalse(eval(c, window([(0, .playing, 1), (10, .playing, 5), (11, .playing, 5)])).passed)
+    }
+
+    func testStatusReadsTheLastState() {
+        let c = check(.playerStatus) { $0.status = .paused }
+        let r = eval(c, window([(0, .paused, 1), (1, .playing, 2)]))
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.expected, "paused")
+        XCTAssertEqual(r.actual, "playing")
+        XCTAssertTrue(eval(c, window([(0, .playing, 1), (1, .paused, 2)])).passed)
+    }
+
+    func testPositionAt() {
+        let c = valid(.playerPosition)
+        for p in [28.0, 30, 32] { XCTAssertTrue(eval(c, window([(0, .playing, p)])).passed, "\(p)") }
+        let late = eval(c, window([(0, .playing, 32.5)]))
+        XCTAssertFalse(late.passed)
+        XCTAssertEqual(late.expected, "position at 0:30")
+        XCTAssertEqual(late.actual, "0:32")
+        XCTAssertTrue(eval(c, window([(0, .playing, 30), (20, .playing, 50)])).passed)
+        var wide = c
+        wide.tolerance = 3
+        XCTAssertTrue(eval(wide, window([(0, .playing, 32.5)])).passed)
+    }
+
+    func testPositionAtLeast() {
+        let c = check(.playerPosition) { $0.seconds = 30; $0.compare = .atLeast }
+        XCTAssertTrue(eval(c, window([(0, .playing, 30)])).passed)
+        XCTAssertFalse(eval(c, window([(0, .playing, 40), (1, .playing, 10)])).passed)
+    }
+
+    func testSkippedAddsUpJumps() {
+        let twice = window(events: [event(.jump, from: 0, to: 10), event(.jump, from: 11, to: 21)])
+        XCTAssertTrue(eval(check(.playerSkipped) { $0.seconds = 20 }, twice).passed)
+        let back = window(events: [event(.jump, from: 0, to: 10), event(.jump, from: 11, to: 1)])
+        XCTAssertFalse(eval(check(.playerSkipped) { $0.seconds = 10 }, back).passed)
+        let played = window([(0, .playing, 0), (12, .playing, 12)])
+        let r = eval(check(.playerSkipped) { $0.seconds = 10 }, played)
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.expected, "skipped by +10 s")
+        XCTAssertEqual(r.actual, "no skip")
+        // A skip smaller than the tolerance still needs a jump.
+        XCTAssertFalse(eval(check(.playerSkipped) { $0.seconds = 1 }, played).passed)
+    }
+
+    func testAudioMatchesLanguage() {
+        func playing(_ audio: PlayerOption?, _ options: [PlayerOption]) -> PlayerWindow {
+            window([(0, .playing, 1)]) { $0.audio = audio; $0.audioOptions = options }
+        }
+        let c = valid(.playerAudio)
+        let anglais = PlayerOption(name: "Anglais", language: "en")
+        XCTAssertTrue(eval(c, playing(anglais, [anglais, french])).passed)
+        // Two options share `en`: the name decides.
+        let commentary = PlayerOption(name: "Commentary", language: "en")
+        XCTAssertFalse(eval(c, playing(commentary, [english, commentary])).passed)
+        XCTAssertTrue(eval(c, playing(english, [english, commentary])).passed)
+        let byName = check(.playerAudio) { $0.option = PlayerOption(name: "English") }
+        XCTAssertTrue(eval(byName, playing(PlayerOption(name: "English"), [])).passed)
+        XCTAssertFalse(eval(byName, playing(PlayerOption(name: "Anglais"), [])).passed)
+        let r = eval(c, playing(french, [english, french]))
+        XCTAssertEqual(r.expected, "audio English")
+        XCTAssertEqual(r.actual, "French (available: English, French)")
+    }
+
+    func testSubtitles() {
+        func playing(_ subtitle: PlayerOption?) -> PlayerWindow {
+            window([(0, .playing, 1)]) { $0.subtitle = subtitle; $0.subtitleOptions = [english, french] }
+        }
+        let off = check(.playerSubtitles)
+        XCTAssertTrue(eval(off, playing(nil)).passed)
+        XCTAssertFalse(eval(off, playing(english)).passed)
+        let on = check(.playerSubtitles) { $0.option = english }
+        XCTAssertTrue(eval(on, playing(english)).passed)
+        let r = eval(on, playing(nil))
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.expected, "subtitles English")
+        XCTAssertEqual(r.actual, "off (available: English, French)")
+    }
+
+    func testSubtitleTextLooksAtTheWholeWindow() {
+        var w = window([(0, .playing, 1), (1, .playing, 2)])
+        w.samples[0].state.subtitleText = "Oh, hello there"
+        let c = check(.playerSubtitleText) { $0.text = "hello" }
+        XCTAssertTrue(eval(c, w).passed)
+        let r = eval(check(.playerSubtitleText) { $0.text = "bye" }, w)
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.actual, "\"Oh, hello there\"")
+        XCTAssertEqual(eval(c, window([(0, .playing, 1)])).actual, "no subtitle shown")
+    }
+
+    func testPicture() {
+        func playing(_ height: Int?) -> PlayerWindow { window([(0, .playing, 1)]) { $0.videoHeight = height } }
+        let atMost = check(.playerPicture) { $0.number = 720; $0.compare = .atMost }
+        XCTAssertTrue(eval(atMost, playing(720)).passed)
+        XCTAssertFalse(eval(atMost, playing(1080)).passed)
+        XCTAssertFalse(eval(atMost, playing(nil)).passed)
+        let atLeast = check(.playerPicture) { $0.number = 720; $0.compare = .atLeast }
+        XCTAssertTrue(eval(atLeast, playing(1080)).passed)
+        let r = eval(atLeast, playing(480))
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.expected, "picture at least 720 lines")
+        XCTAssertEqual(r.actual, "480 lines")
+    }
+
+    func testLoads() {
+        let w = window(events: [event(.load), event(.load), event(.load)])
+        func passed(_ compare: CheckCompare, _ n: Int) -> Bool {
+            eval(check(.playerLoads) { $0.number = n; $0.compare = compare }, w).passed
+        }
+        XCTAssertEqual([2, 3, 4].map { passed(.exactly, $0) }, [false, true, false])
+        XCTAssertEqual([2, 3, 4].map { passed(.atLeast, $0) }, [true, true, false])
+        XCTAssertEqual([2, 3, 4].map { passed(.atMost, $0) }, [false, true, true])
+        let r = eval(check(.playerLoads) { $0.number = 1; $0.compare = .exactly }, w)
+        XCTAssertEqual(r.expected, "exactly 1 load")
+        XCTAssertEqual(r.actual, "3 loads")
+    }
+
+    func testErrorMatchesCodeOrHTTP() {
+        let c404 = check(.playerError) { $0.code = 404 }
+        XCTAssertTrue(eval(c404, window(events: [event(.error, http: 404)])).passed)
+        XCTAssertTrue(eval(c404, window(events: [event(.error, code: 404)])).passed)
+        let other = eval(c404, window(events: [event(.error, domain: "NSURLErrorDomain", code: -1100)]))
+        XCTAssertFalse(other.passed)
+        XCTAssertEqual(other.actual, "NSURLErrorDomain -1100")
+        let any = check(.playerError)
+        XCTAssertTrue(eval(any, window(events: [event(.error, code: -1)])).passed)
+        let none = eval(any, window([(0, .playing, 1)]))
+        XCTAssertFalse(none.passed)
+        XCTAssertEqual(none.expected, "player error")
+        XCTAssertEqual(none.actual, "no error (playing)")
+    }
+
+    func testNoErrors() {
+        let c = check(.playerNoErrors)
+        XCTAssertTrue(eval(c, window([(0, .playing, 1)])).passed)
+        let r = eval(c, window([(0, .playing, 1)], events: [event(.error, http: 500), event(.stall)]))
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.actual, "HTTP 500, stall")
+    }
+
+    func testErrorAfterThePlayerIsGone() {
+        let w = window(events: [event(.load), event(.error, http: 404)])
+        XCTAssertTrue(eval(check(.playerError), w).passed)
+        XCTAssertTrue(eval(check(.playerLoads) { $0.number = 1; $0.compare = .exactly }, w).passed)
+        let r = eval(valid(.playerStatus), w)
+        XCTAssertFalse(r.passed)
+        XCTAssertEqual(r.actual, "No player now")
+        for kind in [CheckKind.playerAudio, .playerSubtitles, .playerPicture] {
+            XCTAssertEqual(eval(valid(kind), w).actual, "No player now", "\(kind)")
+        }
+        XCTAssertEqual(eval(check(.playerPosition) { $0.seconds = 0; $0.compare = .atLeast }, w).actual,
+                       "No player now")
+    }
+
+    func testAtEndAndSticks() {
+        let compares: [CheckCompare?] = [nil, .at, .atLeast, .atMost, .exactly]
+        let others: [CheckKind] = [.textIs, .textContains, .visible, .focusIs, .apiCalled, .noApiErrors, .eventSent,
+                                   .apiMatchesRecording]
+        for kind in kinds + others {
+            for compare in compares {
+                let c = check(kind) { $0.compare = compare }
+                let atEnd = kind == .playerNoErrors
+                    || (kind == .playerLoads && (compare == .exactly || compare == .atMost))
+                let sticks = kind == .playerSkipped || kind == .playerSubtitleText || kind == .playerError
+                    || (kind == .playerPosition && compare == .at) || (kind == .playerLoads && compare == .atLeast)
+                XCTAssertEqual(c.isAtEnd, atEnd, "\(kind) \(String(describing: compare))")
+                XCTAssertEqual(c.sticks, sticks, "\(kind) \(String(describing: compare))")
+                XCTAssertEqual(c.isPlayer, kinds.contains(kind), "\(kind)")
+            }
+        }
+    }
+
+    func testValidation() {
+        let invalid: [CheckKind: (inout Check) -> Void] = [
+            .playerStatus: { $0.status = .buffering },
+            .playerPosition: { $0.seconds = -1 },
+            .playerSkipped: { $0.seconds = 0 },
+            .playerAudio: { $0.option = nil },
+            .playerSubtitleText: { $0.text = "" },
+            .playerPicture: { $0.number = 0 },
+            .playerLoads: { $0.number = -1 },
+        ]
+        for kind in kinds {
+            XCTAssertNil(valid(kind).validationError, "\(kind)")
+            guard let breakIt = invalid[kind] else { continue }
+            var c = valid(kind)
+            breakIt(&c)
+            XCTAssertNotNil(c.validationError, "\(kind)")
+        }
+        // Every subtitle choice is valid (nil = off) and so is any code; neither has an invalid case of its own.
+        XCTAssertNil(check(.playerSubtitles) { $0.option = english }.validationError)
+        XCTAssertNil(check(.playerError) { $0.code = 404 }.validationError)
+
+        func error(_ kind: CheckKind, _ edit: (inout Check) -> Void) -> String? {
+            var c = valid(kind)
+            edit(&c)
+            return c.validationError
+        }
+        XCTAssertNotNil(error(.playerStatus) { $0.status = nil })
+        XCTAssertNotNil(error(.playerPosition) { $0.compare = .exactly })
+        XCTAssertNotNil(error(.playerPosition) { $0.seconds = nil })
+        XCTAssertNotNil(error(.playerSkipped) { $0.seconds = nil })
+        XCTAssertNotNil(error(.playerPicture) { $0.compare = .exactly })
+        XCTAssertNotNil(error(.playerLoads) { $0.number = nil })
+        XCTAssertNotNil(error(.playerLoads) { $0.compare = .at })
+        XCTAssertNotNil(error(.playerPosition) { $0.tolerance = -1 })
+        XCTAssertNil(error(.playerPosition) { $0.tolerance = 0 })
+        XCTAssertNil(error(.playerStatus) { $0.within = 1 })
+        XCTAssertNil(error(.playerStatus) { $0.within = 600 })
+        XCTAssertNotNil(error(.playerStatus) { $0.within = 0 })
+        XCTAssertNotNil(error(.playerStatus) { $0.within = 601 })
+    }
+
+    func testDescribe() {
+        XCTAssertEqual(valid(.playerStatus).describe, "Player is playing")
+        XCTAssertEqual(valid(.playerPosition).describe, "Position is at 0:30")
+        XCTAssertEqual(valid(.playerSkipped).describe, "Skipped by -10 s")
+        XCTAssertEqual(valid(.playerAudio).describe, "Audio is English")
+        XCTAssertEqual(valid(.playerSubtitles).describe, "Subtitles are off")
+        XCTAssertEqual(valid(.playerSubtitleText).describe, "Subtitle text contains \"Hello\"")
+        XCTAssertEqual(valid(.playerPicture).describe, "Picture is at most 720 lines")
+        XCTAssertEqual(valid(.playerLoads).describe, "Stream loads at most 0 times")
+        XCTAssertEqual(valid(.playerError).describe, "Player error")
+        XCTAssertEqual(check(.playerError) { $0.code = 404 }.describe, "Player error 404")
+        XCTAssertEqual(valid(.playerNoErrors).describe, "No player errors or stalls")
+    }
+
+    func testOldCheckDecodes() throws {
+        let json = #"{"id":"c-00000001","kind":"textIs","onFocus":false,"text":"Play"}"#
+        let c = try JSONDecoder().decode(Check.self, from: Data(json.utf8))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        XCTAssertEqual(String(decoding: try encoder.encode(c), as: UTF8.self), json)
+    }
+
+    func testNewFieldsRoundTrip() throws {
+        let c = check(.playerAudio) {
+            $0.status = .paused; $0.seconds = 1.5; $0.tolerance = 3; $0.number = 4; $0.compare = .atLeast
+            $0.option = english; $0.code = 404; $0.within = 60
+        }
+        XCTAssertEqual(try JSONDecoder().decode(Check.self, from: JSONEncoder().encode(c)), c)
+    }
+}

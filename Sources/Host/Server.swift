@@ -167,7 +167,7 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
     }
 }
 
-/// Gives every check without an id one (`c-` + 8 hex) and rejects an `apiCalled` check with no API.
+/// Gives every check without an id one (`c-` + 8 hex) and rejects a check that cannot run.
 func prepareChecks(_ t: inout UITestCase) throws {
     func prepare(_ checks: inout [Check]) throws {
         for j in checks.indices {
@@ -178,6 +178,7 @@ func prepareChecks(_ t: inout UITestCase) throws {
             if c.kind == .apiCalled, c.api?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
                 throw HTTPError(.badRequest, message: "Specify the API to check")
             }
+            if let invalid = c.validationError { throw HTTPError(.badRequest, message: invalid) }
         }
     }
     try prepare(&t.launchChecks)
