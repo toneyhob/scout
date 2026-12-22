@@ -78,12 +78,23 @@ private struct NoDriver: ReplayDriver {
 
 /// When the checks that can only be judged once a step is over (`Check.isAtEnd`) get their result.
 private enum AtEnd {
-    /// Just before the next press, except those with a `within`.
+    /// Just before the next press; those with a `within` at that time.
     case beforeNextPress
     /// At their limit: no press follows.
     case atLimit
-    /// Without waiting: the last step of a lead-in, which recording follows.
-    case atOnce
+    /// Just before the next press, `within` or not: a lead-in never waits for them.
+    case leadIn
+    /// Once the step's other checks are done: the last step of a lead-in, which recording follows.
+    case leadInEnd
+
+    /// Whether the checks of the step wait for the limit of this one.
+    func waits(for c: Check) -> Bool {
+        switch self {
+        case .beforeNextPress: return c.within != nil
+        case .atLimit: return true
+        case .leadIn, .leadInEnd: return false
+        }
+    }
 }
 
 private struct ChecksDone {
@@ -94,7 +105,7 @@ private struct ChecksDone {
     var waited: Bool
     /// The last one read; nil when the last poll read none.
     var snapshot: AXSnapshot??
-    /// A stop cut the wait short; the checks still open have no result.
+    /// A stop came first; the checks still open have no result.
     var stopped: Bool
 
     var failed: Bool { results.contains { $0?.passed == false } }
@@ -306,7 +317,8 @@ actor Runner {
         let launchImage = save ? runImage(run, test, stepId: LaunchScreen.id) : nil
         let launchPrev = save ? prevImage(run, test, stepId: LaunchScreen.id) : nil
         let launched = await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: launchImage, prev: launchPrev,
-                                                  after: now(), deadline: now() + s.launchTimeout, settings: s)
+                                                  after: now(), deadline: now() + s.launchTimeout, settings: s,
+                                                  isStopped: isStopped)
         var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
                                settled: launched.settled, settleReason: launched.reason)
         update { $0.phase = .playing }
@@ -317,11 +329,11 @@ actor Runner {
         if !test.launchChecks.isEmpty, leadSteps != 0 {
             let done = await runChecks(test.launchChecks, test: test, recorded: baseline.launch, udid: udid,
                                        since: launchFrom, settings: s, background: baseline.background,
-                                       atEnd: steps.isEmpty ? .atLimit : .beforeNextPress, isStopped: isStopped)
+                                       atEnd: steps.isEmpty ? .atLimit : save ? .beforeNextPress : .leadIn, isStopped: isStopped)
             // As for steps, the strict check and the diff both look at the calls until the checks ended.
             launch.settledAt = now()
             if done.waited, !done.stopped {
-                let again = await settle(run, test, stepId: save ? LaunchScreen.id : nil, afterPress: true, udid: udid, settings: s)
+                let again = await settle(run, test, stepId: save ? LaunchScreen.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped)
                 if again.image { launch.screenshot = true }
                 launch.settled = again.settled
                 launch.settleReason = again.reason
@@ -390,10 +402,10 @@ actor Runner {
         }
         /// Ends the play before the press of step `i`.
         func stop(before i: Int) async -> RunStatus {
-            if let d = deferred {
-                run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s).settled
-                await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
-            }
+            // The deferred step keeps the frame of its own settle.
+            if let d = deferred { await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid) }
+            // A step with a check nobody judged did not pass.
+            if let b = pending?.bucket { run.steps[b].status = .skipped }
             await close(at: now())
             skip(&run, from: i, onUpdate: onUpdate)
             return .stopped
@@ -409,12 +421,12 @@ actor Runner {
             var pendingFailed = false
             var checksStopped = false
             let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
-                                        settle: { await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s) },
+                                        settle: { await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped) },
                                         focusReady: { focusSnapshot in
                 if let d = deferred {
                     let t = now()
                     // The step's own settle decided settled/reason; this only refreshes its image.
-                    run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s).settled
+                    run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s, isStopped: isStopped).settled
                     // The focus check just read the screen this image shows.
                     await saveSnapshot(run, test, stepId: steps[d].id, read: .some(focusSnapshot), udid: udid)
                     deferred = nil
@@ -422,7 +434,6 @@ actor Runner {
                 }
             }, beforePress: {
                 guard pending != nil else { return true }
-                if await isStopped() { return false }
                 let t = now()
                 pendingFailed = !(await judgePending())
                 flushTime += now() - t
@@ -446,13 +457,13 @@ actor Runner {
                     let last = i == steps.count - 1
                     let done = await runChecks(step.checks, test: test, recorded: baseline.steps[step.id], udid: udid,
                                                since: pressed, settings: s, background: baseline.background,
-                                               atEnd: !last ? .beforeNextPress : capture ? .atLimit : .atOnce,
+                                               atEnd: capture ? (last ? .atLimit : .beforeNextPress) : last ? .leadInEnd : .leadIn,
                                                isStopped: isStopped)
                     // The strict check and the diff both look at the calls until the checks ended.
                     let checksEnd = now()
                     result.settledAt = checksEnd
                     if done.waited, !done.stopped {
-                        let again = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s)
+                        let again = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped)
                         if again.image { result.screenshot = true }
                         // The frame after the checks is the step's screen: its settle decides.
                         result.settled = again.settled
@@ -484,7 +495,7 @@ actor Runner {
                 if capture, result.settledAt == nil, let d = deferred {
                     // This step's focus check or press failed before it pressed: the screen it failed on is the
                     // deferred step's own screen. That step keeps it; this step shows a copy, never compared.
-                    let own = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s)
+                    let own = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s, isStopped: isStopped)
                     run.steps[d].frameSettled = own.settled
                     let shown = await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
                     result.screenshot = own.image && copyImage(run, test, from: steps[d].id, to: step.id)
@@ -495,7 +506,7 @@ actor Runner {
                     // A failed focus check or press has not settled yet: take the screen it failed on. That screen is
                     // the one before the press, not this step's, so it is never compared or made a baseline.
                     if capture, result.settledAt == nil {
-                        result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s).image
+                        result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s, isStopped: isStopped).image
                         if result.screenshot { result.frameCopied = true }
                     }
                     let shown = capture ? await saveSnapshot(run, test, stepId: step.id, read: checkSnapshot, udid: udid) : nil
@@ -524,7 +535,8 @@ actor Runner {
             }
         }
         await close(at: now())
-        return .passed
+        // A stop may have cut the last step's settle short.
+        return await isStopped() ? .stopped : .passed
     }
 
     /// Gives one window's requests and events, data misses and API diff to its step, or to the launch when `bucket` is nil.
@@ -535,9 +547,11 @@ actor Runner {
         let dataMisses = misses(activity.requests, settings: settings)
         var player: PlayerState?
         var playerEvents: [PlayerEvent]?
-        if case .window(let w) = await signals.playerReading(udid: run.udid, bundleId: run.bundleId, from: from, to: to) {
+        switch await signals.playerReading(udid: run.udid, bundleId: run.bundleId, from: from, to: to) {
+        case .window(let w), .unreadable(let w?):
             player = w.state
             playerEvents = w.events.isEmpty ? nil : w.events
+        case .outOfDate, .unreadable(nil): break
         }
         if let b = bucket {
             run.steps[b].player = player
@@ -580,13 +594,14 @@ actor Runner {
 
     /// Settles the screen now, with a `stepTimeout` deadline. The frame goes to the run image of `stepId`
     /// (nil: no image). `afterPress` is false for a settle with no press before it: then only the focus-quiet rule applies.
+    /// A stop ends it early.
     private func settle(_ run: TestRun, _ test: UITestCase, stepId: String?, afterPress: Bool = false, udid: String,
-                        settings s: TestSettings) async -> SettleResult {
+                        settings s: TestSettings, isStopped: @Sendable () async -> Bool) async -> SettleResult {
         let url = stepId.flatMap { runImage(run, test, stepId: $0) }
         let prev = stepId.flatMap { prevImage(run, test, stepId: $0) }
         let t = now()
         return await settler.settledFrame(udid: udid, bundleId: test.bundleId, to: url, prev: prev, after: afterPress ? t : 0,
-                                          deadline: t + s.stepTimeout, settings: s)
+                                          deadline: t + s.stepTimeout, settings: s, isStopped: isStopped)
     }
 
     /// Where the frame before the kept one of `stepId` goes when the screen did not settle.
@@ -645,14 +660,13 @@ actor Runner {
                            isStopped: @Sendable () async -> Bool) async -> ChecksDone {
         let start = now()
         func limit(_ c: Check) -> Double {
-            let limit = c.within.map { since + $0 } ?? start + s.focusRecheck
-            return c.isAtEnd && atEnd == .atOnce ? min(limit, start) : limit
+            c.within.map { since + $0 } ?? start + s.focusRecheck
         }
         var done = ChecksDone(results: Array(repeating: nil, count: checks.count), activity: ([], []), waited: false,
                               snapshot: nil, stopped: false)
         var open = checks.indices.filter {
             let c = checks[$0]
-            return c.kind != .noApiErrors && !(c.isAtEnd && c.within == nil && atEnd == .beforeNextPress)
+            return c.kind != .noApiErrors && (!c.isAtEnd || atEnd.waits(for: c))
         }
         if open.isEmpty { done.activity = await signals.stepActivity(udid: udid, from: since, to: now()) }
         while !open.isEmpty {
@@ -665,9 +679,10 @@ actor Runner {
             }
             let at = now()
             done.activity = await signals.stepActivity(udid: udid, from: since, to: at)
-            var player = PlayerReading.unreadable
+            var player = PlayerReading.unreadable(known: nil)
             if open.contains(where: { checks[$0].isPlayer }) {
-                player = await signals.playerReading(udid: udid, bundleId: test.bundleId, from: since, to: at)
+                let due = open.contains { checks[$0].isAtEnd && at >= limit(checks[$0]) }
+                player = await readPlayer(udid: udid, bundleId: test.bundleId, from: since, to: at, again: due)
             }
             // Waiting does not update the probe.
             var outOfDate = false
@@ -705,17 +720,32 @@ actor Runner {
             done.results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: done.activity.requests,
                                                  events: done.activity.events, baseline: recorded, background: background)
         }
-        // After a failure no press follows to judge the rest before.
-        if done.failed, done.results.contains(where: { $0 == nil }) {
+        // After a failure, and at the end of a lead-in, no press follows to judge the rest before.
+        if done.failed || atEnd == .leadInEnd, done.results.contains(where: { $0 == nil }) {
+            if await isStopped() {
+                done.stopped = true
+                return done
+            }
             await judge(checks, into: &done.results, since: since, udid: udid, bundleId: test.bundleId)
         }
         return done
     }
 
-    /// Judges the at-end checks that have no result yet, over the time from `since` to now.
+    /// What the player did in a window. An at-end check is judged on one reading, so for it (`again`) a missed answer
+    /// is asked for once more.
+    private func readPlayer(udid: String, bundleId: String, from: Double, to: Double, again: Bool) async -> PlayerReading {
+        let reading = await signals.playerReading(udid: udid, bundleId: bundleId, from: from, to: to)
+        guard again, case .unreadable = reading else { return reading }
+        return await signals.playerReading(udid: udid, bundleId: bundleId, from: from, to: to)
+    }
+
+    /// Judges the at-end checks that have no result yet, over the time from `since` to now, or to their `within`.
     private func judge(_ checks: [Check], into results: inout [CheckResult?], since: Double, udid: String, bundleId: String) async {
-        let reading = await signals.playerReading(udid: udid, bundleId: bundleId, from: since, to: now())
-        for j in checks.indices where results[j] == nil { results[j] = PlayerCheckEval.evaluate(checks[j], reading) }
+        let reading = await readPlayer(udid: udid, bundleId: bundleId, from: since, to: now(), again: true)
+        for j in checks.indices where results[j] == nil {
+            let own = checks[j].within.map { reading.cut(at: since + $0) } ?? reading
+            results[j] = PlayerCheckEval.evaluate(checks[j], own)
+        }
     }
 
     /// Focus check, select gap, press and settle. A failure is left in `result.error`.
@@ -741,25 +771,29 @@ actor Runner {
                 snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 actual = snap.flatMap { sn in sn.focus.map { AXMatch.target(forFocus: $0, in: sn.nodes) } }
                 if let actual, target.sameElement(as: actual) { await focusReady(snap); break }
+                if await isStopped() { return nil }
                 if now() >= deadline {
                     result.error = snap == nil ? "Couldn't read the screen" : "Focus isn't on the recorded element"
                     result.expected = target.describe
                     result.actual = actual?.describe ?? "Nothing is focused"
                     return nil
                 }
-                if await isStopped() { return nil }
                 try? await sleep(.milliseconds(300))
             }
         }
+        if await isStopped() { return nil }
         guard await beforePress() else { return nil }
 
         if key == .select, let last = await signals.lastFocusChange(udid: udid) {
             // A loop rather than one sleep: the injected clock decides when the gap has passed.
             while now() - last < s.selectGap {
-                try? await sleep(.seconds(s.selectGap - (now() - last)))
+                if await isStopped() { return nil }
+                try? await sleep(.seconds(min(s.selectGap - (now() - last), 0.3)))
             }
         }
 
+        // Nothing is waited for between this and the press.
+        if await isStopped() { return nil }
         let pressed = now()
         do {
             _ = try await driver.press(key)

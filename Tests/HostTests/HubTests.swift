@@ -315,6 +315,55 @@ final class HubTests: XCTestCase {
         _ = stream
     }
 
+    private func known(_ hub: Hub, from: Double = 0, to: Double = 100) async -> PlayerWindow? {
+        guard case .unreadable(let known) = await hub.playerReading(udid: "U", bundleId: "b", from: from, to: to) else {
+            XCTFail("readable")
+            return nil
+        }
+        return known
+    }
+
+    /// The app hangs, then is gone: what it had said before is kept.
+    func testAnUnansweredReadingHasWhatWasHeard() async throws {
+        let hub = Hub(logPath: nil, playerTimeout: .milliseconds(100))
+        let (conn, stream) = await connect(hub, extra: #","player":1,"pid":7"#)
+        var commands = stream.makeAsyncIterator()
+        await load(hub, conn, ts: 9)
+        _ = try await read(hub, conn, &commands, samples: oneSample)
+        await hub.playerAnswer(udid: "U", name: "example.com/a.m3u8", status: 200, ts: 9.5)
+
+        for gone in [false, true] {
+            if gone { await hub.probeDisconnected(conn) }
+            let heard = await known(hub, from: 8, to: 11)
+            XCTAssertEqual(heard?.events.map(\.kind), [.load, .answer])
+            XCTAssertEqual(heard?.state?.position, 4)
+            // Only what falls inside the time asked about.
+            let later = await known(hub, from: 10.5, to: 11)
+            XCTAssertEqual(later?.events, [])
+            XCTAssertNil(later?.state)
+        }
+        _ = stream
+    }
+
+    func testAnUnansweredReadingHasNothingOfAnEarlierProcess() async {
+        let hub = Hub(logPath: nil, playerTimeout: .milliseconds(50))
+        let nothing = await known(hub)
+        XCTAssertNil(nothing)
+        let (old, _) = await connect(hub, extra: #","player":1,"pid":7"#)
+        await load(hub, old, ts: 2)
+        await hub.playerAnswer(udid: "U", name: "example.com/old.m3u8", status: 200, ts: 1)
+        let (new, stream) = await connect(hub, extra: #","player":1,"pid":8"#)
+        await load(hub, new, ts: 4)
+        await load(hub, old, ts: 5)
+        var heard = await known(hub)
+        XCTAssertEqual(heard?.events.map(\.ts), [4])
+        await hub.probeDisconnected(new)
+        await hub.probeDisconnected(old)
+        heard = await known(hub)
+        XCTAssertEqual(heard?.events.map(\.ts), [4])
+        _ = stream
+    }
+
     func testNewProcessClearsTheLog() async throws {
         let hub = Hub(logPath: nil, playerTimeout: .seconds(5))
         // With no earlier process, every answer is kept.

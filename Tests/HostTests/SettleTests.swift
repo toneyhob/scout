@@ -126,6 +126,25 @@ final class SettleTests: XCTestCase {
         XCTAssertEqual(r.reason, .appBusy); XCTAssertEqual(shots.calls, 1); XCTAssertTrue(r.image)
     }
 
+    /// Busy, and between two frames.
+    func testStopEndsTheSettle() async {
+        for busy in [true, false] {
+            let time = FakeTime(), start = time.now
+            signals.set(inFlight: busy ? 1 : 0)
+            shots = FrameShots(frames: [1])
+            let settler = Settler(signals: signals, shots: shots, now: { time.now }, match: { _, _ in true },
+                                  sleep: { await time.sleep($0) })
+            var settings = s
+            settings.stableFor = 2
+            let r = await settler.settledFrame(udid: "U", bundleId: "b", to: url, after: start, deadline: start + 30,
+                                               settings: settings, isStopped: { time.now >= start + 0.5 })
+            XCTAssertFalse(r.settled)
+            XCTAssertTrue(r.image)
+            XCTAssertEqual(shots.calls, 1)
+            XCTAssertLessThan(time.now - start, 0.9)
+        }
+    }
+
     func testIdleQuestionCarriesWaitIgnore() async {
         let settler = Settler(signals: signals, shots: FrameShots(frames: [1]), match: { _, _ in true })
         var settings = s

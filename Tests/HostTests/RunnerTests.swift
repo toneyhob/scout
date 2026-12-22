@@ -63,14 +63,18 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     private var _player: PlayerLog? = PlayerLog()
     var noWindow: PlayerReading { get { lock.withLock { _noWindow } } set { lock.withLock { _noWindow = newValue } } }
     private var _noWindow = PlayerReading.outOfDate
+    /// Can answer a reading in place of the window it is given. Set before playing.
+    var onReading: (@Sendable (PlayerWindow) -> PlayerReading?)?
     /// Every `playerReading` window, in order.
     var playerWindows: [(from: Double, to: Double)] { lock.withLock { _playerWindows } }
     private var _playerWindows: [(from: Double, to: Double)] = []
     func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
-        lock.withLock {
+        let window = lock.withLock {
             _playerWindows.append((from, to))
-            return _player.map { .window($0.window(from: from, to: to)) } ?? _noWindow
+            return _player?.window(from: from, to: to)
         }
+        guard let window else { return noWindow }
+        return onReading?(window) ?? .window(window)
     }
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }

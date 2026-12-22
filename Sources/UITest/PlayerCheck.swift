@@ -4,7 +4,8 @@ import Foundation
 public enum PlayerReading: Sendable {
     case window(PlayerWindow)
     case outOfDate
-    case unreadable
+    /// The app did not answer; `known` is what had been heard of the time asked about.
+    case unreadable(known: PlayerWindow?)
 }
 
 public enum PlayerCheckEval {

@@ -178,7 +178,7 @@ public enum CheckEval {
 
     public static func evaluate(_ c: Check, snapshot: AXSnapshot?, requests: [RunRequest], events: [RunEvent],
                                 baseline: StepBaseline? = nil, background: Set<String> = [],
-                                player: PlayerReading = .unreadable) -> CheckResult {
+                                player: PlayerReading = .unreadable(known: nil)) -> CheckResult {
         func result(_ passed: Bool, _ expected: String, _ actual: String) -> CheckResult {
             CheckResult(checkId: c.id, passed: passed, expected: expected, actual: actual)
         }

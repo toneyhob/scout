@@ -63,8 +63,10 @@ struct Settler: Sendable {
     /// Settles the screen of `bundleId` on `udid`. The last frame is left at `url` (when given), also
     /// when the step did not settle by `deadline` or the task was cancelled. A step that did not settle also
     /// leaves the frame taken before it at `prev` (when given); a settled one leaves nothing there.
+    /// `isStopped` ends the wait early, as a step that did not settle; at most one frame is taken after it.
     func settledFrame(udid: String, bundleId: String, to url: URL?, prev: URL? = nil, after: Double, deadline: Double,
-                      settings: TestSettings, busyFrames: Bool = false) async -> SettleResult {
+                      settings: TestSettings, busyFrames: Bool = false,
+                      isStopped: @Sendable () async -> Bool = { false }) async -> SettleResult {
         let fm = FileManager.default
         let scratch = fm.temporaryDirectory.appendingPathComponent("scout-settle-\(UUID().uuidString)")
         try? fm.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -80,7 +82,11 @@ struct Settler: Sendable {
         var wasBusy = false
         var gateClearedAt = 0.0
 
+        var stopped = false
+
         while !Task.isCancelled, now() < deadline {
+            stopped = await isStopped()
+            if stopped { break }
             guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
                 wasBusy = true
                 // Recording: a press can end the wait at any moment, so keep a recent frame while the app is busy.
@@ -99,9 +105,13 @@ struct Settler: Sendable {
             if wasBusy { gateClearedAt = now(); wasBusy = false }
             cleared = true
             if let last {
-                let wait = max(last.at, gateClearedAt) + settings.stableFor - now()
-                if wait > 0 { try? await sleep(.seconds(min(wait, max(deadline - now(), 0)))) }
-                if Task.isCancelled || now() >= deadline { break }
+                let next = min(max(last.at, gateClearedAt) + settings.stableFor, deadline)
+                while !Task.isCancelled, !stopped, now() < next {
+                    // In parts, so a stop does not wait for the whole of a long `stableFor`.
+                    try? await sleep(.seconds(min(next - now(), 0.3)))
+                    stopped = await isStopped()
+                }
+                if stopped || Task.isCancelled || now() >= deadline { break }
                 guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
                     wasBusy = true
                     try? await sleep(Self.poll)
@@ -128,7 +138,7 @@ struct Settler: Sendable {
         if url != nil, last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
         // One frame is no comparison; take a second at once, without the `stableFor` wait. Not after a cancel:
         // recording cancels when QA presses the next button, and a frame taken now would show the next screen.
-        if prev != nil, url != nil, settledAt == nil, older == nil, !Task.isCancelled, let only = last {
+        if prev != nil, url != nil, settledAt == nil, older == nil, !Task.isCancelled, !stopped, let only = last {
             let slot = 1 - only.slot
             if await capture(udid: udid, to: slots[slot]) {
                 older = only.slot

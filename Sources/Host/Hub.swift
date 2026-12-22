@@ -397,9 +397,12 @@ actor Hub {
         if extra > 0 { playerAnswers[udid]!.removeFirst(extra) }
     }
 
-    /// Asks the app for its samples, then returns what the log holds for the time asked about.
+    /// Asks the app for its samples, then returns what the log holds for the time asked about. An app that is gone or
+    /// does not answer is `.unreadable`, with what its process had sent before.
     func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
-        guard let probe = replayProbe(udid: udid, bundleId: bundleId) else { return .unreadable }
+        guard let probe = replayProbe(udid: udid, bundleId: bundleId) else {
+            return .unreadable(known: playerKnown(udid: udid, key: "\(udid)|\(bundleId)", from: from, to: to))
+        }
         guard probe.player else { return .outOfDate }
         let key = Self.appKey(probe)
         let reqId = UUID().uuidString
@@ -416,10 +419,25 @@ actor Hub {
                 self.playerTimedOut(reqId)
             }
         }
-        guard answered, let app = playerApps[key] else { return .unreadable }
+        guard answered, let app = playerApps[key] else {
+            return .unreadable(known: playerKnown(udid: udid, key: key, from: from, to: to))
+        }
+        return .window(playerWindow(app, udid: udid, from: from, to: to))
+    }
+
+    private func playerWindow(_ app: PlayerApp, udid: String, from: Double, to: Double) -> PlayerWindow {
         var log = app.log
         for answer in playerAnswers[udid] ?? [] where answer.ts > app.answersAfter { log.add(event: answer) }
-        return .window(log.window(from: from, to: to))
+        return log.window(from: from, to: to)
+    }
+
+    /// What the app's newest process had sent about the time asked. A sample from before it says nothing here:
+    /// the app may have gone since.
+    private func playerKnown(udid: String, key: String, from: Double, to: Double) -> PlayerWindow? {
+        guard let app = playerApps[key] else { return nil }
+        var window = playerWindow(app, udid: udid, from: from, to: to)
+        window.samples.removeAll { $0.ts < from }
+        return window
     }
 
     private func playerTimedOut(_ reqId: String) {

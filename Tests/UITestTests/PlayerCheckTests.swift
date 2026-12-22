@@ -78,7 +78,7 @@ final class PlayerCheckTests: XCTestCase {
             let outOfDate = PlayerCheckEval.evaluate(c, .outOfDate)
             XCTAssertFalse(outOfDate.passed)
             XCTAssertEqual(outOfDate.actual, "The probe in the app is out of date")
-            let unreadable = PlayerCheckEval.evaluate(c, .unreadable)
+            let unreadable = PlayerCheckEval.evaluate(c, .unreadable(known: PlayerWindow(from: 0, to: 1)))
             XCTAssertFalse(unreadable.passed)
             XCTAssertEqual(unreadable.actual, "Couldn't read the player")
         }
