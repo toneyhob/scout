@@ -1350,6 +1350,7 @@ extension RecorderTests {
         let launch = try launchScreenOf()
         XCTAssertEqual(launch.playerEvents?.map(\.kind), [.load])
         XCTAssertEqual(launch.player?.position, 2)
+        XCTAssertEqual(launch.launchedAt, 100)
     }
 
     /// The probe keeps only so much, so the opening screen is read at the first press, not at Stop.
@@ -1482,6 +1483,8 @@ extension RecorderTests {
         XCTAssertEqual(try launchScreenOf().playerEvents?.map(\.kind), [.load])
         XCTAssertEqual(try launchScreenOf().player?.position, 1)
         XCTAssertEqual(try screenOf(saved.steps[0].id).playerEvents?.map(\.kind), [.jump])
+        XCTAssertEqual(try launchScreenOf().launchedAt, 100)
+        XCTAssertNil(try screenOf(saved.steps[0].id).launchedAt)
     }
 
 

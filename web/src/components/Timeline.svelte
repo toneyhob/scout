@@ -49,6 +49,9 @@
   const mismatch = $derived(!!shown && (shown.device !== test.device || shown.osVersion !== test.osVersion))
   const checkById = $derived(new Map<string, Check>([...test.launchChecks, ...test.steps.flatMap((x) => x.checks ?? [])].map((c) => [c.id, c])))
 
+  // Follows everything that decides which recorded screens are on show.
+  $effect(() => u.readPlayers())
+
   const opening = $derived(openingRow(test))
   const ready = $derived(live ? null : readiness(test, u.baselines, shown))
   /** The screens still missing a baseline, named as the timeline numbers them; the first five, then "…". */
@@ -313,14 +316,13 @@
 {/snippet}
 
 <!-- The shown run's player, or the recording's when no run is shown. -->
-{#snippet playerRow(stepId: string, result: RunStep | RunLaunch | undefined, hasRecording: boolean)}
-  {#if shown}
-    <PlayerEvents player={result?.player} events={result?.playerEvents} />
-  {:else if hasRecording}
-    {#key `${test.id} ${u.images}`}
-      <PlayerEvents recorded={{ bundleId: test.bundleId, testId: test.id, stepId }} />
-    {/key}
-  {/if}
+{#snippet playerRow(stepId: string, result: RunStep | RunLaunch | undefined, from: number | undefined)}
+  {@const data = shown ? result : u.players[stepId]}
+  <!-- The opening row stays when another test opens; its list does not. -->
+  {#key test.id}
+    <PlayerEvents player={data?.player} events={data?.playerEvents} {from} since={stepId === LAUNCH_ID ? 'launch' : 'press'}
+                  failed={!shown && u.players[stepId]?.failed} />
+  {/key}
 {/snippet}
 
 <div class="tl">
@@ -376,7 +378,7 @@
   {#if shown?.launch && opening === 'none'}
     <div class="launch">
       <strong class="small">{t('uitests.launchBucket')}</strong>
-      {@render playerRow(LAUNCH_ID, shown.launch, false)}
+      {@render playerRow(LAUNCH_ID, shown.launch, shown.launch.launchedAt)}
       {@render traffic({ ...shown.launch, played: true })}
     </div>
   {/if}
@@ -416,7 +418,7 @@
             {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
 
             {@render screenRow(l?.screen, played, LAUNCH_ID, test.launchScreenshot)}
-            {@render playerRow(LAUNCH_ID, l, opening === 'ready')}
+            {@render playerRow(LAUNCH_ID, l, shown ? l?.launchedAt : u.players[LAUNCH_ID]?.launchedAt)}
 
             {#if l && !failed}{@render traffic({ ...l, played: true })}{/if}
 
@@ -475,7 +477,7 @@
             {@render checkChips(step.id, step.checks ?? [], results, saved)}
 
             {@render screenRow(result?.screen, !!result?.screenshot, step.id, step.screenshot)}
-            {@render playerRow(step.id, result, step.screen)}
+            {@render playerRow(step.id, result, shown ? result?.pressedAt : step.ts)}
 
             {#if result && !failed}{@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}{/if}
 

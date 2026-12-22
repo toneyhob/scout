@@ -263,6 +263,14 @@ export interface StepScreen {
   /** Missing without a player, and in recordings made before players were read. */
   player?: PlayerState
   playerEvents?: PlayerEvent[]
+  /** The opening screen only: when the app was launched, same clock as the events. Missing in older recordings. */
+  launchedAt?: number
+}
+
+/** What the player did on one recorded screen; empty when the Host has no such screen. */
+export interface RecordedPlayer extends Pick<StepScreen, 'player' | 'playerEvents' | 'launchedAt'> {
+  /** It could not be read. */
+  failed?: boolean
 }
 
 /** Which video plays in a launch made for the test. */
@@ -435,6 +443,8 @@ export interface RunLaunch {
   /** Missing without a player, and when it could not be read. */
   player?: PlayerState
   playerEvents?: PlayerEvent[]
+  /** When the launch began, same clock as the events. Missing in older runs. */
+  launchedAt?: number
 }
 
 export type SpotKind = 'focusMoved' | 'moved' | 'missing' | 'appeared' | 'relabeled' | 'changed'
@@ -494,6 +504,8 @@ export interface RunStep {
   playerEvents?: PlayerEvent[]
   frameSettled?: boolean
   frameCopied?: boolean
+  /** When the key was pressed, same clock as the events. Missing without a press, and in older runs. */
+  pressedAt?: number
 }
 
 export interface RunSummary {

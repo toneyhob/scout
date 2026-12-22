@@ -163,7 +163,7 @@ test('eventRows: an answer without a load gets its own row, and so does every ot
     event('error', 7, { code: -1100, http: 404, domain: 'NSURLErrorDomain', name: 'example.com/a.m3u8' }), event('state', 8, { status: 'paused' }),
   ], 0, t)
   assert.deepEqual(rows.map((r) => r.text), [
-    'example.com/a.m3u8 answered 503', 'Another player: load', 'Skipped +10 s, 0:10 → 0:20', 'Skipped -10 s, 0:20 → 0:10',
+    'example.com/a.m3u8 answered 503', 'Another player: Load', 'Skipped +10 s, 0:10 → 0:20', 'Skipped -10 s, 0:20 → 0:10',
     'Audio French', 'Subtitles off', 'Stalled', 'Played to the end',
     'Error NSURLErrorDomain -1100 · HTTP 404 · example.com/a.m3u8', 'Paused',
   ])
@@ -172,4 +172,30 @@ test('eventRows: an answer without a load gets its own row, and so does every ot
 test('eventRows: a load that did not play shows its answer, whatever it was', () => {
   const rows = eventRows([event('load', 0), answer(0.1, 200), event('error', 1, { code: -11800 }), event('load', 3)], 0, t)
   assert.deepEqual(rows.map((r) => r.text), ['Load 1 · 200', 'Error -11800', 'Load 2'])
+})
+
+test('eventRows: every row of a player the checks do not count says so, but not the server\'s', () => {
+  const other = { player: 2, main: false }
+  const rows = eventRows([
+    event('load', 0), event('load', 1, other), answer(1.1, 200), event('state', 2, { ...other, status: 'playing' }),
+    event('jump', 3, { ...other, from: 0, to: 10 }), event('audio', 4, { ...other, name: 'French' }), event('subtitle', 5, other),
+    event('stall', 6, other), event('error', 7, { ...other, code: -1 }), event('ended', 8, other), answer(9, 503), event('stall', 10),
+  ], 0, t)
+  assert.deepEqual(rows.map((r) => r.text), [
+    'Load 1 · 200', 'Another player: Load', 'Another player: Playing', 'Another player: Skipped +10 s, 0:00 → 0:10',
+    'Another player: Audio French', 'Another player: Subtitles off', 'Another player: Stalled', 'Another player: Error -1',
+    'Another player: Played to the end', 'example.com/a.m3u8 answered 503', 'Stalled',
+  ])
+})
+
+test('eventRows: the only player of a step is not "another" one', () => {
+  const only = { player: 2, main: false }
+  const rows = eventRows([event('load', 0, only), answer(0.1, 404), event('error', 1, { ...only, code: -1 })], 0, t)
+  assert.deepEqual(rows.map((r) => r.text), ['Load 1 · 404', 'Error -1'])
+})
+
+test('eventRows: without a time to count from, the first event with a row is the zero', () => {
+  const rows = eventRows([event('state', 9, { status: 'loading' }), event('load', 10), event('stall', 12)], undefined, t)
+  assert.deepEqual(rows.map((r) => r.at), ['+0.0 s', '+2.0 s'])
+  assert.deepEqual(eventRows([], undefined, t), [])
 })

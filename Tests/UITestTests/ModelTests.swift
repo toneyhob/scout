@@ -244,10 +244,12 @@ extension ModelTests {
         XCTAssertNil(run.value.warning)
         XCTAssertNil(run.value.steps[0].player)
         XCTAssertNil(run.value.launch?.videoRect)
+        XCTAssertNil(run.value.steps[0].pressedAt)
+        XCTAssertNil(run.value.launch?.launchedAt)
         let screen = try decoded(StepScreen.self, #"{"snapshot":null,"focused":null,"requests":[],"events":[]}"#)
         XCTAssertNil(screen.value.playerEvents)
         for encoded in [test.encoded, run.encoded, screen.encoded] {
-            for key in [#""player""#, #""playerEvents""#, #""videoRect""#, #""warning""#] {
+            for key in [#""player""#, #""playerEvents""#, #""videoRect""#, #""warning""#, #""pressedAt""#, #""launchedAt""#] {
                 XCTAssertFalse(encoded.contains(key), "\(key) in \(encoded)")
             }
         }
@@ -260,9 +262,9 @@ extension ModelTests {
         func check<T: Codable & Equatable>(_ value: T, line: UInt = #line) throws {
             XCTAssertEqual(try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value)), value, line: line)
         }
-        try check(StepScreen(player: state, playerEvents: events, videoRect: rect))
-        try check(RunStep(stepId: "a", player: state, playerEvents: events, videoRect: rect))
-        try check(RunLaunch(player: state, playerEvents: events, videoRect: rect))
+        try check(StepScreen(player: state, playerEvents: events, videoRect: rect, launchedAt: 7))
+        try check(RunStep(stepId: "a", player: state, playerEvents: events, videoRect: rect, pressedAt: 7))
+        try check(RunLaunch(player: state, playerEvents: events, videoRect: rect, launchedAt: 7))
         try check(TestRun(id: "r", testId: "t", bundleId: "b", udid: "u", device: "d", osVersion: "26",
                           startedAt: 1, status: .passed, steps: [], warning: "w"))
         try check(TestSettings(player: PlayerSettings(video: .url, url: "https://example.com/a.m3u8",

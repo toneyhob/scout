@@ -1,6 +1,6 @@
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index.ts'
-import type { Check, DataEntrySummary, RunStep, RunSummary, Step, TestRun, TestSettings, UITestCase } from './types'
+import type { Check, DataEntrySummary, RecordingState, RunStep, RunSummary, Step, TestRun, TestSettings, UITestCase } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
 export type MethodTone = 'get' | 'write' | 'neutral'
@@ -105,6 +105,14 @@ export const LAUNCH_ID = 'launch'
 export function openingRow(test: UITestCase): 'none' | 'recordAgain' | 'ready' {
   if (test.launchScreenshot) return 'ready'
   return test.launchChecks.length || test.steps.length ? 'recordAgain' : 'none'
+}
+
+/** The recorded screens the timeline shows, in order: those of the saved steps, or during a recording of the steps it
+ *  keeps and of its own once written. A recording from step 1 is about to replace the opening screen. */
+export function recordedScreens(test: UITestCase, live: Pick<RecordingState, 'steps' | 'keep'> | null): string[] {
+  const steps = live ? [...test.steps.slice(0, live.keep), ...live.steps] : test.steps
+  const opening = openingRow(test) === 'ready' && live?.keep !== 0
+  return [...(opening ? [LAUNCH_ID] : []), ...steps.filter((s) => s.screen).map((s) => s.id)]
 }
 
 /** The test with the checks of one step, or of the opening screen for `LAUNCH_ID`, replaced. */

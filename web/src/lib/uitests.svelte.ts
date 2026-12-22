@@ -2,8 +2,8 @@ import { api } from './api'
 import { t } from './i18n'
 import { session } from './session.svelte'
 import { afterImport } from './transfer'
-import { LAUNCH_ID, mergedSettings, restoredSettings, withChecks } from './ui'
-import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
+import { LAUNCH_ID, mergedSettings, recordedScreens, restoredSettings, withChecks } from './ui'
+import type { Check, RecordedPlayer, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -40,7 +40,13 @@ class UITests {
   baselines = $state<string[] | null>(null)
   /** Bumped when a screen pass or an accept may have changed the open test's recorded images. */
   images = $state(0)
+  /** What the player did in the open test's recording, by step id or `LAUNCH_ID`; filled by `readPlayers`. */
+  players = $state.raw<Record<string, RecordedPlayer>>({})
 
+  /** The screens `players` has or is waiting for, each with its read. */
+  private playerReads = new Map<string, object>()
+  /** The test whose runs are known: until then the open test may be about to show one. */
+  private runsOf = $state<string | null>(null)
   /** The last settings save under way of each test, by test id: the test as saved, or null when it failed. */
   private saves = new Map<string, Promise<UITestCase | null>>()
   private bundleId = ''
@@ -89,6 +95,11 @@ class UITests {
   }
 
   private select(t: UITestCase | null) {
+    // The same test keeps what was read, but tries what failed again.
+    const same = !!t && t.id === this.current?.id
+    this.forgetPlayers(Object.keys(this.players).filter((id) => !same || this.players[id].failed))
+    if (!same) this.playerReads.clear()
+    this.runsOf = null
     this.current = t
     this.runs = []
     this.report = null
@@ -132,9 +143,41 @@ class UITests {
       await this.loadBaselines()
       if (runs[0]) await this.openRun(runs[0].id)
       else this.report = null
+      if (this.current?.id === t.id) this.runsOf = t.id
     } catch (e) {
       this.error = message(e)
     }
+  }
+
+  private forgetPlayers(ids: string[]) {
+    for (const id of ids) this.playerReads.delete(id)
+    this.players = Object.fromEntries(Object.entries(this.players).filter(([id]) => !ids.includes(id)))
+  }
+
+  /** Reads the players of the recorded screens on show, each once: call it whenever what is on show may have changed.
+   *  Step ids are new in every recording, so only the opening screen and an import need `forgetPlayers`. */
+  readPlayers() {
+    const t = this.current
+    if (!t || this.runsOf !== t.id) return
+    const live = this.recording?.testId === t.id ? this.recording : null
+    // A run has its own.
+    if (!live && (this.report || this.run?.current?.testId === t.id)) return
+    for (const id of recordedScreens(t, live)) {
+      if (!this.playerReads.has(id)) this.readPlayer(t, id)
+    }
+  }
+
+  private async readPlayer(t: UITestCase, id: string) {
+    const read = {}
+    this.playerReads.set(id, read)
+    let found: RecordedPlayer
+    try {
+      const { player, playerEvents, launchedAt } = await api.tests.stepScreen(t.bundleId, t.id, id)
+      found = { player, playerEvents, launchedAt }
+    } catch (e) {
+      found = (e as { status?: number }).status === 404 ? {} : { failed: true }
+    }
+    if (this.playerReads.get(id) === read) this.players = { ...this.players, [id]: found }
   }
 
   async openRun(runId: string) {
@@ -193,6 +236,7 @@ class UITests {
     try {
       const t = await api.tests.create({ name, bundleId: this.bundleId, udid: this.udid })
       this.select(t)
+      this.runsOf = t.id
       await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
@@ -296,9 +340,12 @@ class UITests {
     try {
       const t = await api.record.stop()
       // The WS `recording: null` may not have arrived yet; drop the live steps before the saved ones grow.
+      const ended = this.recording
       this.recording = null
       this.leadNote = ''
       if (this.current?.id === t.id) this.current = t
+      // `setRecording` sees no recording end when this comes first.
+      if (ended) this.recorded(ended)
       await this.load(this.bundleId, this.udid)
       await this.loadDataCount()
     } catch (e) {
@@ -316,6 +363,7 @@ class UITests {
       const copy = await api.tests.duplicate(t.bundleId, t.id)
       await this.load(this.bundleId, this.udid)
       this.select(copy)
+      this.runsOf = copy.id
     } catch (e) {
       this.error = message(e)
     }
@@ -325,6 +373,10 @@ class UITests {
   async imported(t: UITestCase) {
     // A replace keeps the step ids, so the image URLs must change for the browser to fetch them again.
     this.images++
+    if (this.current?.id === t.id) {
+      this.runsOf = null
+      this.forgetPlayers([...this.playerReads.keys()])
+    }
     this.accepts++
     // Without a Simulator the tab shows no tests, even with an app remembered.
     const kind = afterImport(t.bundleId, session.udid ? session.bundleId : '', session.apps.map((a) => a.bundleId))
@@ -423,6 +475,12 @@ class UITests {
     }
   }
 
+  /** This recording has replaced files of its test. The opening screen has the same id in every one. */
+  private recorded(r: RecordingState) {
+    this.images++
+    if (this.current?.id === r.testId && !r.keep && r.steps.length) this.forgetPlayers([LAUNCH_ID])
+  }
+
   /** Called for every `recording` message and snapshot. When a recording ends, re-fetch the test it filled. */
   setRecording(r: RecordingState | null) {
     const ended = this.recording
@@ -432,7 +490,7 @@ class UITests {
       const bundleId = ended.bundleId
       api.tests.get(bundleId, ended.testId).then((t) => {
         if (this.current?.id === t.id) this.current = t
-        this.images++
+        this.recorded(ended)
         this.loadDataCount()
         this.loadBaselines()
         return this.load(this.bundleId, this.udid)
@@ -447,6 +505,7 @@ class UITests {
     const id = this.current?.id
     const finished = !!id && !!p?.finished[id] && !this.run?.finished[id]
     this.run = p
+    if (ended || finished) this.runsOf = null
     if (ended) this.load(this.bundleId, this.udid).then(() => this.loadRuns())
     else if (finished) this.loadRuns()
   }

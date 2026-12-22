@@ -352,7 +352,7 @@ actor Recorder {
                           requests: activity.requests, events: activity.events,
                           settledAt: settledAt[LaunchScreen.id].map { min($0, first.ts) },
                           settled: keptSettled[LaunchScreen.id], player: player?.state,
-                          playerEvents: player?.events, videoRect: keptVideoRect[LaunchScreen.id])
+                          playerEvents: player?.events, videoRect: keptVideoRect[LaunchScreen.id], launchedAt: start)
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.

@@ -670,6 +670,30 @@ final class RunnerPlayerTests: XCTestCase {
         XCTAssertEqual(signals.playerWindows.map(\.from).filter { ([start] + pressTimes.all).contains($0) }.count, 3)
     }
 
+    /// The report counts the events' times from here, as `within` does.
+    func testKeepsWhenItLaunchedAndPressed() async throws {
+        let start = time.now
+        // Step b waits for its focus and the gap after it, so its press comes well after its start.
+        var second = step("b", label: "Play")
+        second.action = .press(.select)
+        signals.set(snapshots: [snapshot("Play")])
+        let signals = signals!
+        onPress { n, t in if n == 1 { signals.set(focusTime: t + 0.1) } }
+        let run = await play(try makeTest([step("a"), second]))
+
+        XCTAssertEqual(run.launch?.launchedAt, start)
+        XCTAssertEqual(run.steps.map(\.pressedAt), pressTimes.all)
+        XCTAssertGreaterThan(try XCTUnwrap(run.steps[1].pressedAt), try XCTUnwrap(run.steps[1].startedAt))
+    }
+
+    func testAStepThatNeverPressedHasNoPressTime() async throws {
+        signals.set(snapshots: [snapshot("Other")])
+        let run = await play(try makeTest([step("a"), step("b", label: "Play"), step("c")]))
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed, .skipped])
+        XCTAssertEqual(run.steps.map(\.pressedAt), [pressTimes.all[0], nil, nil])
+    }
+
     /// Wherever a frame is kept, it comes with the place of the video on it. Here `x` is the time of the reading.
     func testFramesKeepTheirVideoRect() async throws {
         let signals = signals!

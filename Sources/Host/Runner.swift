@@ -331,7 +331,8 @@ actor Runner {
                                                   after: now(), deadline: now() + s.launchTimeout, settings: s,
                                                   isStopped: isStopped)
         var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
-                               settled: launched.settled, settleReason: launched.reason, videoRect: launched.videoRect)
+                               settled: launched.settled, settleReason: launched.reason, videoRect: launched.videoRect,
+                               launchedAt: launchFrom)
         update { $0.phase = .playing }
         /// A stop ended the wait for the opening screen.
         var launchCut = launched.stopped
@@ -827,6 +828,7 @@ actor Runner {
         // Nothing is waited for between this and the press.
         if await isStopped() { return nil }
         let pressed = now()
+        result.pressedAt = pressed
         do {
             _ = try await driver.press(key)
         } catch {

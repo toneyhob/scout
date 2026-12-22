@@ -156,18 +156,22 @@ public struct StepScreen: Codable, Sendable, Equatable {
     public var playerEvents: [PlayerEvent]?
     /// Where the video was on screen.
     public var videoRect: PlayerRect?
+    /// The opening screen only: when the app was launched, on the clock of the events.
+    public var launchedAt: Double?
 
     public init(snapshot: AXSnapshot? = nil, focused: StepTarget? = nil, requests: [RunRequest] = [],
                 events: [RunEvent] = [], settledAt: Double? = nil, settled: Bool? = nil,
-                player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil, videoRect: PlayerRect? = nil) {
+                player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil, videoRect: PlayerRect? = nil,
+                launchedAt: Double? = nil) {
         self.snapshot = snapshot; self.focused = focused; self.requests = requests; self.events = events
         self.settledAt = settledAt; self.settled = settled
         self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
+        self.launchedAt = launchedAt
     }
 
     // `nil` must encode as `null`, not be left out.
     private enum CodingKeys: String, CodingKey {
-        case snapshot, focused, requests, events, settledAt, settled, player, playerEvents, videoRect
+        case snapshot, focused, requests, events, settledAt, settled, player, playerEvents, videoRect, launchedAt
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -181,6 +185,7 @@ public struct StepScreen: Codable, Sendable, Equatable {
         try c.encodeIfPresent(player, forKey: .player)
         try c.encodeIfPresent(playerEvents, forKey: .playerEvents)
         try c.encodeIfPresent(videoRect, forKey: .videoRect)
+        try c.encodeIfPresent(launchedAt, forKey: .launchedAt)
     }
 }
 
@@ -455,12 +460,15 @@ public struct RunLaunch: Codable, Sendable, Equatable {
     public var player: PlayerState?
     public var playerEvents: [PlayerEvent]?
     public var videoRect: PlayerRect?
+    /// When the launch began, on the clock of the events; nil in runs made before this was kept.
+    public var launchedAt: Double?
 
     public init(requests: [RunRequest] = [], events: [String] = [], dataMisses: [RunRequest] = [],
                 settledAt: Double? = nil, api: ApiDiff? = nil, checks: [CheckResult] = [],
                 screenshot: Bool = false, settled: Bool = true, settleReason: SettleReason? = nil,
                 screen: ScreenResult? = nil, player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil,
-                videoRect: PlayerRect? = nil) {
+                videoRect: PlayerRect? = nil, launchedAt: Double? = nil) {
+        self.launchedAt = launchedAt
         self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
         self.requests = requests; self.events = events; self.dataMisses = dataMisses
         self.settledAt = settledAt; self.api = api; self.checks = checks
@@ -483,6 +491,7 @@ public struct RunLaunch: Codable, Sendable, Equatable {
         player = try c.decodeIfPresent(PlayerState.self, forKey: .player)
         playerEvents = try c.decodeIfPresent([PlayerEvent].self, forKey: .playerEvents)
         videoRect = try c.decodeIfPresent(PlayerRect.self, forKey: .videoRect)
+        launchedAt = try c.decodeIfPresent(Double.self, forKey: .launchedAt)
     }
 }
 
@@ -522,13 +531,17 @@ public struct RunStep: Codable, Sendable, Equatable {
     public var player: PlayerState?
     public var playerEvents: [PlayerEvent]?
     public var videoRect: PlayerRect?
+    /// When the key was pressed, on the clock of the events; nil without a press, and in runs made before this was kept.
+    public var pressedAt: Double?
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
                 settled: Bool = true, settleReason: SettleReason? = nil, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
                 actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
                 checks: [CheckResult] = [], dataMisses: [RunRequest] = [], settledAt: Double? = nil,
                 api: ApiDiff? = nil, frameSettled: Bool? = nil, frameCopied: Bool = false, screen: ScreenResult? = nil,
-                player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil, videoRect: PlayerRect? = nil) {
+                player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil, videoRect: PlayerRect? = nil,
+                pressedAt: Double? = nil) {
+        self.pressedAt = pressedAt
         self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
         self.frameSettled = frameSettled; self.frameCopied = frameCopied; self.screen = screen
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
@@ -561,6 +574,7 @@ public struct RunStep: Codable, Sendable, Equatable {
         player = try c.decodeIfPresent(PlayerState.self, forKey: .player)
         playerEvents = try c.decodeIfPresent([PlayerEvent].self, forKey: .playerEvents)
         videoRect = try c.decodeIfPresent(PlayerRect.self, forKey: .videoRect)
+        pressedAt = try c.decodeIfPresent(Double.self, forKey: .pressedAt)
     }
 }
 

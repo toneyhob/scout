@@ -193,16 +193,18 @@ export function playerLine(s: PlayerState, t: Translate): string {
   return parts.join(' · ')
 }
 
-/** What the players did, with times counted from `from`. A load takes in the first answer to it and how soon it
- *  played; an answer that belongs to no load has its own row. */
-export function eventRows(events: PlayerEvent[], from: number, t: Translate): { at: string; text: string }[] {
+/** What the players did, with times counted from `from`, else from the first row. A load takes in the first answer to it and how soon it
+ *  played; an answer that belongs to no load has its own row. Rows of a player the checks do not count say so, unless
+ *  the step has only one player. */
+export function eventRows(events: PlayerEvent[], from: number | undefined, t: Translate): { at: string; text: string }[] {
   const all = [...events].sort((a, b) => a.ts - b.ts)
-  const main = mainPlayers(all)
+  const players = new Set(all.filter((e) => e.kind !== 'answer').map((e) => e.player))
+  const main = players.size === 1 ? players : mainPlayers(all)
   const used = new Set<PlayerEvent>()
   let loads = 0
 
   function loadText(e: PlayerEvent, i: number): string {
-    if (!main.has(e.player)) return t('uitests.playerRowOther')
+    if (!main.has(e.player)) return t('uitests.playerRowLoadOther')
     const next = all.findIndex((x, j) => j > i && x.kind === 'load' && main.has(x.player))
     const until = all.slice(i + 1, next < 0 ? undefined : next)
     const answer = until.find((x) => x.kind === 'answer' && !used.has(x) && (!x.name || !e.name || x.name === e.name))
@@ -243,9 +245,15 @@ export function eventRows(events: PlayerEvent[], from: number, t: Translate): { 
     }
   }
 
-  return all.flatMap((e, i) => {
+  const rows = all.flatMap((e, i) => {
     const line = used.has(e) ? null : text(e, i)
-    const at = e.ts - from
-    return line == null ? [] : [{ at: `${at < 0 ? '-' : '+'}${Math.abs(at).toFixed(1)} s`, text: line }]
+    if (line == null) return []
+    const other = e.kind !== 'answer' && !main.has(e.player)
+    return [{ ts: e.ts, text: other ? t('uitests.playerRowOther', { text: line }) : line }]
+  })
+  const zero = from ?? rows[0]?.ts ?? 0
+  return rows.map(({ ts, text }) => {
+    const at = ts - zero
+    return { at: `${at < 0 ? '-' : '+'}${Math.abs(at).toFixed(1)} s`, text }
   })
 }

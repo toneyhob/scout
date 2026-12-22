@@ -1,32 +1,23 @@
 <script lang="ts">
-  import { api } from '../lib/api'
   import { t } from '../lib/i18n'
   import { eventRows, playerLine } from '../lib/player'
-  import type { PlayerEvent, PlayerState, StepScreen } from '../lib/types'
+  import type { PlayerEvent, PlayerState } from '../lib/types'
 
-  /** What the player did in one step or on the opening screen: a line that opens the list of events. Takes the data of
-   *  a run, or reads `recorded` from the Host. Shows nothing without a player. */
-  let { player, events, recorded }: {
+  /** What the player did in one step or on the opening screen: a line that opens the list of events, whose times count
+   *  from the press or the launch at `from`. Shows nothing without a player. */
+  let { player, events = [], from, since, failed = false }: {
     player?: PlayerState
     events?: PlayerEvent[]
-    recorded?: { bundleId: string; testId: string; stepId: string }
+    /** Missing in older runs: the times then count from the first event. */
+    from?: number
+    since: 'press' | 'launch'
+    /** The recording's data could not be read. */
+    failed?: boolean
   } = $props()
 
-  let screen = $state.raw<StepScreen | null>(null)
-  $effect(() => {
-    if (!recorded) return
-    let stale = false
-    api.tests.stepScreen(recorded.bundleId, recorded.testId, recorded.stepId)
-      .then((s) => { if (!stale) screen = s })
-      .catch(() => { if (!stale) screen = null })
-    return () => { stale = true }
-  })
-
-  const last = $derived(recorded ? screen?.player : player)
-  const all = $derived((recorded ? screen?.playerEvents : events) ?? [])
-  /** A run does not keep when its step was pressed, so the first event is the zero, in a recording too. */
-  const rows = $derived(eventRows(all, Math.min(...all.map((e) => e.ts)), t))
-  const line = $derived(last ? playerLine(last, t) : t('uitests.playerEvents'))
+  const rows = $derived(eventRows(events, from, t))
+  const line = $derived(player ? playerLine(player, t) : t('uitests.playerEvents'))
+  const zero = $derived(t(from == null ? 'uitests.playerFromFirst' : since === 'press' ? 'uitests.playerFromPress' : 'uitests.playerFromLaunch'))
 
   let open = $state(false)
 </script>
@@ -35,7 +26,7 @@
   <details bind:open>
     <summary class="small muted">{line}</summary>
     {#if open}
-      <p class="small muted">{t('uitests.playerEventsFrom')}</p>
+      <p class="small muted">{zero}</p>
       <!-- Focusable, so that a long list scrolls with the keyboard. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="list" role="region" aria-label={t('uitests.playerEvents')} tabindex="0">
@@ -45,8 +36,10 @@
       </div>
     {/if}
   </details>
-{:else if last}
+{:else if player}
   <p class="small muted">{line}</p>
+{:else if failed}
+  <p class="small muted">{t('uitests.playerReadFailed')}</p>
 {/if}
 
 <style>
