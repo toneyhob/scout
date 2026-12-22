@@ -234,6 +234,8 @@ final class TestImportsTests: XCTestCase {
         // What `../x` would reach.
         let outside = b.root.appendingPathComponent("x")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        // An upload, so that `imports` and, unguarded, `imports/../x` are there to be found.
+        let held = try imports.begin().file.deletingLastPathComponent()
         for token in ["../x", "", UUID().uuidString.lowercased()] {
             await assertThrows(.unknownToken) { _ = try await imports.preview(token: token, scoutVersion: "0.4.2") }
             await assertThrows(.unknownToken) { _ = try imports.target(token: token) }
@@ -241,6 +243,8 @@ final class TestImportsTests: XCTestCase {
             await assertThrows(.unknownToken) { try imports.cancel(token: token) }
         }
         XCTAssertTrue(fm.fileExists(atPath: outside.path))
+        XCTAssertTrue(fm.fileExists(atPath: held.path))
+        try imports.cancel(token: held.lastPathComponent)
 
         let (token, file) = try imports.begin()
         XCTAssertEqual(file.path, b.root.appendingPathComponent("imports/\(token)/upload.scout").path)
