@@ -2,7 +2,7 @@ import { api } from './api'
 import { t } from './i18n'
 import { session } from './session.svelte'
 import { afterImport } from './transfer'
-import { LAUNCH_ID, mergedSettings, withChecks } from './ui'
+import { LAUNCH_ID, mergedSettings, restoredSettings, withChecks } from './ui'
 import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -41,8 +41,8 @@ class UITests {
   /** Bumped when a screen pass or an accept may have changed the open test's recorded images. */
   images = $state(0)
 
-  /** The settings save under way, if any; false when it failed. */
-  private saving: Promise<boolean> | null = null
+  /** The last settings save under way of each test, by test id: the test as saved, or null when it failed. */
+  private saves = new Map<string, Promise<UITestCase | null>>()
   private bundleId = ''
   private udid = ''
 
@@ -199,16 +199,24 @@ class UITests {
     }
   }
 
-  /** Starts with the settings as saved: waits for a save under way, then saves `changes`, and does not start when
-   *  either fails. The Host reads the video to play from the saved test. */
+  /** Whether a recording may start on the test it was asked for: waits for that test's settings saves (the Host reads
+   *  the video to play from the saved test), and says no when one failed or another test was opened meanwhile. */
+  private async canRecord(test: UITestCase): Promise<boolean> {
+    for (let save; (save = this.saves.get(test.id)); ) if (!(await save)) return false
+    return this.current?.id === test.id && !this.recording && !this.run
+  }
+
+  /** Saves `changes` first, if any, and starts with the settings as saved; does not start when that fails. */
   async startRecording(changes?: Partial<TestSettings>) {
-    if (!this.current || !this.udid || this.busy) return
+    const t = this.current
+    const udid = this.udid
+    if (!t || !udid || this.busy) return
     this.busy = true
     try {
-      if (this.saving && !(await this.saving)) return
-      if (changes && !(await this.saveSettings(mergedSettings(this.current.settings, changes)))) return
+      if (changes && !(await this.saveSettings(changes))) return
+      if (!(await this.canRecord(t))) return
       this.error = ''
-      await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, firebaseDebug: session.firebaseDebug })
+      await api.record.start({ udid, bundleId: t.bundleId, testId: t.id, firebaseDebug: session.firebaseDebug })
     } catch (e) {
       this.error = message(e)
     } finally {
@@ -218,14 +226,16 @@ class UITests {
 
   /** Replays the steps in front of this one, then records from it; the later saved steps are replaced when recording stops. */
   async rerecord(stepId: string) {
-    if (!this.current || !this.udid || this.busy || this.recording || this.run) return
+    const test = this.current
+    const udid = this.udid
+    if (!test || !udid || this.busy || this.recording || this.run) return
     this.busy = true
     this.leadNote = ''
     try {
-      if (this.saving && !(await this.saving)) return
+      if (!(await this.canRecord(test))) return
       this.leading = true
       this.error = ''
-      const r = await api.record.start({ udid: this.udid, bundleId: this.current.bundleId, testId: this.current.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
+      const r = await api.record.start({ udid, bundleId: test.bundleId, testId: test.id, fromStepId: stepId, firebaseDebug: session.firebaseDebug })
       if (r?.leadFailed) this.leadNote = t('common.leadFailed', { step: r.leadFailed, from: r.from ?? '' })
     } catch (e) {
       this.error = message(e)
@@ -235,28 +245,36 @@ class UITests {
     }
   }
 
-  /** Saves the test's replay settings; null restores the defaults. True when saved. */
-  saveSettings(settings: TestSettings | null): Promise<boolean> {
-    const save = this.putSettings(settings).finally(() => { if (this.saving === save) this.saving = null })
-    this.saving = save
-    return save
-  }
-
-  private async putSettings(settings: TestSettings | null): Promise<boolean> {
+  /** Saves these replay settings of the open test, keeping its others; null restores the defaults. True when saved. */
+  async saveSettings(changes: Partial<TestSettings> | null): Promise<boolean> {
     const t = this.current
     if (!t || this.recording || this.run) return false
+    const save = this.putSettings(t, changes, this.saves.get(t.id)).finally(() => { if (this.saves.get(t.id) === save) this.saves.delete(t.id) })
+    this.saves.set(t.id, save)
+    return (await save) != null
+  }
+
+  /** `before` is the save of the same test under way: this one builds on what it saved, and stops when it failed, so
+   *  its error stays on the page. The user may have opened another test meanwhile; that one is left alone. */
+  private async putSettings(opened: UITestCase, changes: Partial<TestSettings> | null, before?: Promise<UITestCase | null>): Promise<UITestCase | null> {
+    let test = opened
+    if (before) {
+      const saved = await before
+      if (!saved) return null
+      test = this.current?.id === saved.id ? this.current : saved
+    }
     this.error = ''
+    const next = { ...test, settings: changes ? mergedSettings(test.settings, changes) : restoredSettings(test.settings) }
     try {
-      const next = { ...t, settings }
       await api.tests.save(next)
-      this.current = next
+      if (this.current?.id === next.id) this.current = next
     } catch (e) {
       this.error = message(e)
-      return false
+      return null
     }
     // The list shows how many endpoints a test mocks.
     await this.load(this.bundleId, this.udid)
-    return true
+    return next
   }
 
   /** Saves a change to the test's mocked or background endpoints, keeping its other settings. The test is read again
@@ -324,7 +342,7 @@ class UITests {
     try {
       const next = withChecks(t, stepId, checks)
       await api.tests.save(next)
-      this.current = next
+      if (this.current?.id === next.id) this.current = next
       return true
     } catch (e) {
       this.error = message(e)
@@ -398,7 +416,7 @@ class UITests {
     try {
       const next = { ...t, steps: t.steps.filter((s) => s.id !== stepId) }
       await api.tests.save(next)
-      this.current = next
+      if (this.current?.id === next.id) this.current = next
       await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)

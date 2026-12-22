@@ -32,7 +32,7 @@ export function draftCheck(kind: CheckKind, s: StepScreen): Partial<Check> {
     case 'playerAudio':
       return { option: p?.audio }
     case 'playerSubtitles':
-      return { option: p?.subtitle }
+      return { option: p?.subtitle ?? (p && hasTracks(p) ? null : undefined) }
     case 'playerSubtitleText':
       return { text: p?.subtitleText ?? '' }
     case 'playerPicture':
@@ -58,7 +58,7 @@ export function playerCheck(kind: PlayerCheckKind, d: Partial<Check>): Check | n
     playerPosition: d.seconds != null && d.seconds >= 0,
     playerSkipped: !!d.seconds,
     playerAudio: d.option != null,
-    playerSubtitles: true,
+    playerSubtitles: d.option !== undefined,
     playerSubtitleText: !!d.text,
     playerPicture: Number.isSafeInteger(number) && number > 0,
     playerLoads: Number.isSafeInteger(number) && number >= 0,
@@ -66,7 +66,7 @@ export function playerCheck(kind: PlayerCheckKind, d: Partial<Check>): Check | n
     playerNoErrors: true,
   }[kind]
   if (!ok) return null
-  // An emptied number field holds null.
+  // An emptied number field holds null, and so do subtitles off.
   const given = Object.fromEntries(Object.entries(d).filter(([, v]) => v != null))
   return { ...given, id: '', kind }
 }
@@ -102,7 +102,8 @@ export function videoError(p: PlayerSettings): 'needUrl' | 'badUrl' | null {
   // Not only `new URL`: it reads `https:///a.m3u8` as host `a.m3u8`.
   const m = /^(https?):\/\/([^/?#\s]+)[^\s]*$/i.exec(url)
   if (!m || !URL.canParse(url)) return 'badUrl'
-  const host = new URL(url).hostname
+  // As typed: `new URL` reads `127.1` as 127.0.0.1, and the Host does not.
+  const host = m[2].replace(/^.*@/, '').replace(/:\d*$/, '').toLowerCase()
   return m[1].toLowerCase() === 'https' || host === '127.0.0.1' || host === 'localhost' ? null : 'badUrl'
 }
 
@@ -175,13 +176,15 @@ const STATUS: Record<PlayerStatus, MessageKey> = {
 /** Until the item has loaded, `position` says nothing. */
 const hasPosition = (s: PlayerState) => s.status !== 'loading' && s.status !== 'none'
 
+/** Until the audio and subtitle lists are loaded, none of either means "not known". */
+const hasTracks = (s: PlayerState) => s.status !== 'loading' && s.tracksKnown !== false
+
 /** `Playing 0:22 / 1:00 · Audio English · Subtitles French`. */
 export function playerLine(s: PlayerState, t: Translate): string {
   let head = t(STATUS[s.status])
   if (hasPosition(s)) head += ` ${formatTime(s.position)}${s.duration == null ? '' : ` / ${formatTime(s.duration)}`}`
   const parts = [head]
-  // Until the lists are loaded, no audio and no subtitles means "not known".
-  if (s.status !== 'loading' && s.tracksKnown !== false) {
+  if (hasTracks(s)) {
     if (s.audio) parts.push(t('uitests.playerLineAudio', { name: s.audio.name }))
     if (s.subtitle) parts.push(t('uitests.playerLineSubtitles', { name: s.subtitle.name }))
     else if (s.subtitleOptions.length) parts.push(t('uitests.playerLineSubtitlesOff'))

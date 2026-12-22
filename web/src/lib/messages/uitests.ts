@@ -278,6 +278,8 @@ export const uitests = {
   'uitests.playerAudioField': { en: 'Audio', th: 'เสียง' },
   'uitests.playerSubtitlesField': { en: 'Subtitles', th: 'คำบรรยาย' },
   'uitests.playerOff': { en: 'Off', th: 'ปิด' },
+  'uitests.playerChoose': { en: 'Choose…', th: 'เลือก…' },
+  'uitests.playerSubtitlesUnknown': { en: 'The recording does not know the subtitles of this step, so choose what to expect.', th: 'ข้อมูลที่บันทึกไว้ไม่มีคำบรรยายของ step นี้ จึงต้องเลือกเองว่าควรเป็นอะไร' },
   'uitests.playerSubtitleTextField': { en: 'A subtitle must contain', th: 'คำบรรยายต้องมีคำว่า' },
   'uitests.playerSubtitleTextBad': { en: 'Enter the text to look for', th: 'ใส่ข้อความที่ต้องการหา' },
   'uitests.playerLinesField': { en: 'Lines, such as 720 or 1080', th: 'จำนวนเส้น เช่น 720 หรือ 1080' },

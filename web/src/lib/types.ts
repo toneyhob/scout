@@ -163,8 +163,8 @@ export interface Check {
   /** playerPicture: lines. playerLoads: times. */
   number?: number
   compare?: CheckCompare
-  /** playerAudio, playerSubtitles (missing = off). */
-  option?: PlayerOption
+  /** playerAudio, playerSubtitles. Subtitles off: missing in a saved check, null in the form (missing there means not chosen). */
+  option?: PlayerOption | null
   /** playerError: error code or HTTP status; missing means any error. */
   code?: number
   /** Seconds from the press that a player check may take. */

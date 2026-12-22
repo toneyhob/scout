@@ -2,7 +2,7 @@
   import { t } from '../lib/i18n'
   import type { MessageKey } from '../lib/messages/index'
   import { uitests as u } from '../lib/uitests.svelte'
-  import { DEFAULT_SETTINGS, mergedSettings, restoredSettings } from '../lib/ui'
+  import { DEFAULT_SETTINGS } from '../lib/ui'
   import { EXCLUDE_DEFAULTS } from '../lib/endpoint'
   import { sameVideo, storedVideo, videoReady } from '../lib/player'
   import type { PlayerSettings, TestSettings, UITestCase } from '../lib/types'
@@ -57,7 +57,11 @@
 
   function save() {
     const st = Object.fromEntries(NUMBERS.map((n) => [n.key, draft[n.key]])) as Pick<TestSettings, NumberKey>
-    u.saveSettings(mergedSettings(test.settings, { ...st, waitIgnore: lines(ignore), dataExcludeHosts: lines(exclude), volatileParams: lines(volatile), player: storedVideo(video) }))
+    u.saveSettings({
+      ...st, waitIgnore: lines(ignore), dataExcludeHosts: lines(exclude), volatileParams: lines(volatile),
+      // Only when changed here: one saved beside Record may still be under way.
+      ...(!sameVideo(video, test.settings?.player) && { player: storedVideo(video) }),
+    })
   }
 </script>
 
@@ -102,7 +106,7 @@
   </fieldset>
   <div class="btns">
     <button class="btn sm primary" onclick={save} disabled={locked || !valid}>{t('uitests.save')}</button>
-    <button class="btn sm" onclick={() => u.saveSettings(restoredSettings(test.settings))} disabled={locked}>{t('uitests.setReset')}</button>
+    <button class="btn sm" onclick={() => u.saveSettings(null)} disabled={locked}>{t('uitests.setReset')}</button>
   </div>
 </div>
 

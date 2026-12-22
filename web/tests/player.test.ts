@@ -56,15 +56,26 @@ test('draftCheck leaves out what the recording does not know', () => {
   assert.deepEqual(draftCheck('playerStatus', loading), { status: 'playing' })
   assert.equal(draftCheck('playerPosition', loading).seconds, undefined)
   assert.equal(draftCheck('playerSkipped', loading).seconds, undefined)
-  assert.equal(draftCheck('playerSubtitles', loading).option, undefined)
   assert.equal(draftCheck('playerSubtitleText', loading).text, '')
   assert.equal(draftCheck('playerPicture', loading).number, undefined)
+})
+
+test('subtitles off are expected only when the recording knows them; else nothing is chosen', () => {
+  const off = draftCheck('playerSubtitles', screen(state({ subtitle: undefined })))
+  assert.deepEqual(playerCheck('playerSubtitles', off), { id: '', kind: 'playerSubtitles' })
+  const unknown = { subtitle: undefined, subtitleOptions: [] }
+  for (const s of [
+    screen(state({ ...unknown, tracksKnown: false })), screen(state({ ...unknown, tracksKnown: undefined, status: 'loading' })),
+    screen(undefined, [event('load', 1)]),
+  ]) {
+    assert.equal(playerCheck('playerSubtitles', draftCheck('playerSubtitles', s)), null)
+  }
 })
 
 test('playerCheck builds what the Host accepts, and nothing else', () => {
   assert.deepEqual(playerCheck('playerStatus', { status: 'paused', within: 60 }), { id: '', kind: 'playerStatus', status: 'paused', within: 60 })
   assert.deepEqual(playerCheck('playerPosition', { compare: 'at', seconds: 0 }), { id: '', kind: 'playerPosition', compare: 'at', seconds: 0 })
-  assert.deepEqual(playerCheck('playerSubtitles', {}), { id: '', kind: 'playerSubtitles' })
+  assert.deepEqual(playerCheck('playerSubtitles', { option: null }), { id: '', kind: 'playerSubtitles' })
   assert.deepEqual(playerCheck('playerLoads', { compare: 'exactly', number: 0 }), { id: '', kind: 'playerLoads', compare: 'exactly', number: 0 })
   assert.deepEqual(playerCheck('playerError', { code: undefined }), { id: '', kind: 'playerError' })
   const refused: [Parameters<typeof playerCheck>[0], Parameters<typeof playerCheck>[1]][] = [
@@ -94,10 +105,10 @@ test('formatTime', () => {
 })
 
 test('videoError agrees with the Host', () => {
-  for (const url of ['https://example.com/a.m3u8', 'http://127.0.0.1:9000/a.m3u8', 'http://localhost/a.m3u8', ' HTTPS://example.com/a.m3u8 ']) {
+  for (const url of ['https://example.com/a.m3u8', 'http://127.0.0.1:9000/a.m3u8', 'http://localhost/a.m3u8', 'http://LOCALHOST:9000/a.m3u8', 'http://me@localhost/a.m3u8', ' HTTPS://example.com/a.m3u8 ']) {
     assert.equal(videoError({ video: 'url', url }), null, url)
   }
-  for (const url of ['http://example.com/a.m3u8', 'file:///a.m3u8', 'https:///a.m3u8', 'a.m3u8', 'http://localhost.example.com/a.m3u8', 'http://localhost@example.com/a.m3u8', 'https://exa mple.com/a.m3u8']) {
+  for (const url of ['http://example.com/a.m3u8', 'http://127.1/a.m3u8', 'http://0x7f000001/a.m3u8', 'file:///a.m3u8', 'https:///a.m3u8', 'a.m3u8', 'http://localhost.example.com/a.m3u8', 'http://localhost@example.com/a.m3u8', 'https://exa mple.com/a.m3u8']) {
     assert.equal(videoError({ video: 'url', url }), 'badUrl', url)
   }
   for (const url of ['', '  ', undefined]) assert.equal(videoError({ video: 'url', url }), 'needUrl')

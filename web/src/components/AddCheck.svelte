@@ -85,7 +85,12 @@
     const p = screen.player
     return (kind === 'playerAudio' ? p?.audioOptions : kind === 'playerSubtitles' ? p?.subtitleOptions : undefined) ?? []
   })
+  const subtitlesUnknown = $derived(draftCheck('playerSubtitles', screen).option === undefined)
   const optionIdx = $derived(options.findIndex((o) => o.name === draft.option?.name && o.language === draft.option?.language))
+
+  /** The ids `hints` puts on the page for this field. */
+  const describedBy = (id: string, bad: string | null, hint: boolean) =>
+    [left[id] && bad && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(' ') || undefined
 
   const requestName = (r: StepScreen['requests'][number]) => r.op ?? r.path ?? ''
   const requestText = (r: StepScreen['requests'][number]) => `${r.method ?? ''}  ${requestName(r)}  · ${r.status ?? r.error ?? ''}`
@@ -214,7 +219,7 @@
   <div class="f">
     <label class="lbl" for="ac-{id}">{#if num}<span class="num">{num}</span>{/if}{label}</label>
     <input id="ac-{id}" class="field" type="number" step={id === 'within' ? 'any' : 1} bind:value={draft[id]} onblur={() => (left[`ac-${id}`] = true)}
-           aria-invalid={!!left[`ac-${id}`] && !!bad} aria-describedby="ac-{id}-error ac-{id}-hint" />
+           aria-invalid={!!left[`ac-${id}`] && !!bad} aria-describedby={describedBy(`ac-${id}`, bad, !!hint)} />
     {@render hints(`ac-${id}`, bad, hint)}
   </div>
 {/snippet}
@@ -362,22 +367,26 @@
           <div class="f">
             <label class="lbl" for="ac-time"><span class="num">{COMPARE[kind] ? 3 : 2}</span>{t(kind === 'playerSkipped' ? 'uitests.playerSkipField' : 'uitests.playerPositionField')}</label>
             <input id="ac-time" class="field" autocomplete="off" bind:value={time} onblur={() => (left['ac-time'] = true)}
-                   aria-invalid={!!left['ac-time'] && !!bad} aria-describedby="ac-time-error ac-time-hint" />
+                   aria-invalid={!!left['ac-time'] && !!bad} aria-describedby={describedBy('ac-time', bad, true)} />
             {@render hints('ac-time', bad, `${t('uitests.playerTimeHint')}${kind === 'playerPosition' && draft.compare === 'atLeast' ? '' : ` ${t('uitests.playerToleranceHint')}`}`)}
           </div>
         {:else if kind === 'playerAudio' || kind === 'playerSubtitles'}
           <div class="f">
             <label class="lbl" for="ac-option"><span class="num">2</span>{t(kind === 'playerAudio' ? 'uitests.playerAudioField' : 'uitests.playerSubtitlesField')}</label>
-            <select id="ac-option" class="field" value={optionIdx} onchange={(e) => (draft.option = options[Number(e.currentTarget.value)])}>
+            <select id="ac-option" class="field" value={draft.option === undefined ? '' : optionIdx}
+                    aria-describedby={kind === 'playerSubtitles' && subtitlesUnknown ? 'ac-option-hint' : undefined}
+                    onchange={(e) => (draft.option = options[Number(e.currentTarget.value)] ?? null)}>
+              {#if draft.option === undefined}<option value="" disabled>{t('uitests.playerChoose')}</option>{/if}
               {#if kind === 'playerSubtitles'}<option value={-1}>{t('uitests.playerOff')}</option>{/if}
               {#each options as o, i (i)}<option value={i}>{o.name}</option>{/each}
             </select>
+            {@render hints('ac-option', null, kind === 'playerSubtitles' && subtitlesUnknown ? t('uitests.playerSubtitlesUnknown') : undefined)}
           </div>
         {:else if kind === 'playerSubtitleText'}
           <div class="f">
             <label class="lbl" for="ac-subtitle"><span class="num">2</span>{t('uitests.playerSubtitleTextField')}</label>
             <input id="ac-subtitle" class="field" bind:value={draft.text} onblur={() => (left['ac-subtitle'] = true)}
-                   aria-invalid={!!left['ac-subtitle'] && !draft.text} aria-describedby="ac-subtitle-error" />
+                   aria-invalid={!!left['ac-subtitle'] && !draft.text} aria-describedby={describedBy('ac-subtitle', draft.text ? null : 'bad', false)} />
             {@render hints('ac-subtitle', draft.text ? null : t('uitests.playerSubtitleTextBad'))}
           </div>
         {:else if kind === 'playerPicture'}
@@ -407,7 +416,7 @@
   .panel { display: grid; grid-template-columns: minmax(0, 420px) minmax(240px, 1fr); gap: 14px 18px; border: 1px solid var(--ink-200); border-radius: var(--radius-lg); background: var(--surface); padding: 14px; }
   @media (max-width: 1100px) { .panel { grid-template-columns: 1fr; } }
   .title { grid-column: 1 / -1; }
-  .shot-col { min-width: 0; }
+  .shot-col { min-width: 0; max-width: 420px; }
   .shot { position: relative; border-radius: var(--radius-md); overflow: hidden; background: var(--ink-100); }
   .shot img { display: block; width: 100%; }
   .hl {

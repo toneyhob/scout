@@ -4,7 +4,7 @@
   import { t } from '../lib/i18n'
   import { session as s } from '../lib/session.svelte'
   import { sameVideo, storedVideo, videoReady, videoText } from '../lib/player'
-  import { launchFailedNote, mergedSettings, recordingText } from '../lib/ui'
+  import { launchFailedNote, recordingText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { PlayerSettings, RunSummary, TestSummary } from '../lib/types'
   import DataPanel from './DataPanel.svelte'
@@ -109,17 +109,14 @@
   }
 
   async function saveVideo() {
-    const saved = await u.saveSettings(mergedSettings(u.current?.settings, { player: storedVideo(video) }))
-    if (!saved || popover !== 'video') return
-    popover = null
-    videoBtn?.focus()
+    const id = u.current?.id
+    const saved = await u.saveSettings({ player: storedVideo(video) })
+    // The saved test closed the popover, which held the focus.
+    if (saved && u.current?.id === id && document.activeElement === document.body) videoBtn?.focus()
   }
 
   /** Records with the choice in the open popover, which is saved first. When that fails the popover stays open. */
-  async function record() {
-    await u.startRecording(videoDirty ? { player: storedVideo(video) } : undefined)
-    if (popover === 'video' && !videoDirty) popover = null
-  }
+  const record = () => u.startRecording(videoDirty ? { player: storedVideo(video) } : undefined)
 
   $effect(() => { u.current?.id; untrack(() => { popover = null }) })
   // Record and its video choice are not on the page while recording or playing.
