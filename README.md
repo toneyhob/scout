@@ -43,8 +43,9 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 - Play one test or all of them with "▶ Play": SCOUT presses each step for you, checks focus before each press, waits for the app to settle and shows each step's result with a screenshot
 - Recording also saves the app's API responses with the test. Set a test's "API data" to "Recorded" and it plays on those responses, so the screens look the same every run; open "API data" on a test card to see or edit a response
 - "Duplicate" copies a test with its steps, settings and recorded data
+- "Export" in a test's menu saves it as a `.scout` file with its steps, checks, recorded data and baselines, without run history; "Import" (or dropping the file on the tab) shows what is in it before adding it. If you already have that test, "Keep both" adds it as a copy and "Replace" puts it in place of yours, keeping your run history; Replace can't be undone. The file holds real screenshots and responses, so share it with care
 - Screen compare: after a run or queue ends, each played screen is compared to its baseline for the same device and OS. Differing spots are boxed on the image (and named by element on tvOS), moving parts are masked, and a difference is a warning, never a failure. The recording's settled frame is the first baseline, otherwise the first settled run becomes it; "Use this as the baseline" and "Accept all differing" update baselines, and "max changed %" and "min spot %" in Advanced settings tune the comparison
-- Checks other than focus, export and iOS come in later milestones
+- Checks other than focus and iOS come in later milestones
 
 **Storage**
 - The Storage tab shows, edits and deletes an app's UserDefaults, then saves and relaunches the app
@@ -190,7 +191,7 @@ Releases are built by GitHub Actions: pushing a tag `vX.Y.Z` that matches `let v
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Exporting and importing tests is not done yet.
+Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Tests can be exported to a file and imported on another Mac.
 
 ## Changelog
 

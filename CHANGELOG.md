@@ -2,6 +2,10 @@
 
 All notable changes to SCOUT, newest first.
 
+## Unreleased
+
+- UI Tests: export a test to a `.scout` file and import it on another Mac, as a new test, a copy, or in place of the existing one
+
 ## 0.4.2
 
 - Simulator window opens through the active Xcode: DeviceHub on Xcode 27, that Xcode's own Simulator.app on older ones, so no second window of the same device appears
