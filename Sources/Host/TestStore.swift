@@ -163,6 +163,30 @@ struct TestStore: Sendable {
         return copy
     }
 
+    /// When the test last changed: the newest of its JSON files and its baseline indexes.
+    func changedAt(bundleId: String, id: String) throws -> Double {
+        let dir = try testDir(bundleId, id)
+        let fm = FileManager.default
+        func modified(_ file: String) -> Double? {
+            (try? fm.attributesOfItem(atPath: dir.appendingPathComponent(file).path)[.modificationDate] as? Date)?
+                .timeIntervalSince1970
+        }
+        guard let test = modified("test.json") else { throw TestStoreError.notFound }
+        let keys = (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("baselines").path)) ?? []
+        let others = ["data.json", "launch.json"] + keys.map { "baselines/\($0)/baselines.json" }
+        return others.compactMap(modified).reduce(test, max)
+    }
+
+    /// Packs the test into a new `.scout` file under `<root>/exports`.
+    func export(bundleId: String, id: String, scoutVersion: String) async throws -> URL {
+        let manifest = ArchiveManifest(format: TestArchive.format, scoutVersion: scoutVersion,
+                                       exportedAt: Date().timeIntervalSince1970,
+                                       changedAt: try changedAt(bundleId: bundleId, id: id))
+        let file = root.appendingPathComponent("exports").appendingPathComponent("\(UUID().uuidString.lowercased()).scout")
+        try await TestArchive.pack(testDir: testDir(bundleId, id), manifest: manifest, to: file)
+        return file
+    }
+
     func delete(bundleId: String, id: String) throws {
         let dir = try testDir(bundleId, id)
         guard FileManager.default.fileExists(atPath: dir.path) else { throw TestStoreError.notFound }
