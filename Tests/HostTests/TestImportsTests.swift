@@ -95,6 +95,17 @@ final class TestImportsTests: XCTestCase {
         (try? fm.contentsOfDirectory(atPath: b.root.appendingPathComponent("imports").path)) ?? []
     }
 
+    func testPreviewShowsTheVideoChoice() async throws {
+        var t = try make()
+        let player = PlayerSettings(video: .url, url: "https://example.com/a.m3u8", fail: .init(status: 404, loads: 1))
+        t.settings = TestSettings(player: player)
+        try a.save(t)
+        let preview = try await upload(try await export(t))
+        XCTAssertEqual(preview.player, player)
+        let installed = try imports.confirm(token: preview.token, mode: .copy)
+        XCTAssertEqual(try b.load(bundleId: bundle, id: installed.id).settings?.player, player)
+    }
+
     // MARK: - Tests
 
     func testImportIntoEmptyStore() async throws {

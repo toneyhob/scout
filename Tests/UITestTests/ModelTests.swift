@@ -219,4 +219,78 @@ extension ModelTests {
         s.screenMinSpotPercent = -1
         XCTAssertNotNil(s.validationError)
     }
+
+    // MARK: player
+
+    private func decoded<T: Codable>(_ type: T.Type, _ json: String) throws -> (value: T, encoded: String) {
+        let value = try JSONDecoder().decode(type, from: Data(json.utf8))
+        return (value, String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
+    }
+
+    func testOldFilesDecodeWithoutPlayer() throws {
+        let settings = String(decoding: try JSONEncoder().encode(TestSettings()), as: UTF8.self)
+        let test = try decoded(UITestCase.self, """
+        {"schema":1,"id":"t-1","name":"n","bundleId":"b","platform":"tvos","device":"d","osVersion":"26",
+         "createdAt":1,"updatedAt":2,"steps":[],"settings":\(settings)}
+        """)
+        XCTAssertNil(test.value.settings?.player)
+        XCTAssertFalse(test.value.usesPlayer)
+        let step = #"{"stepId":"a","status":"passed","settled":true,"screenshot":false,"requests":[],"events":[]}"#
+        let launch = #"{"requests":[],"events":[],"dataMisses":[]}"#
+        let run = try decoded(TestRun.self, """
+        {"schema":1,"id":"r-1","testId":"t-1","bundleId":"b","udid":"u","device":"d","osVersion":"26","startedAt":1,
+         "status":"passed","steps":[\(step)],"launch":\(launch)}
+        """)
+        XCTAssertNil(run.value.warning)
+        XCTAssertNil(run.value.steps[0].player)
+        XCTAssertNil(run.value.launch?.videoRect)
+        let screen = try decoded(StepScreen.self, #"{"snapshot":null,"focused":null,"requests":[],"events":[]}"#)
+        XCTAssertNil(screen.value.playerEvents)
+        for encoded in [test.encoded, run.encoded, screen.encoded] {
+            for key in [#""player""#, #""playerEvents""#, #""videoRect""#, #""warning""#] {
+                XCTAssertFalse(encoded.contains(key), "\(key) in \(encoded)")
+            }
+        }
+    }
+
+    func testPlayerFieldsRoundTrip() throws {
+        let rect = PlayerRect(x: 1, y: 2, width: 3, height: 4)
+        let state = PlayerState(status: .playing, position: 5, rate: 1, muted: false)
+        let events = [PlayerEvent(ts: 1, player: 1, main: true, kind: .load, name: "example.com/a.m3u8")]
+        func check<T: Codable & Equatable>(_ value: T, line: UInt = #line) throws {
+            XCTAssertEqual(try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value)), value, line: line)
+        }
+        try check(StepScreen(player: state, playerEvents: events, videoRect: rect))
+        try check(RunStep(stepId: "a", player: state, playerEvents: events, videoRect: rect))
+        try check(RunLaunch(player: state, playerEvents: events, videoRect: rect))
+        try check(TestRun(id: "r", testId: "t", bundleId: "b", udid: "u", device: "d", osVersion: "26",
+                          startedAt: 1, status: .passed, steps: [], warning: "w"))
+        try check(TestSettings(player: PlayerSettings(video: .url, url: "https://example.com/a.m3u8",
+                                                      fail: .init(status: 503, loads: 2))))
+    }
+
+    func testPlayerSettingsValidation() {
+        func error(_ p: PlayerSettings) -> String? { TestSettings(player: p).validationError }
+        for url in ["https://example.com/a.m3u8", "http://127.0.0.1:9000/a.m3u8", "http://localhost/a.m3u8"] {
+            XCTAssertNil(error(PlayerSettings(video: .url, url: url)), url)
+        }
+        for url in ["http://example.com/a.m3u8", "file:///a.m3u8", "https:///a.m3u8", "a.m3u8", "", nil] {
+            XCTAssertNotNil(error(PlayerSettings(video: .url, url: url)), url ?? "nil")
+        }
+        XCTAssertNil(error(PlayerSettings(video: .scout, url: "file:///a.m3u8")))
+        for status in [403, 404, 500, 503] {
+            XCTAssertNil(error(PlayerSettings(video: .app, fail: .init(status: status))), "\(status)")
+        }
+        for status in [200, 401, 502] {
+            XCTAssertNotNil(error(PlayerSettings(video: .app, fail: .init(status: status))), "\(status)")
+        }
+        XCTAssertNotNil(error(PlayerSettings(video: .app, fail: .init(status: 404, loads: 0))))
+        XCTAssertNil(error(PlayerSettings(video: .app, fail: .init(status: 404, loads: 1))))
+    }
+
+    func testPlayerSettingsReplaces() {
+        XCTAssertFalse(PlayerSettings(video: .app).replaces)
+        XCTAssertTrue(PlayerSettings(video: .scout).replaces)
+        XCTAssertTrue(PlayerSettings(video: .app, fail: .init(status: 404)).replaces)
+    }
 }

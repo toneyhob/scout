@@ -3,7 +3,7 @@ import Foundation
 public enum ScreenStatus: String, Codable, Sendable, Equatable { case match, differs, skipped, noBaseline, newBaseline }
 
 /// Why a step's screen was not compared with its baseline.
-public enum ScreenSkipReason: String, Codable, Sendable, Equatable { case editedData, renamed, notPlayed }
+public enum ScreenSkipReason: String, Codable, Sendable, Equatable { case editedData, renamed, notPlayed, video }
 
 public enum SpotKind: String, Codable, Sendable, Equatable { case focusMoved, moved, missing, appeared, relabeled, changed }
 

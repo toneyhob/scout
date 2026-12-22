@@ -152,15 +152,23 @@ public struct StepScreen: Codable, Sendable, Equatable {
     public var settledAt: Double?
     /// Whether the recording frame was taken on a settled screen. Nil in recordings made before this was kept.
     public var settled: Bool?
+    public var player: PlayerState?
+    public var playerEvents: [PlayerEvent]?
+    /// Where the video was on screen.
+    public var videoRect: PlayerRect?
 
     public init(snapshot: AXSnapshot? = nil, focused: StepTarget? = nil, requests: [RunRequest] = [],
-                events: [RunEvent] = [], settledAt: Double? = nil, settled: Bool? = nil) {
+                events: [RunEvent] = [], settledAt: Double? = nil, settled: Bool? = nil,
+                player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil, videoRect: PlayerRect? = nil) {
         self.snapshot = snapshot; self.focused = focused; self.requests = requests; self.events = events
         self.settledAt = settledAt; self.settled = settled
+        self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
     }
 
     // `nil` must encode as `null`, not be left out.
-    private enum CodingKeys: String, CodingKey { case snapshot, focused, requests, events, settledAt, settled }
+    private enum CodingKeys: String, CodingKey {
+        case snapshot, focused, requests, events, settledAt, settled, player, playerEvents, videoRect
+    }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -170,6 +178,51 @@ public struct StepScreen: Codable, Sendable, Equatable {
         try c.encode(events, forKey: .events)
         try c.encodeIfPresent(settledAt, forKey: .settledAt)
         try c.encodeIfPresent(settled, forKey: .settled)
+        try c.encodeIfPresent(player, forKey: .player)
+        try c.encodeIfPresent(playerEvents, forKey: .playerEvents)
+        try c.encodeIfPresent(videoRect, forKey: .videoRect)
+    }
+}
+
+/// Which video plays in a launch made for the test.
+public struct PlayerSettings: Codable, Equatable, Sendable {
+    /// The app's own stream, SCOUT's test clip, or the stream at `url`.
+    public enum Video: String, Codable, Sendable { case app, scout, url }
+
+    /// The stream answers `status` for the first `loads` loads, or every time when `loads` is nil.
+    public struct Fail: Codable, Equatable, Sendable {
+        public var status: Int
+        public var loads: Int?
+
+        public init(status: Int, loads: Int? = nil) {
+            self.status = status; self.loads = loads
+        }
+    }
+
+    public var video: Video
+    public var url: String?
+    public var fail: Fail?
+
+    public init(video: Video, url: String? = nil, fail: Fail? = nil) {
+        self.video = video; self.url = url; self.fail = fail
+    }
+
+    /// Whether the app's stream URL has to be replaced.
+    public var replaces: Bool { video != .app || fail != nil }
+
+    /// Why these settings cannot run; nil when they can.
+    public var validationError: String? {
+        if video == .url {
+            let parts = url.flatMap(URLComponents.init(string:))
+            let scheme = parts?.scheme?.lowercased(), host = parts?.host?.lowercased() ?? ""
+            let allowed = scheme == "https" || scheme == "http" && ["127.0.0.1", "localhost"].contains(host)
+            if host.isEmpty || !allowed { return "The video URL must use https, or http on this Mac" }
+        }
+        if let fail {
+            if ![403, 404, 500, 503].contains(fail.status) { return "The failing status must be 403, 404, 500 or 503" }
+            if let loads = fail.loads, loads < 1 { return "The number of failing loads must be 1 or more" }
+        }
+        return nil
     }
 }
 
@@ -202,23 +255,25 @@ public struct TestSettings: Codable, Sendable, Equatable {
     public var screenMaxDiffPercent: Double = 0.1
     /// A region with at least this percent of the pixels changed is a spot, and fails the match on its own.
     public var screenMinSpotPercent: Double = 0.002
+    public var player: PlayerSettings?
 
     public init(stepTimeout: Double = 10, quiet: Double = 0.3, selectGap: Double = 0.3,
                 launchTimeout: Double = 30, focusRecheck: Double = 15, stableFor: Double = 0.4, idleHorizon: Double = 1.5,
                 waitIgnore: [String] = [], mockEndpoints: [String] = [], dataExcludeHosts: [String] = [], volatileParams: [String] = [],
                 backgroundOverrides: [String: Bool] = [:], screenMaxDiffPercent: Double = 0.1,
-                screenMinSpotPercent: Double = 0.002) {
+                screenMinSpotPercent: Double = 0.002, player: PlayerSettings? = nil) {
         self.stepTimeout = stepTimeout; self.quiet = quiet; self.selectGap = selectGap
         self.launchTimeout = launchTimeout; self.focusRecheck = focusRecheck
         self.stableFor = stableFor; self.idleHorizon = idleHorizon; self.waitIgnore = waitIgnore
         self.mockEndpoints = mockEndpoints; self.dataExcludeHosts = dataExcludeHosts; self.volatileParams = volatileParams
         self.backgroundOverrides = backgroundOverrides
         self.screenMaxDiffPercent = screenMaxDiffPercent; self.screenMinSpotPercent = screenMinSpotPercent
+        self.player = player
     }
 
     private enum CodingKeys: String, CodingKey {
         case stepTimeout, quiet, selectGap, launchTimeout, focusRecheck, stableFor, idleHorizon, waitIgnore, mockEndpoints, dataExcludeHosts, volatileParams, backgroundOverrides
-        case screenMaxDiffPercent, screenMinSpotPercent
+        case screenMaxDiffPercent, screenMinSpotPercent, player
     }
 
     private enum LegacyKeys: String, CodingKey { case dataMode }
@@ -242,6 +297,7 @@ public struct TestSettings: Codable, Sendable, Equatable {
         backgroundOverrides = try c.decodeIfPresent([String: Bool].self, forKey: .backgroundOverrides) ?? [:]
         screenMaxDiffPercent = try c.decodeIfPresent(Double.self, forKey: .screenMaxDiffPercent) ?? 0.1
         screenMinSpotPercent = try c.decodeIfPresent(Double.self, forKey: .screenMinSpotPercent) ?? 0.002
+        player = try c.decodeIfPresent(PlayerSettings.self, forKey: .player)
     }
 
     /// Thai text for the first value outside its range (or not finite); nil when all are valid.
@@ -265,7 +321,7 @@ public struct TestSettings: Codable, Sendable, Equatable {
         for p in percents where !p.value.isFinite || !(0...100).contains(p.value) {
             return "\(p.label) must be between 0–100 percent"
         }
-        return nil
+        return player?.validationError
     }
 
     private static func format(_ v: Double) -> String {
@@ -314,6 +370,11 @@ public struct UITestCase: Codable, Sendable, Equatable {
         settings = try c.decodeIfPresent(TestSettings.self, forKey: .settings)
         launchChecks = try c.decodeIfPresent([Check].self, forKey: .launchChecks) ?? []
         launchScreenshot = try c.decodeIfPresent(Bool.self, forKey: .launchScreenshot) ?? false
+    }
+
+    /// Whether the test has player settings or a player check, which SCOUT before player tests cannot read.
+    public var usesPlayer: Bool {
+        settings?.player != nil || (launchChecks + steps.flatMap(\.checks)).contains(where: \.isPlayer)
     }
 }
 
@@ -391,11 +452,16 @@ public struct RunLaunch: Codable, Sendable, Equatable {
     /// Nil whenever `settled` is true.
     public var settleReason: SettleReason?
     public var screen: ScreenResult?
+    public var player: PlayerState?
+    public var playerEvents: [PlayerEvent]?
+    public var videoRect: PlayerRect?
 
     public init(requests: [RunRequest] = [], events: [String] = [], dataMisses: [RunRequest] = [],
                 settledAt: Double? = nil, api: ApiDiff? = nil, checks: [CheckResult] = [],
                 screenshot: Bool = false, settled: Bool = true, settleReason: SettleReason? = nil,
-                screen: ScreenResult? = nil) {
+                screen: ScreenResult? = nil, player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil,
+                videoRect: PlayerRect? = nil) {
+        self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
         self.requests = requests; self.events = events; self.dataMisses = dataMisses
         self.settledAt = settledAt; self.api = api; self.checks = checks
         self.screenshot = screenshot; self.settled = settled; self.settleReason = settleReason
@@ -414,6 +480,9 @@ public struct RunLaunch: Codable, Sendable, Equatable {
         settled = try c.decodeIfPresent(Bool.self, forKey: .settled) ?? true
         settleReason = try c.decodeIfPresent(SettleReason.self, forKey: .settleReason)
         screen = try c.decodeIfPresent(ScreenResult.self, forKey: .screen)
+        player = try c.decodeIfPresent(PlayerState.self, forKey: .player)
+        playerEvents = try c.decodeIfPresent([PlayerEvent].self, forKey: .playerEvents)
+        videoRect = try c.decodeIfPresent(PlayerRect.self, forKey: .videoRect)
     }
 }
 
@@ -450,12 +519,17 @@ public struct RunStep: Codable, Sendable, Equatable {
     /// The frame is not this step's own: copied from another step's, or the screen its focus check or press failed on.
     public var frameCopied: Bool = false
     public var screen: ScreenResult?
+    public var player: PlayerState?
+    public var playerEvents: [PlayerEvent]?
+    public var videoRect: PlayerRect?
 
     public init(stepId: String, status: StepStatus = .pending, startedAt: Double? = nil, durationMs: Int? = nil,
                 settled: Bool = true, settleReason: SettleReason? = nil, screenshot: Bool = false, error: String? = nil, expected: String? = nil,
                 actual: String? = nil, requests: [RunRequest] = [], events: [String] = [],
                 checks: [CheckResult] = [], dataMisses: [RunRequest] = [], settledAt: Double? = nil,
-                api: ApiDiff? = nil, frameSettled: Bool? = nil, frameCopied: Bool = false, screen: ScreenResult? = nil) {
+                api: ApiDiff? = nil, frameSettled: Bool? = nil, frameCopied: Bool = false, screen: ScreenResult? = nil,
+                player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil, videoRect: PlayerRect? = nil) {
+        self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
         self.frameSettled = frameSettled; self.frameCopied = frameCopied; self.screen = screen
         self.stepId = stepId; self.status = status; self.startedAt = startedAt; self.durationMs = durationMs
         self.settled = settled; self.settleReason = settleReason; self.screenshot = screenshot; self.error = error; self.expected = expected
@@ -484,6 +558,9 @@ public struct RunStep: Codable, Sendable, Equatable {
         frameSettled = try c.decodeIfPresent(Bool.self, forKey: .frameSettled)
         frameCopied = try c.decodeIfPresent(Bool.self, forKey: .frameCopied) ?? false
         screen = try c.decodeIfPresent(ScreenResult.self, forKey: .screen)
+        player = try c.decodeIfPresent(PlayerState.self, forKey: .player)
+        playerEvents = try c.decodeIfPresent([PlayerEvent].self, forKey: .playerEvents)
+        videoRect = try c.decodeIfPresent(PlayerRect.self, forKey: .videoRect)
     }
 }
 
@@ -544,11 +621,15 @@ public struct TestRun: Codable, Sendable, Equatable {
     public var screenInputs: ScreenInputs?
     /// Screen comparison is still running after the steps finished.
     public var screensPending: Bool = false
+    /// Something about the run QA should know, though it did not fail it.
+    public var warning: String?
 
     public init(schema: Int = 1, id: String, testId: String, bundleId: String, udid: String, device: String,
                 osVersion: String, startedAt: Double, finishedAt: Double? = nil, status: RunStatus,
                 error: String? = nil, steps: [RunStep], launch: RunLaunch? = nil,
-                screenInputs: ScreenInputs? = nil, screensPending: Bool = false) {
+                screenInputs: ScreenInputs? = nil, screensPending: Bool = false,
+                warning: String? = nil) {
+        self.warning = warning
         self.screenInputs = screenInputs; self.screensPending = screensPending
         self.schema = schema; self.id = id; self.testId = testId; self.bundleId = bundleId; self.udid = udid
         self.device = device; self.osVersion = osVersion; self.startedAt = startedAt
@@ -572,6 +653,7 @@ public struct TestRun: Codable, Sendable, Equatable {
         launch = try c.decodeIfPresent(RunLaunch.self, forKey: .launch)
         screenInputs = try c.decodeIfPresent(ScreenInputs.self, forKey: .screenInputs)
         screensPending = try c.decodeIfPresent(Bool.self, forKey: .screensPending) ?? false
+        warning = try c.decodeIfPresent(String.self, forKey: .warning)
     }
 
     public var summary: RunSummary {
