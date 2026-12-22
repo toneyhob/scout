@@ -87,6 +87,32 @@ final class PlayerCheckTests: XCTestCase {
         XCTAssertFalse(eval(c, window([(0, .playing, 1), (10, .playing, 5), (11, .playing, 5)])).passed)
     }
 
+    func testPlayingIgnoresAnotherPlayerOrItem() {
+        let c = valid(.playerStatus)
+        var player = window([(10, .playing, 40), (11, .playing, 0), (11.5, .playing, 0)])
+        player.samples[1].player = 2
+        player.samples[2].player = 2
+        XCTAssertFalse(eval(c, player).passed)
+        var item = window([(10, .playing, 40), (11, .playing, 0), (11.5, .playing, 0)])
+        item.samples[1].item = 2
+        item.samples[2].item = 2
+        XCTAssertFalse(eval(c, item).passed)
+    }
+
+    /// A skip moves the position without playing. The jump carries the time of the first sample after it.
+    func testPlayingCountsFromTheLastJump() {
+        let c = valid(.playerStatus)
+        var jump = event(.jump, from: 10, to: 20)
+        jump.ts = 10.5
+        let frozen: [Tuple] = [(10, .playing, 10), (10.5, .playing, 20), (11, .playing, 20)]
+        XCTAssertFalse(eval(c, window(frozen, events: [jump])).passed)
+        XCTAssertTrue(eval(c, window(frozen + [(11.25, .playing, 20.6)], events: [jump])).passed)
+        XCTAssertTrue(eval(c, window([(10.5, .playing, 20), (11, .playing, 20.6)], events: [jump])).passed)
+        // Another player's jump says nothing about this one.
+        jump.player = 2
+        XCTAssertTrue(eval(c, window(frozen, events: [jump])).passed)
+    }
+
     func testStatusReadsTheLastState() {
         let c = check(.playerStatus) { $0.status = .paused }
         let r = eval(c, window([(0, .paused, 1), (1, .playing, 2)]))

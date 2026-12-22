@@ -34,7 +34,12 @@ public enum PlayerCheckEval {
             guard last.state.status == c.status else { return result(false, last.state.status.rawValue) }
             // A frozen picture is not playing.
             if c.status == .playing {
-                let positions = samples.filter { $0.ts >= last.ts - 1.5 }.map(\.state.position)
+                // Only this player and item, and only since its last skip: a move by any other means is not playing.
+                // The jump carries the time of the first sample after it, which counts.
+                let jumped = window.events.filter { $0.kind == .jump && $0.player == last.player && $0.ts <= last.ts }
+                let from = max(last.ts - 1.5, jumped.map(\.ts).max() ?? -.infinity)
+                let positions = samples.filter { $0.ts >= from && $0.player == last.player && $0.item == last.item }
+                    .map(\.state.position)
                 guard let low = positions.min(), let high = positions.max(), high - low >= 0.5 else {
                     return result(false, "playing, but the position is not moving")
                 }
