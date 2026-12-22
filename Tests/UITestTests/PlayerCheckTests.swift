@@ -113,6 +113,26 @@ final class PlayerCheckTests: XCTestCase {
         XCTAssertTrue(eval(c, window(frozen, events: [jump])).passed)
     }
 
+    /// A window may carry one sample from before the press, for the current state. It is not "since the press".
+    func testTheCarriedSampleIsNotSinceThePress() {
+        var at = valid(.playerPosition)
+        at.seconds = 30
+        let text = check(.playerSubtitleText) { $0.text = "hello" }
+        func pressed(_ tuples: [Tuple]) -> PlayerWindow {
+            var w = window(tuples) { $0.subtitleText = "hello" }
+            w.from = 5
+            return w
+        }
+        var old = pressed([(4, .paused, 30)])
+        XCTAssertFalse(eval(at, old).passed)
+        XCTAssertFalse(eval(text, old).passed)
+        XCTAssertEqual(eval(text, old).actual, "no subtitle shown")
+        XCTAssertTrue(eval(check(.playerStatus) { $0.status = .paused }, old).passed)
+        old = pressed([(4, .paused, 30), (5, .paused, 30)])
+        XCTAssertTrue(eval(at, old).passed)
+        XCTAssertTrue(eval(text, old).passed)
+    }
+
     func testStatusReadsTheLastState() {
         let c = check(.playerStatus) { $0.status = .paused }
         let r = eval(c, window([(0, .paused, 1), (1, .playing, 2)]))

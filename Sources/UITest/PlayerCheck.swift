@@ -26,6 +26,8 @@ public enum PlayerCheckEval {
 
         let tolerance = c.tolerance ?? defaultTolerance
         let samples = window.samples.filter { $0.ts <= window.to }
+        // The window may carry one sample from before the press: it tells the current state, not what happened since.
+        let sincePress = samples.filter { $0.ts >= window.from }
         let noPlayerNow = result(false, "No player now")
 
         switch c.kind {
@@ -51,7 +53,7 @@ public enum PlayerCheckEval {
             let want = c.seconds ?? 0
             let passed = c.compare == .atLeast
                 ? last.state.position >= want
-                : samples.contains { abs($0.state.position - want) <= tolerance }
+                : sincePress.contains { abs($0.state.position - want) <= tolerance }
             return result(passed, time(last.state.position))
 
         case .playerSkipped:
@@ -72,7 +74,7 @@ public enum PlayerCheckEval {
             return result(passed, chosen(state.subtitle, among: state.subtitleOptions))
 
         case .playerSubtitleText:
-            let shown = samples.compactMap(\.state.subtitleText).filter { !$0.isEmpty }
+            let shown = sincePress.compactMap(\.state.subtitleText).filter { !$0.isEmpty }
             let want = c.text ?? ""
             let found = shown.first { $0.contains(want) }
             return result(found != nil, (found ?? shown.last).map { "\"\($0)\"" } ?? "no subtitle shown")
