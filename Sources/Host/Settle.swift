@@ -20,6 +20,7 @@ protocol SettleSignals: PlayerSource {
     func lastFocusChange(udid: String) async -> Double?
     /// Loads whose URL contains an `ignoring` substring do not count (the test's `waitIgnore`).
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport?
+    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
 }
 
 extension Hub: SettleSignals {
@@ -31,15 +32,18 @@ extension Hub: SettleSignals {
 struct SettleResult: Sendable, Equatable {
     var settled: Bool
     var reason: SettleReason?
-    /// Unix seconds when two frames matched; nil when the step did not settle.
+    /// Unix seconds when two frames, or the elements around a playing video, matched; nil when the step did not settle.
     var settledAt: Double?
     /// `url` holds the last captured frame.
     var image: Bool
     /// A stop ended the wait before the screen settled.
     var stopped = false
+    /// Where the video was on the kept frame, playing or not; nil without a frame.
+    var videoRect: PlayerRect?
 }
 
-/// Waits until the app is idle, then until two frames taken at least `stableFor` apart match.
+/// Waits until the app is idle, then until two frames taken at least `stableFor` apart match. While a video plays on
+/// screen its frames never do; then two readings of the screen's elements, as far apart, are enough.
 struct Settler: Sendable {
     let signals: SettleSignals
     let shots: Screenshotter
@@ -61,6 +65,19 @@ struct Settler: Sendable {
     private static let poll = Duration.milliseconds(50)
     /// How often a recording takes a frame while the app is busy.
     static let busyFrameEvery = 0.5
+    /// The oldest player sample that still says what is on screen; the probe takes one every 0.25 s.
+    private static let playerAge = 0.5
+
+    /// A captured frame and what was read right after it.
+    private struct Frame {
+        var slot: Int
+        var at: Double
+        var videoRect: PlayerRect?
+        /// Read only while a video plays on screen.
+        var elements: AXSnapshot?
+        /// When the elements had been read.
+        var elementsAt = 0.0
+    }
 
     /// Settles the screen of `bundleId` on `udid`. The last frame is left at `url` (when given), also
     /// when the step did not settle by `deadline` or the task was cancelled. A step that did not settle also
@@ -75,7 +92,7 @@ struct Settler: Sendable {
         defer { try? fm.removeItem(at: scratch) }
         let slots = [scratch.appendingPathComponent("a.png"), scratch.appendingPathComponent("b.png")]
 
-        var last: (slot: Int, at: Double)?
+        var last: Frame?
         // The slot holding the frame taken before `last`, while that frame still exists.
         var older: Int?
         var cleared = false
@@ -85,6 +102,28 @@ struct Settler: Sendable {
         var gateClearedAt = 0.0
 
         var stopped = false
+
+        // A probe that does not answer costs a whole timeout, so neither is asked again in this settle.
+        var playerAnswers = true
+        var elementsAnswer = true
+        /// The main player as it is now; nil when there is none or it cannot be read.
+        func readPlayer() async -> PlayerState? {
+            guard playerAnswers else { return nil }
+            let t = now()
+            guard case .window(let w) = await signals.playerReading(udid: udid, bundleId: bundleId,
+                                                                    from: t - Self.playerAge, to: t) else {
+                playerAnswers = false
+                return nil
+            }
+            // The window can fall back on an older sample, of a player that has gone since.
+            return w.samples.last { $0.ts >= t - Self.playerAge }?.state
+        }
+        func readElements() async -> AXSnapshot? {
+            guard elementsAnswer, !Task.isCancelled, now() < deadline, !(await isStopped()) else { return nil }
+            let elements = await signals.axSnapshot(udid: udid, bundleId: bundleId)
+            elementsAnswer = elements != nil
+            return elements
+        }
 
         while !Task.isCancelled, now() < deadline {
             stopped = await isStopped()
@@ -97,7 +136,7 @@ struct Settler: Sendable {
                     let at = now()
                     if await capture(udid: udid, to: slots[slot]) {
                         older = last?.slot
-                        last = (slot, at)
+                        last = Frame(slot: slot, at: at, videoRect: await readPlayer()?.videoRect)
                     }
                     continue
                 }
@@ -107,7 +146,7 @@ struct Settler: Sendable {
             if wasBusy { gateClearedAt = now(); wasBusy = false }
             cleared = true
             if let last {
-                let next = min(max(last.at, gateClearedAt) + settings.stableFor, deadline)
+                let next = min(max(last.at, last.elementsAt, gateClearedAt) + settings.stableFor, deadline)
                 while !Task.isCancelled, !stopped, now() < next {
                     // In parts, so a stop does not wait for the whole of a long `stableFor`.
                     try? await sleep(.seconds(min(next - now(), 0.3)))
@@ -128,23 +167,33 @@ struct Settler: Sendable {
                 continue
             }
             older = last?.slot
-            if let before = last, match(slots[before.slot], slots[slot]) {
-                last = (slot, at)
-                settledAt = now()
-                break
+            var frame = Frame(slot: slot, at: at)
+            if let last, match(slots[last.slot], slots[slot]) { settledAt = now() }
+            // After the comparison, so an app without a player settles at the same time as ever.
+            let player = await readPlayer()
+            frame.videoRect = player?.videoRect
+            if settledAt == nil, let player, player.status == .playing, player.videoRect != nil,
+               let elements = await readElements() {
+                frame.elements = elements
+                frame.elementsAt = now()
+                if let last, let before = last.elements, last.videoRect == frame.videoRect,
+                   ElementSettle.same(before, elements) { settledAt = now() }
             }
-            last = (slot, at)
+            last = frame
+            if settledAt != nil { break }
         }
 
         // Only a caller that keeps the frame needs one taken now.
-        if url != nil, last == nil, await capture(udid: udid, to: slots[0]) { last = (0, now()) }
+        if url != nil, last == nil, await capture(udid: udid, to: slots[0]) {
+            last = Frame(slot: 0, at: now(), videoRect: await readPlayer()?.videoRect)
+        }
         // One frame is no comparison; take a second at once, without the `stableFor` wait. Not after a cancel:
         // recording cancels when QA presses the next button, and a frame taken now would show the next screen.
         if prev != nil, url != nil, settledAt == nil, older == nil, !Task.isCancelled, !stopped, let only = last {
             let slot = 1 - only.slot
             if await capture(udid: udid, to: slots[slot]) {
                 older = only.slot
-                last = (slot, now())
+                last = Frame(slot: slot, at: now(), videoRect: await readPlayer()?.videoRect)
             }
         }
         if let prev {
@@ -156,9 +205,12 @@ struct Settler: Sendable {
             try? fm.removeItem(at: url)
             image = (try? fm.moveItem(at: slots[last.slot], to: url)) != nil
         }
-        if let settledAt { return SettleResult(settled: true, reason: nil, settledAt: settledAt, image: image) }
+        let videoRect = image ? last?.videoRect : nil
+        if let settledAt {
+            return SettleResult(settled: true, reason: nil, settledAt: settledAt, image: image, videoRect: videoRect)
+        }
         return SettleResult(settled: false, reason: cleared ? .screenMoving : .appBusy, settledAt: nil, image: image,
-                            stopped: stopped)
+                            stopped: stopped, videoRect: videoRect)
     }
 
     private func gateClear(udid: String, bundleId: String, after: Double, settings: TestSettings) async -> Bool {

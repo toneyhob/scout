@@ -61,7 +61,14 @@ final class FakeScreens: ScreenSource, @unchecked Sendable {
     }
     var lastFocusChange: Double?
     var idleReport: IdleReport?
-    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading { .outOfDate }
+    /// Where a paused video is on screen; nil: a probe that can't read players.
+    var videoRect: PlayerRect? { get { lock.withLock { _videoRect } } set { lock.withLock { _videoRect = newValue } } }
+    private var _videoRect: PlayerRect?
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
+        guard let videoRect else { return .outOfDate }
+        let state = PlayerState(status: .paused, position: 1, rate: 0, muted: false, videoRect: videoRect, players: 1)
+        return .window(PlayerWindow(from: from, to: to, samples: [PlayerSample(ts: to, player: 1, item: 1, state: state)]))
+    }
     func inFlight(udid: String, ignoring: [String]) async -> Int { inFlight }
     func lastFocusChange(udid: String) async -> Double? { lastFocusChange }
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { idleReport }
@@ -1208,6 +1215,29 @@ extension RecorderTests {
         _ = try await recorder.stop()
         XCTAssertEqual(try store.stepScreen(bundleId: bundle, testId: test.id, stepId: id).settled, true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: try prevURL(id).path))
+    }
+
+    func testScreensKeepTheVideoRectOfTheirFrame() async throws {
+        func rect(_ x: Double) -> PlayerRect { PlayerRect(x: x, y: 0, width: 100, height: 100) }
+        try allowLaunchSettle()
+        screens.videoRect = rect(1)
+        try await startRecording()
+        try await Task.sleep(for: .milliseconds(150))
+        screens.videoRect = rect(2)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let first = await firstStepId()
+        let shot = await poll { (try? self.imageExists(first)) == true }
+        XCTAssertTrue(shot)
+        try await Task.sleep(for: .milliseconds(50))
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let second = await poll { await self.recorder.state?.steps.last?.screenshot == true }
+        XCTAssertTrue(second)
+        // The last screen is taken again at stop.
+        screens.videoRect = rect(3)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(store.launchScreen(bundleId: bundle, testId: test.id)?.videoRect, rect(1))
+        XCTAssertEqual(try saved.steps.map { try store.stepScreen(bundleId: bundle, testId: test.id, stepId: $0.id).videoRect },
+                       [rect(2), rect(3)])
     }
 
     func testUnsettledRetakeKeepsPrev() async throws {

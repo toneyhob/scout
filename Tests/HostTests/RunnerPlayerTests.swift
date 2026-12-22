@@ -649,7 +649,7 @@ final class RunnerPlayerTests: XCTestCase {
 
     func testStepHoldsThePlayer() async throws {
         let test = try makeTest([step("a"), step("b")])
-        let signals = signals!
+        let signals = signals!, start = time.now
         signals.player?.add(event: PlayerEvent(ts: time.now, player: 1, main: true, kind: .load, name: "launch"))
         onPress { n, t in
             // The first belongs to the step before, the other two to this one.
@@ -666,8 +666,60 @@ final class RunnerPlayerTests: XCTestCase {
         XCTAssertEqual(run.launch?.player?.position, 110)
         XCTAssertEqual(run.steps.map { $0.playerEvents?.map(\.name) }, [["at 1", "after 1", "before 2"], ["at 2", "after 2"]])
         XCTAssertEqual(run.steps.map(\.player?.position), [210, 220])
-        // One reading per window, and none to poll with.
-        XCTAssertEqual(signals.playerWindows.count, 3)
+        // One reading per window, and none to poll with. The settles read the last half second.
+        XCTAssertEqual(signals.playerWindows.map(\.from).filter { ([start] + pressTimes.all).contains($0) }.count, 3)
+    }
+
+    /// Wherever a frame is kept, it comes with the place of the video on it. Here `x` is the time of the reading.
+    func testFramesKeepTheirVideoRect() async throws {
+        let signals = signals!
+        signals.set(snapshots: [snapshot("Play")])
+        signals.onReading = { w in
+            var w = w
+            var state = Self.state(.paused, 0)
+            state.videoRect = PlayerRect(x: w.to, y: 0, width: 100, height: 100)
+            w.samples = [PlayerSample(ts: w.to, player: 1, item: 1, state: state)]
+            return .window(w)
+        }
+        onPress { n, t in
+            if n == 2 { signals.player?.add(event: PlayerEvent(ts: t + 2, player: 1, main: true, kind: .load)) }
+        }
+        let test = try makeTest([step("a"), step("b", label: "Play", [loads(1, .atLeast)]), step("c"), step("d", label: "Gone")])
+        let run = await play(test)
+
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed, .passed, .failed])
+        XCTAssertEqual(run.steps.map(\.screenshot), [true, true, true, true])
+        let presses = pressTimes.all, at = run.steps.map { $0.videoRect?.x ?? 0 }
+        XCTAssertLessThanOrEqual(try XCTUnwrap(run.launch?.videoRect?.x), presses[0])
+        // Taken again once the next focus was there.
+        XCTAssertGreaterThan(at[0], try XCTUnwrap(run.steps[0].settledAt))
+        XCTAssertLessThanOrEqual(at[0], presses[1])
+        // Taken again after the check had waited for the load.
+        XCTAssertGreaterThan(at[1], presses[1] + 2)
+        XCTAssertLessThanOrEqual(at[1], presses[2])
+        // d never got its focus: the frame it failed on is c's, and d shows a copy.
+        XCTAssertGreaterThan(at[2], presses[2] + 15)
+        XCTAssertEqual(at[3], at[2])
+        XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id), run)
+    }
+
+    /// The opening screen taken again after its check had waited, and a focus that fails after a step with checks.
+    func testOtherFramesKeepTheirVideoRect() async throws {
+        let signals = signals!, rect = PlayerRect(x: 1, y: 2, width: 3, height: 4)
+        signals.set(snapshots: [snapshot("Play")])
+        signals.onReading = { w in
+            var w = w
+            var state = Self.state(.paused, 0)
+            // No picture until the opening screen's first settle is over.
+            state.videoRect = w.to > 1001 ? rect : nil
+            w.samples = [PlayerSample(ts: w.to, player: 1, item: 1, state: state)]
+            return .window(w)
+        }
+        signals.player?.add(event: PlayerEvent(ts: time.now + 3, player: 1, main: true, kind: .load))
+        let run = await play(try makeTest([step("a", [status(.paused)]), step("b", label: "Gone")], launchChecks: [loads(1, .atLeast)]))
+        XCTAssertEqual(run.launch?.videoRect, rect)
+        XCTAssertEqual(run.steps.map(\.videoRect), [rect, rect])
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed])
     }
 
     /// The app crashes in step a: its check fails, but what had been heard stays in the report.

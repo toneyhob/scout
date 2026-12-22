@@ -47,7 +47,6 @@ struct SimulatorDriverFactory: DriverFactory {
 }
 
 protocol ReplaySignals: SettleSignals {
-    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
 }
 
@@ -321,7 +320,7 @@ actor Runner {
                                                   after: now(), deadline: now() + s.launchTimeout, settings: s,
                                                   isStopped: isStopped)
         var launch = RunLaunch(settledAt: launched.settledAt ?? now(), screenshot: launched.image,
-                               settled: launched.settled, settleReason: launched.reason)
+                               settled: launched.settled, settleReason: launched.reason, videoRect: launched.videoRect)
         update { $0.phase = .playing }
         /// A stop ended the wait for the opening screen.
         var launchCut = launched.stopped
@@ -338,7 +337,10 @@ actor Runner {
             launch.settledAt = now()
             if done.waited, !done.stopped {
                 let again = await settle(run, test, stepId: save ? LaunchScreen.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped)
-                if again.image { launch.screenshot = true }
+                if again.image {
+                    launch.screenshot = true
+                    launch.videoRect = again.videoRect
+                }
                 launch.settled = again.settled
                 launch.settleReason = again.reason
                 launchCut = again.stopped
@@ -441,7 +443,9 @@ actor Runner {
                 if let d = deferred {
                     let t = now()
                     // The step's own settle decided settled/reason; this only refreshes its image.
-                    run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s, isStopped: isStopped).settled
+                    let again = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s, isStopped: isStopped)
+                    run.steps[d].frameSettled = again.settled
+                    if again.image { run.steps[d].videoRect = again.videoRect }
                     // The focus check just read the screen this image shows.
                     await saveSnapshot(run, test, stepId: steps[d].id, read: .some(focusSnapshot), udid: udid)
                     deferred = nil
@@ -479,7 +483,10 @@ actor Runner {
                     result.settledAt = checksEnd
                     if done.waited, !done.stopped {
                         let again = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped)
-                        if again.image { result.screenshot = true }
+                        if again.image {
+                            result.screenshot = true
+                            result.videoRect = again.videoRect
+                        }
                         // The frame after the checks is the step's screen: its settle decides.
                         result.settled = again.settled
                         result.settleReason = again.reason
@@ -513,16 +520,22 @@ actor Runner {
                     // deferred step's own screen. That step keeps it; this step shows a copy, never compared.
                     let own = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s, isStopped: isStopped)
                     run.steps[d].frameSettled = own.settled
+                    if own.image { run.steps[d].videoRect = own.videoRect }
                     let shown = await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
                     result.screenshot = own.image && copyImage(run, test, from: steps[d].id, to: step.id)
-                    if result.screenshot { result.frameCopied = true }
+                    if result.screenshot {
+                        result.frameCopied = true
+                        result.videoRect = own.videoRect
+                    }
                     await saveSnapshot(run, test, stepId: step.id, read: .some(shown), udid: udid)
                     deferred = nil
                 } else {
                     // A failed focus check or press has not settled yet: take the screen it failed on. That screen is
                     // the one before the press, not this step's, so it is never compared or made a baseline.
                     if capture, result.settledAt == nil {
-                        result.screenshot = await settle(run, test, stepId: step.id, udid: udid, settings: s, isStopped: isStopped).image
+                        let own = await settle(run, test, stepId: step.id, udid: udid, settings: s, isStopped: isStopped)
+                        result.screenshot = own.image
+                        result.videoRect = own.videoRect
                         if result.screenshot { result.frameCopied = true }
                     }
                     let shown = capture ? await saveSnapshot(run, test, stepId: step.id, read: checkSnapshot, udid: udid) : nil
@@ -530,6 +543,7 @@ actor Runner {
                         // This step pressed and then failed: the deferred step never got its screen.
                         let copied = result.screenshot && copyImage(run, test, from: step.id, to: steps[d].id)
                         run.steps[d].screenshot = copied
+                        run.steps[d].videoRect = copied ? result.videoRect : nil
                         if copied { run.steps[d].frameCopied = true }
                         await saveSnapshot(run, test, stepId: steps[d].id, read: .some(shown), udid: udid)
                         deferred = nil
@@ -819,6 +833,7 @@ actor Runner {
         result.settled = r.settled
         result.settleReason = r.reason
         result.screenshot = r.image
+        result.videoRect = r.videoRect
         // The window of this step's requests ends when it settled; at `now()` when it never did.
         result.settledAt = r.settledAt ?? now()
         return pressed

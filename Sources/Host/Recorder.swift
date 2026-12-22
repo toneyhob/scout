@@ -11,7 +11,6 @@ protocol Screenshotter: Sendable {
 
 /// What the Recorder reads from the app to keep each step's screen: the Hub in production.
 protocol ScreenSource: SettleSignals {
-    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
 }
 
@@ -97,6 +96,8 @@ actor Recorder {
     private var settledAt: [String: Double] = [:]
     /// Whether the frame finally kept for each screen settled (the first capture, or the retake that replaced it).
     private var keptSettled: [String: Bool] = [:]
+    /// Where the video was on the frame kept for each screen.
+    private var keptVideoRect: [String: PlayerRect] = [:]
     /// When the launch began; the launch window ends at the first press.
     private var launchStart: Double?
     /// The launch screen has its screenshot (`steps/launch.png`) in this session.
@@ -312,6 +313,7 @@ actor Recorder {
         snapshots = [:]
         settledAt = [:]
         keptSettled = [:]
+        keptVideoRect = [:]
         windowed = []
         captured = []
         state = nil
@@ -330,7 +332,7 @@ actor Recorder {
         return StepScreen(snapshot: snapshot, focused: Self.focused(next: first, snapshot: snapshot),
                           requests: activity.requests, events: activity.events,
                           settledAt: settledAt[LaunchScreen.id].map { min($0, first.ts) },
-                          settled: keptSettled[LaunchScreen.id])
+                          settled: keptSettled[LaunchScreen.id], videoRect: keptVideoRect[LaunchScreen.id])
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
@@ -371,6 +373,7 @@ actor Recorder {
         snapshots = [:]
         settledAt = [:]
         keptSettled = [:]
+        keptVideoRect = [:]
         windowed = []
         captured = []
         helloWaiter = nil
@@ -544,6 +547,7 @@ actor Recorder {
             }
         }
         keptSettled[id] = result.settled
+        keptVideoRect[id] = result.videoRect
         if id == LaunchScreen.id {
             launchShot = true
         } else if let idx = state?.steps.firstIndex(where: { $0.id == id }) {
@@ -574,7 +578,7 @@ actor Recorder {
         // A settle the next press cut short ended at that press.
         let screen = StepScreen(snapshot: snapshot, focused: Self.focused(next: next, snapshot: snapshot),
                                 requests: activity.requests, events: activity.events, settledAt: settledAt[stepId].map { min($0, end) },
-                                settled: keptSettled[stepId])
+                                settled: keptSettled[stepId], videoRect: keptVideoRect[stepId])
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true
         onChange(state)
