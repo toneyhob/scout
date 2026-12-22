@@ -360,7 +360,7 @@ export interface ScreenSpot {
 
 export interface ScreenResult {
   status: 'match' | 'differs' | 'skipped' | 'noBaseline' | 'newBaseline'
-  skip?: 'editedData' | 'renamed' | 'notPlayed'
+  skip?: 'editedData' | 'renamed' | 'notPlayed' | 'video'
   diffPercent?: number
   maskedPercent?: number
   spots: ScreenSpot[]

@@ -48,9 +48,9 @@ final class ScreenPassTests: XCTestCase {
 
     /// The recording frame of `stepId` and its screen file.
     private func record(_ t: UITestCase, _ stepId: String, squares: [CGRect] = [], settled: Bool?,
-                        snapshot: AXSnapshot? = nil) throws {
+                        snapshot: AXSnapshot? = nil, videoRect: PlayerRect? = nil) throws {
         try png(store.stepImageURL(bundleId: bundle, testId: t.id, stepId: stepId), squares: squares)
-        let screen = StepScreen(snapshot: snapshot, settled: settled)
+        let screen = StepScreen(snapshot: snapshot, settled: settled, videoRect: videoRect)
         if stepId == LaunchScreen.id {
             try store.saveLaunchScreen(screen, bundleId: bundle, testId: t.id)
         } else {
@@ -72,9 +72,9 @@ final class ScreenPassTests: XCTestCase {
     }
 
     private func played(_ id: String, settled: Bool = true, frameSettled: Bool? = nil, copied: Bool = false,
-                        requests: [RunRequest] = []) -> RunStep {
+                        requests: [RunRequest] = [], videoRect: PlayerRect? = nil) -> RunStep {
         RunStep(stepId: id, status: .passed, settled: settled, screenshot: true, requests: requests,
-                frameSettled: frameSettled, frameCopied: copied)
+                frameSettled: frameSettled, frameCopied: copied, videoRect: videoRect)
     }
 
     private func pass() -> ScreenPass { ScreenPass(store: store, onRun: { _ in }) }
@@ -444,6 +444,147 @@ final class ScreenPassTests: XCTestCase {
                     try store.baselineSnapshotURL(bundleId: bundle, testId: t.id, key: key(), stepId: "s1")] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), url.lastPathComponent)
         }
+    }
+
+    // MARK: - Video
+
+    /// The 400×300 frames show a 1920×1440 screen, so one pixel is 4.8 points.
+    private func video(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> PlayerRect {
+        PlayerRect(x: x * 4.8, y: y * 4.8, width: w * 4.8, height: h * 4.8)
+    }
+
+    private func baselineRect(_ t: UITestCase, _ id: String) -> PlayerRect? {
+        store.baselineIndex(bundleId: bundle, testId: t.id, key: key())[id]?.videoRect
+    }
+
+    private func hasBaseline(_ t: UITestCase, _ id: String) throws -> Bool {
+        FileManager.default.fileExists(atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key(), stepId: id).path)
+    }
+
+    func testVideoOfTheRecordingAndOfTheRunIsLeftOut() async throws {
+        let t = try makeTest(steps: ["s1"])
+        let one = CGRect(x: 20, y: 10, width: 80, height: 60), two = CGRect(x: 200, y: 150, width: 80, height: 60)
+        try record(t, "s1", squares: [one], settled: true, videoRect: video(20, 10, 80, 60))
+        let same = makeRun(t, steps: [played("s1", videoRect: video(200, 150, 80, 60))])
+        try play(same, "s1", squares: [two])
+        let matched = await pass().compare(same)
+        XCTAssertEqual(matched.steps[0].screen?.status, .match)
+
+        let other = makeRun(t, steps: [played("s1", videoRect: video(200, 150, 80, 60))])
+        try play(other, "s1", squares: [two, CGRect(x: 300, y: 20, width: 20, height: 20)])
+        let differs = await pass().compare(other)
+        XCTAssertEqual(differs.steps[0].screen?.status, .differs)
+        XCTAssertEqual(differs.steps[0].screen?.spots.count, 1)
+    }
+
+    func testFullScreenVideoIsSkipped() async throws {
+        let t = try makeTest(steps: ["s1", "s2"])
+        // 1 pixel column less than 10 % is left on the opening screen and s1, exactly 10 % on s2.
+        let run = makeRun(t, steps: [played("s1", videoRect: video(0, 0, 361, 300)), played("s2", videoRect: video(0, 0, 360, 300))],
+                          launch: RunLaunch(screenshot: true, settled: true, videoRect: video(0, 0, 400, 300)))
+        for id in [LaunchScreen.id, "s1", "s2"] { try play(run, id) }
+
+        let out = await pass().compare(run)
+        XCTAssertEqual(out.launch?.screen, ScreenResult(status: .skipped, skip: .video))
+        XCTAssertEqual(out.steps[0].screen, ScreenResult(status: .skipped, skip: .video))
+        XCTAssertEqual(out.steps[1].screen?.status, .newBaseline)
+        XCTAssertFalse(try hasBaseline(t, LaunchScreen.id))
+        XCTAssertFalse(try hasBaseline(t, "s1"))
+        XCTAssertTrue(try hasBaseline(t, "s2"))
+        XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: key()).keys.sorted(), ["s2"])
+    }
+
+    func testFullScreenVideoKeepsAnExistingBaseline() async throws {
+        let t = try makeTest(steps: ["s1"])
+        let first = makeRun(t, steps: [played("s1")])
+        try play(first, "s1")
+        _ = await pass().compare(first)
+        let url = try store.baselineURL(bundleId: bundle, testId: t.id, key: key(), stepId: "s1")
+        let image = try Data(contentsOf: url), index = store.baselineIndex(bundleId: bundle, testId: t.id, key: key())
+
+        let run = makeRun(t, steps: [played("s1", videoRect: video(0, 0, 400, 300))])
+        try play(run, "s1", squares: [square])
+        let p = pass()
+        let out = await p.compare(run)
+        XCTAssertEqual(out.steps[0].screen?.skip, .video)
+        _ = try await p.acceptAll(run: out)
+        XCTAssertEqual(try Data(contentsOf: url), image)
+        XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: key()), index)
+    }
+
+    func testBaselineKeepsItsVideoRect() async throws {
+        let t = try makeTest(steps: ["s1"])
+        let old = video(20, 10, 80, 60), new = video(200, 150, 80, 60)
+        let seed = makeRun(t, steps: [played("s1", videoRect: old)],
+                           launch: RunLaunch(screenshot: true, settled: true, videoRect: new))
+        try play(seed, LaunchScreen.id)
+        try play(seed, "s1")
+        _ = await pass().compare(seed)
+        XCTAssertEqual(baselineRect(t, "s1"), old)
+        XCTAssertEqual(baselineRect(t, LaunchScreen.id), new)
+
+        // The baseline's own area is left out too, although this run's video is elsewhere.
+        let next = makeRun(t, steps: [played("s1", videoRect: new)])
+        try play(next, "s1", squares: [CGRect(x: 20, y: 10, width: 80, height: 60)])
+        let out = await pass().compare(next)
+        XCTAssertEqual(out.steps[0].screen?.status, .match)
+
+        _ = try await pass().accept(run: next, stepId: "s1")
+        XCTAssertEqual(baselineRect(t, "s1"), new)
+
+        let without = makeRun(t, steps: [played("s1")])
+        try play(without, "s1")
+        _ = try await pass().accept(run: without, stepId: "s1")
+        XCTAssertNil(baselineRect(t, "s1"))
+    }
+
+    func testFailedPlayerIsCompared() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        var step = played("s1")
+        step.player = PlayerState(status: .failed, position: 0, rate: 0, muted: false, players: 1)
+        let run = makeRun(t, steps: [step])
+        try play(run, "s1", squares: [square])
+        let out = await pass().compare(run)
+        XCTAssertEqual(out.steps[0].screen?.status, .differs)
+        XCTAssertEqual(out.steps[0].screen?.spots.count, 1)
+    }
+
+    func testImageStandingInBringsItsVideoRect() async throws {
+        let t = try makeTest(steps: ["s1"])
+        let focus = Rect(x: 1, y: 2, w: 3, h: 4)
+        try record(t, LaunchScreen.id, settled: false, videoRect: video(20, 10, 80, 60))
+        try record(t, "s1", settled: false, snapshot: AXSnapshot(nodes: [], focus: focus))
+        let run = makeRun(t, steps: [played("s1", videoRect: video(200, 150, 80, 60))],
+                          launch: RunLaunch(screenshot: true, settled: true))
+        try play(run, LaunchScreen.id)
+        try play(run, "s1")
+
+        _ = await pass().compare(run)
+        let launch = try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: t.id))
+        XCTAssertNil(launch.videoRect)
+        let s1 = try store.stepScreen(bundleId: bundle, testId: t.id, stepId: "s1")
+        XCTAssertEqual(s1.videoRect, video(200, 150, 80, 60))
+        XCTAssertEqual(s1.settled, false)
+        XCTAssertEqual(s1.snapshot?.focus, focus)
+    }
+
+    func testClockInTheVideoDoesNotNameASpotBesideIt() async throws {
+        let t = try makeTest(steps: ["s1"])
+        // The spot's box is rounded out over the edge of the video, where the clock is.
+        let clock = { (label: String) in
+            AXSnapshot(nodes: [AXNode(label: label, value: nil, identifier: nil, traits: 0,
+                                      frame: Rect(x: 400, y: 480, w: 90, h: 40))], focus: nil)
+        }
+        try record(t, "s1", settled: true, snapshot: clock("Kickoff"), videoRect: video(0, 0, 103, 200))
+        let run = makeRun(t, steps: [played("s1", videoRect: video(0, 0, 103, 200))])
+        try play(run, "s1", squares: [CGRect(x: 90, y: 100, width: 40, height: 20)])
+        try JSONEncoder().encode(clock("Half time"))
+            .write(to: store.runSnapshotURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1"))
+
+        let out = await pass().compare(run)
+        XCTAssertEqual(out.steps[0].screen?.status, .differs)
+        XCTAssertEqual(out.steps[0].screen?.spots.map(\.kind), [.changed])
     }
 
     func testAcceptUnknownStepThrows() async throws {

@@ -199,6 +199,7 @@ export const uitests = {
   'uitests.screenSkip.editedData': { en: 'Screen not compared: data was edited', th: 'ไม่เทียบหน้าจอ: ข้อมูลถูกแก้' },
   'uitests.screenSkip.renamed': { en: 'Screen not compared: a text check changes it', th: 'ไม่เทียบหน้าจอ: มี text check ที่เปลี่ยนข้อความ' },
   'uitests.screenSkip.notPlayed': { en: 'Screen not compared: no screenshot from this run', th: 'ไม่เทียบหน้าจอ: run นี้ไม่มีภาพ' },
+  'uitests.screenSkip.video': { en: 'Screen not compared: the video fills the screen', th: 'ไม่เทียบหน้าจอ: วิดีโอเต็มจอ' },
   'uitests.screenNoBaseline': { en: 'No baseline for this device', th: 'ยังไม่มีภาพต้นแบบของเครื่องนี้' },
   'uitests.screenNewBaseline': { en: 'New baseline from this run', th: 'ภาพต้นแบบใหม่จาก run นี้' },
   'uitests.readyTitle': { en: 'Ready for screen compare', th: 'พร้อมเทียบหน้าจอ' },

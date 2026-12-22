@@ -116,12 +116,15 @@ public enum ScreenExplain {
     private static let moveTolerance = 1.0
 
     /// `box` is in points. Priority: focus moved, moved, relabeled, missing, appeared; else `.changed`.
-    public static func spot(box: Rect, before: AXSnapshot?, after: AXSnapshot?)
+    /// A change wholly inside one of `leaveOut` (the video) names nothing: a clock or subtitles there change by themselves.
+    public static func spot(box: Rect, before: AXSnapshot?, after: AXSnapshot?, leaveOut: [Rect] = [])
         -> (kind: SpotKind, a: String?, b: String?, dx: Double?, dy: Double?) {
         let changed: (kind: SpotKind, a: String?, b: String?, dx: Double?, dy: Double?) = (.changed, nil, nil, nil, nil)
         guard let before, let after else { return changed }
 
-        if let bf = before.focus, let af = after.focus, overlap(bf, box) > 0 || overlap(af, box) > 0 {
+        func leftOut(_ r: Rect) -> Bool { leaveOut.contains { contains($0, r) } }
+        if let bf = before.focus, let af = after.focus, overlap(bf, box) > 0 || overlap(af, box) > 0,
+           !(leftOut(bf) && leftOut(af)) {
             let from = AXMatch.target(forFocus: bf, in: before.nodes)
             let to = AXMatch.target(forFocus: af, in: after.nodes)
             if (from.label != nil || to.label != nil) && !from.sameElement(as: to) {
@@ -142,6 +145,7 @@ public enum ScreenExplain {
         for b in inBox(before.nodes) {
             if let i = unmatchedAfter.firstIndex(where: { target(b).sameElement(as: target($0)) }) {
                 let a = unmatchedAfter.remove(at: i)
+                if leftOut(a.frame) && leftOut(b.frame) { continue }
                 let dx = a.frame.x - b.frame.x, dy = a.frame.y - b.frame.y
                 if abs(dx) > moveTolerance || abs(dy) > moveTolerance
                     || abs(a.frame.w - b.frame.w) > moveTolerance || abs(a.frame.h - b.frame.h) > moveTolerance {
@@ -159,8 +163,9 @@ public enum ScreenExplain {
         var gone: [AXNode] = []
         for b in unmatchedBefore {
             if let i = unmatchedAfter.firstIndex(where: { $0.frame.approxEquals(b.frame, tolerance: 4) }) {
-                relabeled.append((b, unmatchedAfter.remove(at: i)))
-            } else {
+                let a = unmatchedAfter.remove(at: i)
+                if !(leftOut(a.frame) && leftOut(b.frame)) { relabeled.append((b, a)) }
+            } else if !leftOut(b.frame) {
                 gone.append(b)
             }
         }
@@ -168,8 +173,14 @@ public enum ScreenExplain {
             return (.relabeled, r.before.label, r.after.label, nil, nil)
         }
         if let g = gone.max(by: { weight($0) < weight($1) }) { return (.missing, g.label, nil, nil, nil) }
-        if let a = unmatchedAfter.max(by: { weight($0) < weight($1) }) { return (.appeared, a.label, nil, nil, nil) }
+        if let a = unmatchedAfter.filter({ !leftOut($0.frame) }).max(by: { weight($0) < weight($1) }) {
+            return (.appeared, a.label, nil, nil, nil)
+        }
         return changed
+    }
+
+    private static func contains(_ outer: Rect, _ r: Rect) -> Bool {
+        r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h
     }
 
     private static func overlap(_ a: Rect, _ b: Rect) -> Double {

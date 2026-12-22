@@ -123,6 +123,40 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(s.b, "Profile2")
     }
 
+    func testExplainLeavesOutElementsInsideTheVideo() {
+        let box = Rect(x: 0, y: 0, w: 400, h: 400), video = Rect(x: 0, y: 0, w: 200, h: 200)
+        let snap = { (nodes: [AXNode]) in AXSnapshot(nodes: nodes, focus: nil) }
+        let kind = { (before: [AXNode], after: [AXNode]) in
+            ScreenExplain.spot(box: box, before: snap(before), after: snap(after), leaveOut: [video]).kind
+        }
+        let subtitle = node("Hello", Rect(x: 10, y: 150, w: 80, h: 30)), next = node("Goodbye", Rect(x: 10, y: 150, w: 80, h: 30))
+        let knob = node("Hello", Rect(x: 60, y: 150, w: 80, h: 30))
+        XCTAssertEqual(kind([subtitle], [next]), .changed)
+        XCTAssertEqual(kind([subtitle], [knob]), .changed)
+        XCTAssertEqual(kind([subtitle], []), .changed)
+        XCTAssertEqual(kind([], [subtitle]), .changed)
+
+        // One that reaches out of the video, or leaves it, still counts.
+        let menu = node("Menu", Rect(x: 100, y: 100, w: 200, h: 50))
+        XCTAssertEqual(kind([menu], []), .missing)
+        XCTAssertEqual(kind([subtitle], [node("Hello", Rect(x: 10, y: 250, w: 80, h: 30))]), .moved)
+    }
+
+    func testExplainFocusAndTheVideo() {
+        let a = node("Back 10 seconds", Rect(x: 10, y: 10, w: 50, h: 50)), b = node("Forward 10 seconds", Rect(x: 100, y: 10, w: 50, h: 50))
+        let out = node("Episodes", Rect(x: 250, y: 250, w: 50, h: 50))
+        let box = Rect(x: 0, y: 0, w: 400, h: 400), video = Rect(x: 0, y: 0, w: 200, h: 200)
+        let kind = { (from: AXNode, to: AXNode) in
+            ScreenExplain.spot(box: box, before: AXSnapshot(nodes: [a, b, out], focus: from.frame),
+                               after: AXSnapshot(nodes: [a, b, out], focus: to.frame), leaveOut: [video])
+        }
+        XCTAssertEqual(kind(a, b).kind, .changed)
+        let left = kind(a, out)
+        XCTAssertEqual(left.kind, .focusMoved)
+        XCTAssertEqual(left.a, "Back 10 seconds")
+        XCTAssertEqual(left.b, "Episodes")
+    }
+
     func testExplainNoNamedElement() {
         let box = Rect(x: 500, y: 500, w: 10, h: 10)
         let snap = AXSnapshot(nodes: [node("Far", Rect(x: 0, y: 0, w: 50, h: 50))], focus: nil)

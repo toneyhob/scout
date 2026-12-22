@@ -20,7 +20,12 @@ enum ScreenCompare {
     static let maskGrow = 4
     static let cell = 8
 
-    static func diff(baseline: URL, played: URL, masks: [(frame: URL, prev: URL)], overlay: URL?) throws -> ScreenDiff {
+    /// Width in points of a tvOS screen, for turning points into pixels and back.
+    static let pointsWide = 1920.0
+
+    /// `leaveOut` are areas of the screen, in points, where a difference counts as a moving part.
+    static func diff(baseline: URL, played: URL, masks: [(frame: URL, prev: URL)], leaveOut: [CGRect] = [],
+                     overlay: URL?) throws -> ScreenDiff {
         guard let a = CIImage(contentsOf: baseline), let b = CIImage(contentsOf: played) else {
             throw NSError(domain: "scout", code: 1, userInfo: [NSLocalizedDescriptionKey: "cannot load images"])
         }
@@ -41,6 +46,16 @@ enum ScreenCompare {
             anyMask = true
         }
         if anyMask { masked = grow(masked, w: w, h: h, by: maskGrow) }
+        let scale = Double(w) / pointsWide
+        for area in leaveOut {
+            // Rounded outwards, so a pixel the video covers in part is left out.
+            let px = CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale)
+                .integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
+            guard !px.isEmpty else { continue }
+            for y in Int(px.minY)..<Int(px.maxY) {
+                for x in Int(px.minX)..<Int(px.maxX) { masked[y * w + x] = true }
+            }
+        }
 
         var changed = [Bool](repeating: false, count: w * h)
         var changedCount = 0, maskedCount = 0
@@ -51,6 +66,16 @@ enum ScreenCompare {
         let spots = findSpots(changed, w: w, h: h)
         if let overlay { try writeOverlay(changed: changed, masked: masked, w: w, h: h, to: overlay) }
         return ScreenDiff(width: w, height: h, changedPixels: changedCount, maskedPixels: maskedCount, spots: spots, sizeMismatch: false)
+    }
+
+    /// How much of `screen` is left (0…1) outside `leaveOut`, for up to two rectangles.
+    static func remaining(screen: CGSize, leaveOut: [CGRect]) -> Double {
+        let area = { (r: CGRect) in r.isEmpty ? 0 : r.width * r.height }
+        let on = leaveOut.map { $0.intersection(CGRect(origin: .zero, size: screen)) }
+        let total = screen.width * screen.height
+        guard total > 0 else { return 0 }
+        let shared = on.count == 2 ? area(on[0].intersection(on[1])) : 0
+        return (total - on.map(area).reduce(0, +) + shared) / total
     }
 
     /// ΔE per pixel, row 0 first (top of the image).
