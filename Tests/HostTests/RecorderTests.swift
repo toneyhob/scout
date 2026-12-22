@@ -24,11 +24,14 @@ final class FakeShots: Screenshotter, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls = 0
     var log: EventLog?
+    /// What is on screen.
+    var frame: UInt8 { get { lock.withLock { _frame } } set { lock.withLock { _frame = newValue } } }
+    private var _frame: UInt8 = 1
     var calls: Int { lock.withLock { _calls } }
     func capture(udid: String, to url: URL) async throws {
         lock.withLock { _calls += 1 }
         log?.add("shot")
-        try Data([1]).write(to: url)
+        try Data([frame]).write(to: url)
     }
 }
 
@@ -1479,6 +1482,31 @@ extension RecorderTests {
         XCTAssertEqual(try launchScreenOf().playerEvents?.map(\.kind), [.load])
         XCTAssertEqual(try launchScreenOf().player?.position, 1)
         XCTAssertEqual(try screenOf(saved.steps[0].id).playerEvents?.map(\.kind), [.jump])
+    }
+
+
+    /// The press is ignored, but it still moves the app: the screen after it is not the last step's.
+    func testNothingIsCapturedAfterStopClosedTheLastStep() async throws {
+        screens.players = PlayerLog()
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!, fake = screens!
+        let shown = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(shown)
+        screens.playerDelay = .seconds(1)
+        let stopping = Task { try await r.stop() }
+        let closed = await poll(times: 1000) { fake.asked.contains(1) }
+        XCTAssertTrue(closed)
+        // Only the window's reading stays slow, so a capture started now would end before Stop does.
+        screens.playerDelay = .zero
+        let taken = shots.calls
+        shots.frame = 2
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 2)
+        await recorder.focusChanged(udid: udid)
+        let saved = try await stopping.value
+        XCTAssertEqual(shots.calls, taken)
+        let image = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: saved.steps[0].id)
+        XCTAssertEqual(try Data(contentsOf: image), Data([1]))
     }
 
 }

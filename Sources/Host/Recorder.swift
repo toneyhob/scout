@@ -108,7 +108,8 @@ actor Recorder {
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
     private var stopping = false
-    /// Stop has closed the last step's window: a later press is after the recording. Reset by the next session.
+    /// Stop has closed the last step's window: a later press is after the recording, and so is the screen, so no
+    /// settle timer or capture starts. Reset by the next session.
     private var stepsClosed = false
     private var probeOld = false
     /// API responses of this session, in arrival order.
@@ -187,7 +188,7 @@ actor Recorder {
     @discardableResult
     private func settleLaunch() -> Task<Void, Never>? {
         if let inFlight = captures[LaunchScreen.id] { return inFlight }
-        guard !stopping, openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart,
+        guard !stopping, !stepsClosed, openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart,
               settings.launchTimeout > 0 else { return nil }
         let started = Date().timeIntervalSince1970
         // The first attempt waits for the app to open; a retake waits like a step's.
@@ -412,6 +413,7 @@ actor Recorder {
     }
 
     private func restartSettle() {
+        guard !stepsClosed else { return }
         settleTask?.cancel()
         let mine = session
         let delay = settle
@@ -435,7 +437,7 @@ actor Recorder {
     @discardableResult
     private func startCapture(stepId: String, again: Bool = false) -> Task<Void, Never>? {
         if let inFlight = captures[stepId] { return inFlight }
-        guard let s = state, let step = s.steps.first(where: { $0.id == stepId }), again || !step.screenshot else { return nil }
+        guard !stepsClosed, let s = state, let step = s.steps.first(where: { $0.id == stepId }), again || !step.screenshot else { return nil }
         // The settle clock is the wall clock, not the injected `now`: a fixed test clock would never
         // reach the deadline. `now` only stamps the launch window.
         let started = Date().timeIntervalSince1970
