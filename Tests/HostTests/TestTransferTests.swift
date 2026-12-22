@@ -102,28 +102,6 @@ final class TestTransferTests: XCTestCase {
         XCTAssertEqual(Set(leftovers()), [held.token, preview.token])
     }
 
-    func testImportOrigin() async {
-        let allowed: [(String?, String?)] = [
-            (nil, "127.0.0.1:7420"), (nil, nil),
-            ("http://127.0.0.1:7420", "127.0.0.1:7420"), ("http://LOCALHOST:7420", "localhost:7420"),
-            // The Vite dev server's proxy sends its own page's origin and SCOUT's host.
-            ("http://localhost:5173", "127.0.0.1:7420"),
-        ]
-        for (origin, host) in allowed {
-            XCTAssertNoThrow(try checkImportOrigin(origin, host: host), "\(origin ?? "-") to \(host ?? "-")")
-        }
-        let refused: [(String, String?)] = [
-            ("https://example.com", "127.0.0.1:7420"), ("null", "127.0.0.1:7420"), ("null", "null"), ("", ""),
-            ("http://127.0.0.1:7421", "127.0.0.1:7420"), ("http://127.0.0.1", "127.0.0.1:7420"),
-            ("http://localhost:7420", "127.0.0.1:7420"), ("http://localhost:7420", nil),
-            ("http://localhost:5174", "127.0.0.1:7420"), ("http://localhost:5173.example.com", "127.0.0.1:7420"),
-            ("http://127.0.0.1:7420.example.com", "127.0.0.1:7420"),
-        ]
-        for (origin, host) in refused {
-            await assertHTTP(.forbidden) { try checkImportOrigin(origin, host: host) }
-        }
-    }
-
     /// What export and a replace both ask before they touch a test's files.
     func testCheckUnused() async throws {
         let playing = "A test is playing — stop it first"

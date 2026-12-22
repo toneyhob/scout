@@ -355,6 +355,8 @@ enum Server {
         defer { resume.cancel() }
 
         let router = Router(context: BasicWebSocketRequestContext.self)
+        // First, so it covers the page, the API and the WebSockets.
+        router.add(middleware: CallerCheck(port: opt.port))
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
 
         // MARK: WebSockets
@@ -555,8 +557,7 @@ enum Server {
             }
         }
         api.post("tests/import") { req, _ in
-            try checkImportOrigin(req.headers[.origin], host: req.head.authority)
-            return try await receiveImport(imports, body: req.body, scoutVersion: version)
+            try await receiveImport(imports, body: req.body, scoutVersion: version)
         }
         api.post("tests/import/:token") { req, ctx in
             let token = try ctx.parameters.require("token")

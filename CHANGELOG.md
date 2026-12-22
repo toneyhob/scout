@@ -5,6 +5,7 @@ All notable changes to SCOUT, newest first.
 ## Unreleased
 
 - UI Tests: export a test to a `.scout` file and import it on another Mac, as a new test, a copy, or in place of the existing one
+- SCOUT refuses requests and WebSocket connections from other web pages open in your browser
 
 ## 0.4.2
 

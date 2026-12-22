@@ -8,15 +8,6 @@ extension ImportPreview: ResponseEncodable {}
 
 struct ImportRequest: Decodable { var mode: ImportMode }
 
-/// Refuses an upload sent by another site's page, which could otherwise fill the disk. `host` is the request's own.
-/// No origin (curl) is fine, and so is the page of `npm run dev`: its proxy keeps the origin but not the host.
-func checkImportOrigin(_ origin: String?, host: String?) throws {
-    guard let origin = origin?.lowercased(), origin != "http://localhost:5173" else { return }
-    guard let host, let scheme = origin.range(of: "://"), origin[scheme.upperBound...] == host.lowercased() else {
-        throw HTTPError(.forbidden, message: "A test can only be imported from SCOUT's own page")
-    }
-}
-
 /// Writes the body to the new file `file` as it arrives, so an upload is never held in memory. Leaves no file
 /// when the body fails or grows past `limit`.
 func saveUpload(_ body: RequestBody, to file: URL, limit: Int = TestArchive.maxFile) async throws {
