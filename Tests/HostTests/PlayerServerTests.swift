@@ -226,7 +226,7 @@ final class PlayerServerTests: XCTestCase {
     }
 
     func testRoute() async throws {
-        let port = Int.random(in: 20000...40000)
+        let port = try CallerCheckTests.freePort()
         server = makeServer(port: port)
         let router = Router()
         router.add(middleware: CallerCheck(port: port))
@@ -234,9 +234,17 @@ final class PlayerServerTests: XCTestCase {
         let (started, start) = AsyncStream<Void>.makeStream()
         let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: port)),
                               onServerRunning: { _ in start.yield() })
-        let running = Task { try await app.runService(gracefulShutdownSignals: []); start.finish() }
+        let running = Task {
+            defer { start.finish() }
+            try await app.runService(gracefulShutdownSignals: [])
+        }
         defer { running.cancel() }
-        for await _ in started { break }
+        var up = false
+        for await _ in started { up = true; break }
+        guard up else {
+            try await running.value
+            return XCTFail("the server didn't start")
+        }
 
         var base = await server.begin(udid: "U", settings: PlayerSettings(video: .scout, fail: .init(status: 403, loads: 1)))
         var master = base + "/1/master.m3u8?u=" + encoded(stream)
