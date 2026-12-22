@@ -52,6 +52,7 @@ case "run", "serve":
         // Without its folder the option must not fall back on the user's own tests.
         guard let root = option("--test-root"), !root.hasPrefix("--") else { print(usage); exit(2) }
         opt.testRoot = URL(fileURLWithPath: root)
+        Settler.scratchRoot = opt.testRoot.appendingPathComponent("tmp")
         Simctl.opensWindows = false
     }
     opt.openBrowser = !args.contains("--no-open")

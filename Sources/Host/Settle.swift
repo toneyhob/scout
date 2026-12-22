@@ -62,6 +62,9 @@ struct Settler: Sendable {
         self.sleep = sleep
     }
 
+    /// Where the frames of a running settle are kept. Set once at start.
+    nonisolated(unsafe) static var scratchRoot = FileManager.default.temporaryDirectory
+
     private static let poll = Duration.milliseconds(50)
     /// How often a recording takes a frame while the app is busy.
     static let busyFrameEvery = 0.5
@@ -87,7 +90,7 @@ struct Settler: Sendable {
                       settings: TestSettings, busyFrames: Bool = false,
                       isStopped: @Sendable () async -> Bool = { false }) async -> SettleResult {
         let fm = FileManager.default
-        let scratch = fm.temporaryDirectory.appendingPathComponent("scout-settle-\(UUID().uuidString)")
+        let scratch = Self.scratchRoot.appendingPathComponent("scout-settle-\(UUID().uuidString)")
         try? fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: scratch) }
         let slots = [scratch.appendingPathComponent("a.png"), scratch.appendingPathComponent("b.png")]

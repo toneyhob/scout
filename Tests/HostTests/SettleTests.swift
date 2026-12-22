@@ -118,6 +118,20 @@ final class SettleTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data([1]))
     }
 
+    /// `--test-root` moves them there: a Host that is ended while it settles leaves them behind.
+    func testFramesInComparisonStayInTheScratchFolder() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("scratch-\(UUID().uuidString)")
+        let before = Settler.scratchRoot
+        Settler.scratchRoot = root
+        defer { Settler.scratchRoot = before; try? FileManager.default.removeItem(at: root) }
+        shots = FrameShots(frames: [1])
+        shots.onCapture = { XCTAssertEqual(try? FileManager.default.contentsOfDirectory(atPath: root.path).count, 1) }
+        let settler = Settler(signals: signals, shots: shots, match: { _, _ in true })
+        let result = await settler.settledFrame(udid: "U", bundleId: "b", to: url, after: clock(), deadline: clock() + 1, settings: s)
+        XCTAssertTrue(result.settled)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+    }
+
     func testPendingDebounceDelaysFirstFrame() async {
         let busyUntil = clock() + 0.3
         signals.idleFn = { Date().timeIntervalSince1970 < busyUntil

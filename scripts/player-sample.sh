@@ -76,12 +76,10 @@ check_probe() { check scripts/player-sample-probe.py "$UDID" "$PROBE" assets/pla
 check_test() {
   local port status=0
   ROOT=$(mktemp -d "${TMPDIR:-/tmp}/scout-player-sample.XXXXXX") || return 1
-  mkdir "$ROOT/tmp" "$ROOT/scout"
   # Not 7420, where the user's own SCOUT may be.
   port=$(python3 -c 'import socket; s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1])')
   [ "$port" != 7420 ] || return 1
-  # With a TMPDIR of its own, for the frames it compares while a screen settles.
-  TMPDIR="$ROOT/tmp/" "$SCOUT" run --port "$port" --no-open --test-root "$ROOT/scout" --clip-dir assets/player-clip \
+  "$SCOUT" run --port "$port" --no-open --test-root "$ROOT/scout" --clip-dir assets/player-clip \
     >"$ROOT/host.log" 2>&1 &
   HOST=$!
   curl -s -o /dev/null --retry 50 --retry-delay 0 --retry-connrefused --max-time 20 "http://127.0.0.1:$port/" ||
