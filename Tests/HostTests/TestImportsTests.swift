@@ -224,6 +224,22 @@ final class TestImportsTests: XCTestCase {
         XCTAssertEqual(existing.changedAt, p.changedAt, accuracy: 1)
     }
 
+    /// A folder the store can't read as a test is still one that `.new` would hit.
+    func testPreviewShowsAnUnreadableExisting() async throws {
+        let t = try make()
+        let file = try await export(t)
+        try write(b, t.id, "test.json", "not json")
+        let unreadable = try await upload(file)
+        XCTAssertEqual(unreadable.existing, ExistingTest(name: t.id, changedAt: try b.changedAt(bundleId: bundle, id: t.id)))
+
+        // Only runs, no test.json: nothing to date it by.
+        try fm.removeItem(at: dir(b, t.id))
+        _ = try saveRun(b, t.id)
+        let onlyRuns = try await upload(file)
+        XCTAssertEqual(onlyRuns.existing, ExistingTest(name: t.id, changedAt: 0))
+        await assertThrows(.alreadyExists) { _ = try imports.confirm(token: onlyRuns.token, mode: .new) }
+    }
+
     func testConfirmTwice() async throws {
         let token = try await upload(try await export(try make())).token
         _ = try imports.confirm(token: token, mode: .copy)

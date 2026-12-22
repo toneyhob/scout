@@ -47,9 +47,11 @@ struct TestImports: Sendable {
                                                      into: dir.appendingPathComponent("content"), scoutVersion: scoutVersion)
             let test = found.test
             var existing: ExistingTest?
-            if let local = try? store.load(bundleId: test.bundleId, id: test.id) {
-                existing = ExistingTest(name: local.name,
-                                        changedAt: try store.changedAt(bundleId: test.bundleId, id: test.id))
+            // The folder counts even when its test.json can't be read, as `.new` refuses it then too.
+            if try store.exists(bundleId: test.bundleId, id: test.id) {
+                let local = try? store.load(bundleId: test.bundleId, id: test.id)
+                existing = ExistingTest(name: local?.name ?? test.id,
+                                        changedAt: (try? store.changedAt(bundleId: test.bundleId, id: test.id)) ?? 0)
             }
             return ImportPreview(
                 token: token, name: test.name, bundleId: test.bundleId, testId: test.id, platform: test.platform,

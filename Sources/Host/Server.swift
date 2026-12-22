@@ -317,6 +317,8 @@ enum Server {
             return platform.map { probeDir.appendingPathComponent("\($0)/ScoutProbe.dylib").path }
         }
         let store = TestStore(root: opt.testRoot)
+        let imports = TestImports(store: store)
+        imports.reset()
         // Recorder changes reach the Hub through one stream, so the Web sees them in order.
         let (recordingChanges, recordingSink) = AsyncStream<RecordingState?>.makeStream()
         let recorder = Recorder(store: store, link: hub, shots: SnapshotScreenshotter(), screens: hub,
@@ -538,6 +540,34 @@ enum Server {
                 throw HTTPError(.notFound, message: "Couldn't find this entry")
             }
             return i
+        }
+        // MARK: Export and import
+        api.get("tests/:bundleId/:id/export") { _, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            try await checkDataIdle(bundleId, id)
+            let test = try await mapTestError { try store.load(bundleId: bundleId, id: id) }
+            do {
+                let file = try await store.export(bundleId: bundleId, id: id, scoutVersion: version)
+                return try fileResponse(file, name: TestArchive.fileName(for: test.name))
+            } catch {
+                throw transferHTTPError(error)
+            }
+        }
+        api.post("tests/import") { req, _ in
+            try await receiveImport(imports, body: req.body, scoutVersion: version)
+        }
+        api.post("tests/import/:token") { req, ctx in
+            let token = try ctx.parameters.require("token")
+            let r: ImportRequest
+            do { r = try await req.decode(as: ImportRequest.self, context: ctx) }
+            catch { throw HTTPError(.badRequest, message: "Invalid data") }
+            return try await confirmImport(imports, token: token, mode: r.mode, checkIdle: checkDataIdle,
+                                           isBusy: { pass.isBusy(bundleId: $0, testId: $1) })
+        }
+        api.delete("tests/import/:token") { _, ctx in
+            let token = try ctx.parameters.require("token")
+            do { try imports.cancel(token: token) } catch { throw transferHTTPError(error) }
+            return HTTPResponse.Status.noContent
         }
         api.get("tests/:bundleId/:id/data") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
