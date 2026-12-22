@@ -48,6 +48,7 @@ final class FakeSettleSignals: SettleSignals, @unchecked Sendable {
     func set(inFlight: Int) { lock.withLock { _inFlight = inFlight } }
     func set(focusTime: Double?) { lock.withLock { _focusTime = focusTime } }
 
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading { .outOfDate }
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? {

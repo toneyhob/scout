@@ -58,6 +58,20 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     var idle: IdleReport? { get { lock.withLock { _idle } } set { lock.withLock { _idle = newValue } } }
     private var _idle: IdleReport?
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { lock.withLock { _idle } }
+    /// What the players did and will do; a reading sees the part up to its end. Nil: `noWindow` answers instead.
+    var player: PlayerLog? { get { lock.withLock { _player } } set { lock.withLock { _player = newValue } } }
+    private var _player: PlayerLog? = PlayerLog()
+    var noWindow: PlayerReading { get { lock.withLock { _noWindow } } set { lock.withLock { _noWindow = newValue } } }
+    private var _noWindow = PlayerReading.outOfDate
+    /// Every `playerReading` window, in order.
+    var playerWindows: [(from: Double, to: Double)] { lock.withLock { _playerWindows } }
+    private var _playerWindows: [(from: Double, to: Double)] = []
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
+        lock.withLock {
+            _playerWindows.append((from, to))
+            return _player.map { .window($0.window(from: from, to: to)) } ?? _noWindow
+        }
+    }
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {

@@ -76,6 +76,54 @@ private struct NoDriver: ReplayDriver {
     func press(_ key: RemoteKey) async throws -> Int { 0 }
 }
 
+/// When the checks that can only be judged once a step is over (`Check.isAtEnd`) get their result.
+private enum AtEnd {
+    /// Just before the next press, except those with a `within`.
+    case beforeNextPress
+    /// At their limit: no press follows.
+    case atLimit
+    /// Without waiting: the last step of a lead-in, which recording follows.
+    case atOnce
+}
+
+private struct ChecksDone {
+    /// In the order of the checks; nil for one not judged.
+    var results: [CheckResult?]
+    var activity: (requests: [RunRequest], events: [RunEvent])
+    /// It polled more than once.
+    var waited: Bool
+    /// The last one read; nil when the last poll read none.
+    var snapshot: AXSnapshot??
+    /// A stop cut the wait short; the checks still open have no result.
+    var stopped: Bool
+
+    var failed: Bool { results.contains { $0?.passed == false } }
+}
+
+/// The checks of a step, or of the launch when `bucket` is nil, that wait for the next press.
+private struct PendingChecks {
+    var bucket: Int?
+    var checks: [Check]
+    var results: [CheckResult?]
+    var since: Double
+
+    init?(_ done: ChecksDone, bucket: Int?, checks: [Check], since: Double) {
+        guard !done.stopped, done.results.contains(where: { $0 == nil }) else { return nil }
+        self.bucket = bucket; self.checks = checks; self.results = done.results; self.since = since
+    }
+}
+
+private extension PlayerReading {
+    /// What was known at `limit`: a check with a limit is not about what came later.
+    func cut(at limit: Double) -> PlayerReading {
+        guard case .window(var w) = self, limit < w.to else { return self }
+        w.to = limit
+        w.samples.removeAll { $0.ts > limit }
+        w.events.removeAll { $0.ts >= limit }
+        return .window(w)
+    }
+}
+
 /// Replays recorded UI tests: relaunch, then per step check focus, press, wait to settle and screenshot.
 /// A queue plays one or more tests with one driver; one queue at a time.
 actor Runner {
@@ -84,6 +132,7 @@ actor Runner {
     private let launcher: AppRelauncher
     private let settler: Settler
     private let now: @Sendable () -> Double
+    private let sleep: @Sendable (Duration) async throws -> Void
     /// The running queue; nil when idle.
     private(set) var progress: RunProgress?
     private var onProgress: (@Sendable (RunProgress?) -> Void)?
@@ -94,9 +143,11 @@ actor Runner {
     init(store: TestStore, signals: ReplaySignals, launcher: AppRelauncher, shots: Screenshotter,
          now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
          match: @escaping @Sendable (URL, URL) -> Bool = { Snapshot.framesMatch($0, $1) },
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          screens: (@Sendable ([TestRun]) async -> Void)? = nil) {
         self.store = store; self.signals = signals; self.launcher = launcher; self.screens = screens
-        self.settler = Settler(signals: signals, shots: shots, now: now, match: match); self.now = now
+        self.settler = Settler(signals: signals, shots: shots, now: now, match: match, sleep: sleep)
+        self.now = now; self.sleep = sleep
     }
 
     /// Starts a queue on its own task and returns at once; throws `.busy` while one runs.
@@ -260,33 +311,40 @@ actor Runner {
                                settled: launched.settled, settleReason: launched.reason)
         update { $0.phase = .playing }
         var launchSnapshot: AXSnapshot??
+        var pending: PendingChecks?
+        var launchStopped = false
         // A lead-in of no steps only relaunches.
         if !test.launchChecks.isEmpty, leadSteps != 0 {
             let done = await runChecks(test.launchChecks, test: test, recorded: baseline.launch, udid: udid,
-                                       since: launchFrom, settings: s, background: baseline.background)
+                                       since: launchFrom, settings: s, background: baseline.background,
+                                       atEnd: steps.isEmpty ? .atLimit : .beforeNextPress, isStopped: isStopped)
             // As for steps, the strict check and the diff both look at the calls until the checks ended.
             launch.settledAt = now()
-            if done.waited {
+            if done.waited, !done.stopped {
                 let again = await settle(run, test, stepId: save ? LaunchScreen.id : nil, afterPress: true, udid: udid, settings: s)
                 if again.image { launch.screenshot = true }
                 launch.settled = again.settled
                 launch.settleReason = again.reason
             }
-            launch.checks = done.results
+            launch.checks = done.results.compactMap { $0 }
             launchSnapshot = done.snapshot
+            launchStopped = done.stopped
+            pending = PendingChecks(done, bucket: nil, checks: test.launchChecks, since: launchFrom)
         }
         if save { await saveSnapshot(run, test, stepId: LaunchScreen.id, read: launchSnapshot, udid: udid) }
         run.launch = launch
-        if launch.checks.contains(where: { !$0.passed }) {
+        if launchStopped || launch.checks.contains(where: { !$0.passed }) {
             await closeWindow(&run, bucket: nil, from: launchFrom, to: now(), settings: s, baseline: baseline)
             skip(&run, from: 0, onUpdate: onUpdate)
+            run.warning = swapWarning(run, settings: s)
             // A stop while the checks polled ends the run as a stop, as it would before any step.
             return finish(&run, await isStopped() ? .stopped : .failed, save: save, onUpdate: onUpdate)
         }
 
         let status = await playSteps(steps, test: test, run: &run, udid: udid, settings: s, driver: driver,
                                      capture: save, isStopped: isStopped, onUpdate: onUpdate,
-                                     baseline: baseline, launchFrom: launchFrom)
+                                     baseline: baseline, launchFrom: launchFrom, pending: pending)
+        run.warning = swapWarning(run, settings: s)
         return finish(&run, status, save: save, onUpdate: onUpdate)
     }
 
@@ -294,9 +352,12 @@ actor Runner {
     /// the remaining steps are marked skipped. Does not save or finish the run. Takes no screenshots when `capture` is false.
     /// A request belongs to the last step pressed before it started, or to the launch before the first press:
     /// each window runs from its press (or `launchFrom`) to the next press, or to the end of play.
+    /// `pending` holds the launch checks to judge before the first press.
     private func playSteps(_ steps: [Step], test: UITestCase, run: inout TestRun, udid: String, settings s: TestSettings,
                            driver: ReplayDriver, capture: Bool, isStopped: @Sendable () async -> Bool,
-                           onUpdate: @Sendable (TestRun) -> Void, baseline: ApiBaseline, launchFrom: Double) async -> RunStatus {
+                           onUpdate: @Sendable (TestRun) -> Void, baseline: ApiBaseline, launchFrom: Double,
+                           pending: PendingChecks?) async -> RunStatus {
+        var pending = pending
         /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
         /// the screen the test expects next. Holds that step's index until then.
         var deferred: Int?
@@ -308,22 +369,45 @@ actor Runner {
             await closeWindow(&run, bucket: w.bucket, from: w.from, to: to, settings: s, baseline: baseline)
             onUpdate(run)
         }
+        /// Judges the checks that waited for the next press. False when one failed, which fails the step they belong to.
+        func judgePending() async -> Bool {
+            guard var p = pending else { return true }
+            pending = nil
+            await judge(p.checks, into: &p.results, since: p.since, udid: udid, bundleId: test.bundleId)
+            let results = p.results.compactMap { $0 }
+            let failed = results.contains { !$0.passed }
+            if let b = p.bucket {
+                run.steps[b].checks = results
+                if failed {
+                    run.steps[b].status = .failed
+                    run.steps[b].error = "A check failed"
+                }
+            } else {
+                run.launch?.checks = results
+            }
+            onUpdate(run)
+            return !failed
+        }
+        /// Ends the play before the press of step `i`.
+        func stop(before i: Int) async -> RunStatus {
+            if let d = deferred {
+                run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s).settled
+                await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
+            }
+            await close(at: now())
+            skip(&run, from: i, onUpdate: onUpdate)
+            return .stopped
+        }
         for (i, step) in steps.enumerated() {
             let stepStart = now()
-            if await isStopped() {
-                if let d = deferred {
-                    run.steps[d].frameSettled = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s).settled
-                    await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
-                }
-                await close(at: now())
-                skip(&run, from: i, onUpdate: onUpdate)
-                return .stopped
-            }
+            if await isStopped() { return await stop(before: i) }
             var result = run.steps[i]
             result.startedAt = stepStart
             var flushTime = 0.0
             /// The snapshot the step's checks read last; nil when they read none.
             var checkSnapshot: AXSnapshot??
+            var pendingFailed = false
+            var checksStopped = false
             let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
                                         settle: { await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s) },
                                         focusReady: { focusSnapshot in
@@ -336,7 +420,20 @@ actor Runner {
                     deferred = nil
                     flushTime = now() - t
                 }
-            })
+            }, beforePress: {
+                guard pending != nil else { return true }
+                if await isStopped() { return false }
+                let t = now()
+                pendingFailed = !(await judgePending())
+                flushTime += now() - t
+                return !pendingFailed
+            }, isStopped: isStopped)
+            if pressed == nil, result.error == nil {
+                guard pendingFailed else { return await stop(before: i) }
+                await close(at: now())
+                skip(&run, from: i, onUpdate: onUpdate)
+                return .failed
+            }
             // Press to settled: the checks and the previous step's deferred screenshot do not count.
             result.durationMs = Int(((now() - stepStart - flushTime) * 1000).rounded())
 
@@ -346,22 +443,27 @@ actor Runner {
                 // Live progress until the window closes at the next press.
                 var checked: (requests: [RunRequest], events: [RunEvent])?
                 if result.error == nil, !step.checks.isEmpty {
+                    let last = i == steps.count - 1
                     let done = await runChecks(step.checks, test: test, recorded: baseline.steps[step.id], udid: udid,
-                                               since: pressed, settings: s, background: baseline.background)
+                                               since: pressed, settings: s, background: baseline.background,
+                                               atEnd: !last ? .beforeNextPress : capture ? .atLimit : .atOnce,
+                                               isStopped: isStopped)
                     // The strict check and the diff both look at the calls until the checks ended.
                     let checksEnd = now()
                     result.settledAt = checksEnd
-                    if done.waited {
+                    if done.waited, !done.stopped {
                         let again = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s)
                         if again.image { result.screenshot = true }
                         // The frame after the checks is the step's screen: its settle decides.
                         result.settled = again.settled
                         result.settleReason = again.reason
                     }
-                    result.checks = done.results
+                    result.checks = done.results.compactMap { $0 }
+                    checksStopped = done.stopped
+                    pending = PendingChecks(done, bucket: i, checks: step.checks, since: pressed)
                     checked = done.activity
                     checkSnapshot = done.snapshot
-                    if done.results.contains(where: { !$0.passed }) { result.error = "A check failed" }
+                    if done.failed { result.error = "A check failed" }
                 }
                 let final: (requests: [RunRequest], events: [RunEvent])
                 if let checked { final = checked } else { final = await signals.stepActivity(udid: udid, from: pressed, to: now()) }
@@ -369,9 +471,12 @@ actor Runner {
                 result.dataMisses = misses(final.requests, settings: s)
                 result.events = final.events.map(\.name)
             } else {
+                // The focus check failed: no press ends the step before, so its checks are judged now.
+                _ = await judgePending()
                 await close(at: now())
             }
-            result.status = result.error == nil ? .passed : .failed
+            // Checks cut short by a stop neither passed nor failed.
+            result.status = result.error != nil ? .failed : checksStopped ? .skipped : .passed
 
             if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
                 deferred = i
@@ -407,6 +512,11 @@ actor Runner {
             run.steps[i] = result
             onUpdate(run)
 
+            if checksStopped {
+                await close(at: now())
+                skip(&run, from: i + 1, onUpdate: onUpdate)
+                return .stopped
+            }
             if result.status == .failed {
                 await close(at: now())
                 skip(&run, from: i + 1, onUpdate: onUpdate)
@@ -423,7 +533,15 @@ actor Runner {
         let activity = await signals.stepActivity(udid: run.udid, from: from, to: to)
         let events = activity.events.map(\.name)
         let dataMisses = misses(activity.requests, settings: settings)
+        var player: PlayerState?
+        var playerEvents: [PlayerEvent]?
+        if case .window(let w) = await signals.playerReading(udid: run.udid, bundleId: run.bundleId, from: from, to: to) {
+            player = w.state
+            playerEvents = w.events.isEmpty ? nil : w.events
+        }
         if let b = bucket {
+            run.steps[b].player = player
+            run.steps[b].playerEvents = playerEvents
             run.steps[b].requests = activity.requests
             run.steps[b].events = events
             run.steps[b].dataMisses = dataMisses
@@ -431,6 +549,8 @@ actor Runner {
                                                baseline: baseline.steps[run.steps[b].stepId], background: baseline.background)
         } else {
             var launch = run.launch ?? RunLaunch()
+            launch.player = player
+            launch.playerEvents = playerEvents
             launch.requests = activity.requests
             launch.events = events
             launch.dataMisses = dataMisses
@@ -438,6 +558,13 @@ actor Runner {
                                          background: baseline.background)
             run.launch = launch
         }
+    }
+
+    /// The app loaded a video, but none came from SCOUT although the test asks for it.
+    private func swapWarning(_ run: TestRun, settings: TestSettings) -> String? {
+        guard settings.player?.replaces == true else { return nil }
+        let kinds = ([run.launch?.playerEvents] + run.steps.map(\.playerEvents)).flatMap { $0 ?? [] }.map(\.kind)
+        return kinds.contains(.load) && !kinds.contains(.answer) ? "The app's video was not replaced" : nil
     }
 
     /// Unserved calls to mocked endpoints that failed for real: what the recorded data is missing.
@@ -507,50 +634,99 @@ actor Runner {
         return (try? FileManager.default.copyItem(at: src, to: dst)) != nil
     }
 
-    /// Polls every 300 ms until every check except `noApiErrors` passes or `focusRecheck` runs out, then evaluates
-    /// `noApiErrors` once over the final window. A passed `apiMatchesRecording` is not evaluated again. Results come in
-    /// the order of `checks`; `waited` is true when it polled more than once. `recorded` is the baseline of the screen
-    /// being checked: a step's, or the launch's. `snapshot` is the last one read; nil when none was read.
+    /// Polls every 300 ms until every check except `noApiErrors` has its result, then evaluates `noApiErrors` once over
+    /// the final window. A check's limit is `since` plus its `within`, or else `focusRecheck` from now.
+    /// - Something that happened (`sticks`, `apiMatchesRecording`) stays passed.
+    /// - The others are read again on each poll until all pass in the same one, or until their own limit.
+    /// - An at-end check is judged once, at the time `atEnd` says.
+    /// A stop ends the wait between two polls. `recorded` is the baseline of the screen being checked: a step's, or the launch's.
     private func runChecks(_ checks: [Check], test: UITestCase, recorded: StepBaseline?, udid: String, since: Double,
-                           settings s: TestSettings, background: Set<String>)
-        async -> (results: [CheckResult], activity: (requests: [RunRequest], events: [RunEvent]), waited: Bool,
-                  snapshot: AXSnapshot??) {
-        let deadline = now() + s.focusRecheck
-        var results = [CheckResult?](repeating: nil, count: checks.count)
-        var activity = (requests: [RunRequest](), events: [RunEvent]())
-        var polls = 0
-        var last: AXSnapshot??
-        let polled = checks.indices.filter { checks[$0].kind != .noApiErrors }
-        if !polled.isEmpty {
-            while true {
-                polls += 1
-                let snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
-                last = .some(snap)
-                activity = await signals.stepActivity(udid: udid, from: since, to: now())
-                // A passed `apiMatchesRecording` stays passed: a late call while another check polls does not undo it.
-                for j in polled where !(checks[j].kind == .apiMatchesRecording && results[j]?.passed == true) {
-                    results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: activity.requests, events: activity.events,
-                                                    baseline: recorded, background: background)
-                }
-                if polled.allSatisfy({ results[$0]?.passed == true }) || now() >= deadline { break }
-                try? await Task.sleep(for: .milliseconds(300))
+                           settings s: TestSettings, background: Set<String>, atEnd: AtEnd,
+                           isStopped: @Sendable () async -> Bool) async -> ChecksDone {
+        let start = now()
+        func limit(_ c: Check) -> Double {
+            let limit = c.within.map { since + $0 } ?? start + s.focusRecheck
+            return c.isAtEnd && atEnd == .atOnce ? min(limit, start) : limit
+        }
+        var done = ChecksDone(results: Array(repeating: nil, count: checks.count), activity: ([], []), waited: false,
+                              snapshot: nil, stopped: false)
+        var open = checks.indices.filter {
+            let c = checks[$0]
+            return c.kind != .noApiErrors && !(c.isAtEnd && c.within == nil && atEnd == .beforeNextPress)
+        }
+        if open.isEmpty { done.activity = await signals.stepActivity(udid: udid, from: since, to: now()) }
+        while !open.isEmpty {
+            var snap: AXSnapshot?
+            if open.contains(where: { !checks[$0].isPlayer }) {
+                snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
+                done.snapshot = .some(snap)
+            } else {
+                done.snapshot = nil
             }
-        } else {
-            activity = await signals.stepActivity(udid: udid, from: since, to: now())
+            let at = now()
+            done.activity = await signals.stepActivity(udid: udid, from: since, to: at)
+            var player = PlayerReading.unreadable
+            if open.contains(where: { checks[$0].isPlayer }) {
+                player = await signals.playerReading(udid: udid, bundleId: test.bundleId, from: since, to: at)
+            }
+            // Waiting does not update the probe.
+            var outOfDate = false
+            if case .outOfDate = player { outOfDate = true }
+            for j in open where !checks[j].isAtEnd || at >= limit(checks[j]) || outOfDate {
+                done.results[j] = CheckEval.evaluate(checks[j], snapshot: snap, requests: done.activity.requests,
+                                                     events: done.activity.events, baseline: recorded, background: background,
+                                                     player: player.cut(at: limit(checks[j])))
+            }
+
+            let end = now()
+            open.removeAll { j in
+                let c = checks[j]
+                guard let result = done.results[j] else { return false }
+                if c.isAtEnd || c.isPlayer && outOfDate { return true }
+                // A late call while another check polls does not undo a passed `apiMatchesRecording`.
+                if result.passed, c.sticks || c.kind == .apiMatchesRecording { return true }
+                return (c.isPlayer ? at : end) >= limit(c)
+            }
+            if open.allSatisfy({ checks[$0].isAtEnd || done.results[$0]?.passed == true }) {
+                open.removeAll { !checks[$0].isAtEnd }
+            }
+            if open.isEmpty { break }
+            if await isStopped() {
+                for j in open { done.results[j] = nil }
+                done.stopped = true
+                return done
+            }
+            // A poll falls on each limit QA chose.
+            let next = open.compactMap { checks[$0].within == nil ? nil : limit(checks[$0]) }.min() ?? .infinity
+            try? await sleep(.seconds(max(0, min(0.3, next - now()))))
+            done.waited = true
         }
         for j in checks.indices where checks[j].kind == .noApiErrors {
-            results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: activity.requests, events: activity.events,
-                                            baseline: recorded, background: background)
+            done.results[j] = CheckEval.evaluate(checks[j], snapshot: nil, requests: done.activity.requests,
+                                                 events: done.activity.events, baseline: recorded, background: background)
         }
-        return (results.compactMap { $0 }, activity, polls > 1, last)
+        // After a failure no press follows to judge the rest before.
+        if done.failed, done.results.contains(where: { $0 == nil }) {
+            await judge(checks, into: &done.results, since: since, udid: udid, bundleId: test.bundleId)
+        }
+        return done
+    }
+
+    /// Judges the at-end checks that have no result yet, over the time from `since` to now.
+    private func judge(_ checks: [Check], into results: inout [CheckResult?], since: Double, udid: String, bundleId: String) async {
+        let reading = await signals.playerReading(udid: udid, bundleId: bundleId, from: since, to: now())
+        for j in checks.indices where results[j] == nil { results[j] = PlayerCheckEval.evaluate(checks[j], reading) }
     }
 
     /// Focus check, select gap, press and settle. A failure is left in `result.error`.
     /// `focusReady` runs once the recorded focus is confirmed, before the press, with the snapshot that confirmed it.
-    /// Returns when the press was sent (or tried); nil when the focus check failed first.
+    /// `beforePress` runs next, also without a recorded focus; false keeps the press from being sent.
+    /// Returns when the press was sent (or tried); nil when the focus check failed first, or, with no `result.error`,
+    /// when `beforePress` or a stop prevented it.
     private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
                          settings s: TestSettings, driver: ReplayDriver, settle: () async -> SettleResult,
-                         focusReady: (AXSnapshot?) async -> Void) async -> Double? {
+                         focusReady: (AXSnapshot?) async -> Void, beforePress: () async -> Bool,
+                         isStopped: @Sendable () async -> Bool) async -> Double? {
         guard case .press(let key) = step.action else { return nil }
 
         // The checks of the screen before this press: a text check there that renames the target (QA changed the
@@ -571,14 +747,16 @@ actor Runner {
                     result.actual = actual?.describe ?? "Nothing is focused"
                     return nil
                 }
-                try? await Task.sleep(for: .milliseconds(300))
+                if await isStopped() { return nil }
+                try? await sleep(.milliseconds(300))
             }
         }
+        guard await beforePress() else { return nil }
 
         if key == .select, let last = await signals.lastFocusChange(udid: udid) {
             // A loop rather than one sleep: the injected clock decides when the gap has passed.
             while now() - last < s.selectGap {
-                try? await Task.sleep(for: .seconds(s.selectGap - (now() - last)))
+                try? await sleep(.seconds(s.selectGap - (now() - last)))
             }
         }
 

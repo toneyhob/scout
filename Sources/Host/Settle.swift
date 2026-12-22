@@ -15,7 +15,7 @@ struct IdleReport: Sendable, Equatable {
 }
 
 /// What the Settler reads from the Hub.
-protocol SettleSignals: Sendable {
+protocol SettleSignals: PlayerSource {
     func inFlight(udid: String, ignoring: [String]) async -> Int
     func lastFocusChange(udid: String) async -> Double?
     /// Loads whose URL contains an `ignoring` substring do not count (the test's `waitIgnore`).
@@ -43,14 +43,17 @@ struct Settler: Sendable {
     let shots: Screenshotter
     let now: @Sendable () -> Double
     let match: @Sendable (URL, URL) -> Bool
+    let sleep: @Sendable (Duration) async throws -> Void
 
     init(signals: SettleSignals, shots: Screenshotter,
          now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
-         match: @escaping @Sendable (URL, URL) -> Bool = Snapshot.framesMatch) {
+         match: @escaping @Sendable (URL, URL) -> Bool = Snapshot.framesMatch,
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.signals = signals
         self.shots = shots
         self.now = now
         self.match = match
+        self.sleep = sleep
     }
 
     private static let poll = Duration.milliseconds(50)
@@ -90,18 +93,18 @@ struct Settler: Sendable {
                     }
                     continue
                 }
-                try? await Task.sleep(for: Self.poll)
+                try? await sleep(Self.poll)
                 continue
             }
             if wasBusy { gateClearedAt = now(); wasBusy = false }
             cleared = true
             if let last {
                 let wait = max(last.at, gateClearedAt) + settings.stableFor - now()
-                if wait > 0 { try? await Task.sleep(for: .seconds(min(wait, max(deadline - now(), 0)))) }
+                if wait > 0 { try? await sleep(.seconds(min(wait, max(deadline - now(), 0)))) }
                 if Task.isCancelled || now() >= deadline { break }
                 guard await gateClear(udid: udid, bundleId: bundleId, after: after, settings: settings) else {
                     wasBusy = true
-                    try? await Task.sleep(for: Self.poll)
+                    try? await sleep(Self.poll)
                     continue
                 }
             }
@@ -109,7 +112,7 @@ struct Settler: Sendable {
             let at = now()
             guard await capture(udid: udid, to: slots[slot]) else {
                 older = nil
-                try? await Task.sleep(for: Self.poll)
+                try? await sleep(Self.poll)
                 continue
             }
             older = last?.slot

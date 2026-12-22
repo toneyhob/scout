@@ -61,6 +61,7 @@ final class FakeScreens: ScreenSource, @unchecked Sendable {
     }
     var lastFocusChange: Double?
     var idleReport: IdleReport?
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading { .outOfDate }
     func inFlight(udid: String, ignoring: [String]) async -> Int { inFlight }
     func lastFocusChange(udid: String) async -> Double? { lastFocusChange }
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { idleReport }
