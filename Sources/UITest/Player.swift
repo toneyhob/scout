@@ -38,24 +38,29 @@ public struct PlayerState: Codable, Equatable, Sendable {
     public var bitrate: Double?
     public var videoRect: PlayerRect?
     public var players: Int
+    /// False until the audio and subtitle lists are loaded. Nil in older data, which does not say.
+    public var tracksKnown: Bool?
 
     public init(status: PlayerStatus, position: Double, duration: Double? = nil, rate: Double, muted: Bool,
                 audio: PlayerOption? = nil, audioOptions: [PlayerOption] = [],
                 subtitle: PlayerOption? = nil, subtitleOptions: [PlayerOption] = [], subtitleText: String? = nil,
                 videoHeight: Int? = nil, maxHeight: Int? = nil,
                 stalls: Int = 0, droppedFrames: Int = 0, bitrate: Double? = nil,
-                videoRect: PlayerRect? = nil, players: Int = 0) {
+                videoRect: PlayerRect? = nil, players: Int = 0, tracksKnown: Bool? = nil) {
         self.status = status; self.position = position; self.duration = duration
         self.rate = rate; self.muted = muted
         self.audio = audio; self.audioOptions = audioOptions
         self.subtitle = subtitle; self.subtitleOptions = subtitleOptions; self.subtitleText = subtitleText
         self.videoHeight = videoHeight; self.maxHeight = maxHeight
         self.stalls = stalls; self.droppedFrames = droppedFrames; self.bitrate = bitrate
-        self.videoRect = videoRect; self.players = players
+        self.videoRect = videoRect; self.players = players; self.tracksKnown = tracksKnown
     }
 
     /// Until the item has loaded, `position` says nothing: a player that starts at 10:00 was never at 0:00.
     var hasPosition: Bool { status != .loading && status != PlayerStatus.none }
+
+    /// Until then, no audio and no subtitles means "not known", not "off".
+    var hasTracks: Bool { status != .loading && tracksKnown != false }
 }
 
 public struct PlayerEvent: Codable, Equatable, Sendable {

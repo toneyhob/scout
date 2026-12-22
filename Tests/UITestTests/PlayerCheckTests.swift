@@ -226,6 +226,25 @@ final class PlayerCheckTests: XCTestCase {
         XCTAssertEqual(r.actual, "off (available: English, French)")
     }
 
+    /// "Subtitles off" must not pass only because the lists are not there yet.
+    func testAudioAndSubtitlesFailUntilTheTracksAreKnown() {
+        func state(_ status: PlayerStatus, known: Bool?) -> PlayerWindow {
+            window([(0, status, 1)]) {
+                $0.audio = english; $0.audioOptions = [english]; $0.tracksKnown = known
+            }
+        }
+        for c in [valid(.playerAudio), check(.playerSubtitles)] {
+            for w in [state(.playing, known: false), state(.loading, known: true), state(.loading, known: nil)] {
+                let r = eval(c, w)
+                XCTAssertFalse(r.passed, "\(c.kind)")
+                XCTAssertEqual(r.actual, "audio and subtitles are not loaded yet", "\(c.kind)")
+            }
+            XCTAssertTrue(eval(c, state(.playing, known: true)).passed, "\(c.kind)")
+            // Old data does not say.
+            XCTAssertTrue(eval(c, state(.playing, known: nil)).passed, "\(c.kind)")
+        }
+    }
+
     func testSubtitleTextLooksAtTheWholeWindow() {
         var w = window([(0, .playing, 1), (1, .playing, 2)])
         w.samples[0].state.subtitleText = "Oh, hello there"

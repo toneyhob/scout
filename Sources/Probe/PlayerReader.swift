@@ -52,7 +52,10 @@ final class PlayerReader {
         watch.token = player.observe(\.currentItem, options: .initial) { [weak self, weak watch] player, _ in
             guard let self, let watch, let item = player.currentItem else { return }
             let itemWatch = ItemWatch.watch(item, of: watch)
-            onMain { self.loaded(itemWatch) }
+            onMain {
+                watch.lastItem = itemWatch.id
+                self.loaded(itemWatch)
+            }
         }
     }
 
@@ -60,7 +63,6 @@ final class PlayerReader {
     private func loaded(_ watch: ItemWatch) {
         guard !watch.loaded else { return }
         watch.loaded = true
-        watch.player.lastItem = watch.id
         emit(PlayerEvent(ts: watch.loadedAt, player: watch.player.id, main: false, kind: .load, name: watch.name),
              of: watch.player)
         watch.token = watch.item?.observe(\.status, options: .initial) { [weak self, weak watch] item, _ in
@@ -175,7 +177,7 @@ final class PlayerReader {
     private func state(of player: AVPlayer, _ watch: PlayerWatch, rect: PlayerRect?, players: Int) -> PlayerState {
         let rate = Double(player.rate)
         var state = PlayerState(status: PlayerStatus.none, position: 0, rate: rate.isFinite ? rate : 0,
-                                muted: player.isMuted, players: players)
+                                muted: player.isMuted, players: players, tracksKnown: false)
         guard let current = watch.item, let item = current.item else {
             guard let end = watch.endWithoutItem else { return state }
             // As it was last seen, tracks included.
@@ -197,6 +199,7 @@ final class PlayerReader {
         state.status = current.status(of: player, item: item, position: state.position)
         state.duration = seconds(item.duration)
         if let tracks = current.tracks {
+            state.tracksKnown = true
             state.audio = tracks.audio?.selected(in: item)
             state.audioOptions = tracks.audio?.options ?? []
             state.subtitle = tracks.subtitles?.selected(in: item)
@@ -271,7 +274,7 @@ private final class PlayerWatch {
     var last: PlayerSample?
     /// The item that last played to its end, and where that was.
     var end: End?
-    /// The newest item it loaded.
+    /// The item that was its current one last. It may have been that before.
     var lastItem: Int?
     /// The item's tracks were known at `last`.
     var knewTracks = false

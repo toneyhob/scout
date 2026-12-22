@@ -61,6 +61,7 @@ final class PlayerScreen: UIViewController {
     private let url: URL
     private let asset: AVURLAsset?
     private var player: AVPlayer?
+    private var firstItem: AVPlayerItem?
     private var videoView: UIView?
     private var controller: AVPlayerViewController?
     private var preview: AVPlayer?
@@ -108,6 +109,7 @@ final class PlayerScreen: UIViewController {
         }
         silence(player)
         self.player = player
+        firstItem = player.currentItem
         if kind == .controller {
             let controller = AVPlayerViewController()
             controller.showsPlaybackControls = false
@@ -156,6 +158,7 @@ final class PlayerScreen: UIViewController {
         failure = nil
         player?.pause()
         player = nil
+        firstItem = nil
         controller?.willMove(toParent: nil)
         videoView?.removeFromSuperview()
         controller?.removeFromParent()
@@ -210,6 +213,7 @@ final class PlayerScreen: UIViewController {
             ("back", { [weak self] in self?.skip(-10) }),
             ("audio", { [weak self] in self?.selectNext(.audible) }),
             ("subtitles", { [weak self] in self?.selectNext(.legible) }),
+            ("reuse", { [weak self] in self?.reuse() }),
             ("close", { [weak self] in self?.close() }),
         ]
         for (name, action) in actions {
@@ -235,6 +239,21 @@ final class PlayerScreen: UIViewController {
         guard let player else { return }
         let to = CMTimeAdd(player.currentTime(), CMTime(seconds: seconds, preferredTimescale: 600))
         player.seek(to: to, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Puts the first item back in the queue, 3 s before its end, after another item.
+    private func reuse() {
+        guard let queue = player as? AVQueuePlayer, let item = firstItem else { return }
+        queue.removeAllItems()
+        queue.insert(newItem(), after: nil)
+        let end = CMTimeSubtract(item.duration, CMTime(seconds: 3, preferredTimescale: 600))
+        item.seek(to: end) { _ in
+            DispatchQueue.main.async {
+                queue.insert(item, after: nil)
+                queue.advanceToNextItem()
+                queue.play()
+            }
+        }
     }
 
     /// The next option of the group; subtitles also go through "off".

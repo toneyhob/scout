@@ -208,6 +208,9 @@ def plays(screen):
     app.check("one load", len(app.events("load")) == 1, app.events("load"))
     app.check("the load names host and file only",
               [e["name"] for e in app.events("load")] == ["127.0.0.1/master.m3u8"], app.events("load"))
+    known = [s.get("tracksKnown") for s in app.states()]
+    app.check("the tracks are unknown, then known", known and known == sorted(known, key=bool) and
+              known[0] is False and known[-1] is True, known)
     app.check("audio of the stream", names(last.get("audioOptions", [])) == LANGUAGES and
               last.get("audio", {}).get("language") == "en", last)
     app.check("subtitles of the stream", names(last.get("subtitleOptions", [])) == LANGUAGES and
@@ -280,6 +283,14 @@ for screen in ["layer", "controller", "queue", "subclass"]:
                   app.last().get("status") != "ended", 5), app.last())
     if screen == "queue":
         ends(app)  # the player drops its last item there
+        at = app.press("reuse")
+        app.until(lambda: app.new(at, "ended"), 20)
+        time.sleep(1.5)
+        app.read()
+        ended, loads = app.new(at, "ended"), app.new(at, "load")
+        after = app.states(ended[0]["ts"] + 0.3) if ended else []
+        app.check("an item put back stays ended too", len(ended) == 1 and len(loads) == 1 and len(after) >= 4 and
+                  all(s["status"] == "ended" for s in after), (ended, loads, [s["status"] for s in after]))
     app.press("close")
     time.sleep(1)
     gone = time.time()

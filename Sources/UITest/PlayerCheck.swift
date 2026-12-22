@@ -29,6 +29,7 @@ public enum PlayerCheckEval {
         // The window may carry one sample from before the press: it tells the current state, not what happened since.
         let sincePress = samples.filter { $0.ts >= window.from }
         let noPlayerNow = result(false, "No player now")
+        let noTracksYet = result(false, "audio and subtitles are not loaded yet")
 
         switch c.kind {
         case .playerStatus:
@@ -65,11 +66,13 @@ public enum PlayerCheckEval {
 
         case .playerAudio:
             guard let state = window.state else { return noPlayerNow }
+            guard state.hasTracks else { return noTracksYet }
             let passed = c.option.map { matches($0, state.audio, among: state.audioOptions) } ?? false
             return result(passed, chosen(state.audio, among: state.audioOptions))
 
         case .playerSubtitles:
             guard let state = window.state else { return noPlayerNow }
+            guard state.hasTracks else { return noTracksYet }
             let passed = c.option.map { matches($0, state.subtitle, among: state.subtitleOptions) }
                 ?? (state.subtitle == nil)
             return result(passed, chosen(state.subtitle, among: state.subtitleOptions))
