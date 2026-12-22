@@ -219,18 +219,62 @@ final class TestArchiveReadTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("test").path))
     }
 
+    /// Overwrites bytes at `offset` in the central header of `name`.
+    private func patch(_ file: URL, _ name: String, at offset: Int, _ value: [UInt8], line: UInt = #line) throws {
+        var bytes = try Data(contentsOf: file)
+        var from = 0, count = 0
+        while let r = bytes.range(of: Data([0x50, 0x4b, 0x01, 0x02]), in: from ..< bytes.count) {
+            let h = r.lowerBound
+            from = r.upperBound
+            let length = Int(bytes[h + 28]) | Int(bytes[h + 29]) << 8
+            guard length == name.utf8.count, bytes[h + 46 ..< h + 46 + length].elementsEqual(name.utf8) else { continue }
+            bytes.replaceSubrange(h + offset ..< h + offset + value.count, with: value)
+            count += 1
+        }
+        XCTAssertEqual(count, 1, name, line: line)
+        try bytes.write(to: file)
+    }
+
+    /// Lists `name` as 10 bytes long, whatever it holds.
+    private func lie(_ file: URL, _ name: String) throws {
+        try patch(file, name, at: 24, [10, 0, 0, 0])
+    }
+
+    func testRefusesModesTheStoreCannotUse() async throws {
+        // The Unix mode is the upper half of the external attributes: type, then permissions.
+        for (name, mode) in [("steps/", 0o040000), ("steps/", 0o040500), ("steps/a.png", 0o100000),
+                             ("steps/a.png", 0o100400)] {
+            let file = try await zip(good())
+            try patch(file, name, at: 40, [UInt8(mode & 0xff), UInt8(mode >> 8)])
+            try await refuses(file, .damaged, "\(name) \(String(mode, radix: 8))")
+            XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("test").path), name)
+        }
+    }
+
     func testLyingSizeStops() async throws {
         var files = try good()
         files["steps/z.png"] = Data(count: 5 * 1024 * 1024)
         let file = try await zip(files)
-        // The central header holds the size 22 bytes before the end of its 46 fixed bytes, then the name.
-        var bytes = try Data(contentsOf: file)
-        let name = try XCTUnwrap(bytes.range(of: Data("steps/z.png".utf8), options: .backwards))
-        let header = name.lowerBound - 46
-        XCTAssertEqual(Array(bytes[header ..< header + 4]), [0x50, 0x4b, 0x01, 0x02])
-        bytes.replaceSubrange(header + 24 ..< header + 28, with: [10, 0, 0, 0])
-        try bytes.write(to: file)
+        try lie(file, "steps/z.png")
         try await refuses(file)
+    }
+
+    func testLyingSizesPastTheLimitAreNeverUnpacked() async throws {
+        var files = try good()
+        let names = (0 ..< 5).map { "steps/z\($0).png" }
+        for name in names { files[name] = Data(count: 5 * 1024 * 1024) }
+        let file = try await zip(files)
+        // One stays honest, so no single file is larger than the largest listed.
+        for name in names.dropFirst() { try lie(file, name) }
+        let limit = 8 * 1024 * 1024
+        do {
+            _ = try await unpack(file, maxUnpacked: limit)
+            XCTFail("unpacked over the limit")
+        } catch {
+            XCTAssertEqual(error as? TestArchiveError, .tooBig(limit + 1))
+        }
+        // Refused before anything was written.
+        XCTAssertFalse(fm.fileExists(atPath: out.path))
     }
 
     func testNewer() async throws {

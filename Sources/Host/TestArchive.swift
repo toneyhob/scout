@@ -96,11 +96,11 @@ struct TestArchive: Sendable {
     static func unpack(_ file: URL, into dir: URL, scoutVersion: String,
                        maxUnpacked: Int = maxUnpacked) async throws -> ArchiveContent {
         let fm = FileManager.default
+        let largest = try await checkListing(file, maxUnpacked: maxUnpacked)
         try fm.createDirectory(at: dir.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Fails on an existing folder, which the cleanup below must not remove.
         try fm.createDirectory(at: dir, withIntermediateDirectories: false)
         do {
-            let largest = try await checkListing(file, maxUnpacked: maxUnpacked)
             // A size in the listing can lie, so the kernel stops any file that outgrows the largest one.
             // `-P ""` and an empty stdin: unzip fails on a password or a question instead of waiting.
             let unzip = try await Simctl.run(
@@ -125,7 +125,8 @@ struct TestArchive: Sendable {
         return y.lexicographicallyPrecedes(x)
     }
 
-    /// Checks the names, types and sizes `file` lists, before anything is unpacked. Returns the largest size.
+    /// Checks the names, types, permissions and sizes `file` lists, and the size of what it really holds, before
+    /// anything is unpacked. Returns the largest listed size.
     private static func checkListing(_ file: URL, maxUnpacked: Int) async throws -> Int {
         func lines(_ options: [String]) async throws -> [Substring] {
             let r = try await Simctl.run("/usr/bin/unzip", options + [file.path], stdin: Data())
@@ -143,15 +144,24 @@ struct TestArchive: Sendable {
         let listing = try await lines(["-Z", "-l"]).dropFirst(2).dropLast()
         guard listing.count == names.count else { throw TestArchiveError.damaged }
         var total = 0, largest = 0
-        for line in listing {
+        for (name, line) in zip(names, listing) {
             let fields = line.split(separator: " ")
-            guard fields.count > 3, fields[0].hasPrefix("-") || fields[0].hasPrefix("d"),
+            // unzip gives what it writes these permissions: without them the folder can't be read, changed or removed.
+            guard fields.count > 3, fields[0].hasPrefix(name.hasSuffix("/") ? "drwx" : "-rw"),
                   let size = Int(fields[3]), size >= 0 else { throw TestArchiveError.damaged }
             let (sum, overflow) = total.addingReportingOverflow(size)
             guard !overflow, sum <= maxUnpacked else { throw TestArchiveError.tooBig(overflow ? .max : sum) }
             total = sum
             largest = max(largest, size)
         }
+        // Listed sizes can lie: count the bytes that come out, up to one past the limit.
+        let count = try await Simctl.run(
+            "/bin/sh", ["-c", "/usr/bin/unzip -P '' -p \"$1\" | /usr/bin/head -c \"$2\" | /usr/bin/wc -c",
+                        "sh", file.path, String(maxUnpacked + 1)],
+            stdin: Data())
+        let text = String(decoding: count.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard count.code == 0, let real = Int(text) else { throw TestArchiveError.damaged }
+        guard real <= maxUnpacked else { throw TestArchiveError.tooBig(real) }
         return largest
     }
 
