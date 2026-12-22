@@ -48,10 +48,9 @@ case "run", "serve":
     opt.clipDir = option("--clip-dir").map { URL(fileURLWithPath: $0) } ?? share?.appendingPathComponent("player") ?? opt.clipDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
+    // Without its folder the option must not fall back on the user's own tests.
+    guard opt.readTestRoot(args) else { print(usage); exit(2) }
     if args.contains("--test-root") {
-        // Without its folder the option must not fall back on the user's own tests.
-        guard let root = option("--test-root"), !root.hasPrefix("--") else { print(usage); exit(2) }
-        opt.testRoot = URL(fileURLWithPath: root)
         Settler.scratchRoot = opt.testRoot.appendingPathComponent("tmp")
         Simctl.opensWindows = false
     }

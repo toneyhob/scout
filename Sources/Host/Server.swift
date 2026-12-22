@@ -21,6 +21,15 @@ struct ServerOptions {
     var driverCache: URL { testRoot.appendingPathComponent("driver") }
     /// Open the web UI in the default browser once the server listens (`scout run` without --no-open).
     var openBrowser = false
+
+    /// Reads `--test-root <dir>`. False when the folder is missing or given as `--test-root=<dir>`.
+    mutating func readTestRoot(_ args: [String]) -> Bool {
+        if args.contains(where: { $0.hasPrefix("--test-root=") }) { return false }
+        guard let i = args.firstIndex(of: "--test-root") else { return true }
+        guard i + 1 < args.count, !args[i + 1].isEmpty, !args[i + 1].hasPrefix("--") else { return false }
+        testRoot = URL(fileURLWithPath: args[i + 1])
+        return true
+    }
 }
 
 struct Items<T: Codable & Sendable>: ResponseEncodable {
