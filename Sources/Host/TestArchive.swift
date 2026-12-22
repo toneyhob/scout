@@ -107,7 +107,10 @@ struct TestArchive: Sendable {
                 "/bin/sh", ["-c", "ulimit -f \"$1\"; exec /usr/bin/unzip -P '' -q \"$2\" -d \"$3\"",
                             "sh", String(largest / 512 + (largest % 512 == 0 ? 1 : 2)), file.path, dir.path],
                 stdin: Data())
-            guard unzip.code == 0 else { throw TestArchiveError.damaged }
+            // The modes in the file can be anything, also ones the listing does not show, and a folder without owner
+            // access can't be read or removed. Before anything else, even when unzip failed. -R follows no links.
+            let chmod = try await Simctl.run("/bin/chmod", ["-R", "u+rwX", dir.path])
+            guard unzip.code == 0, chmod.code == 0 else { throw TestArchiveError.damaged }
             try checkFiles(dir, maxUnpacked: maxUnpacked)
             return try checkContent(dir, scoutVersion: scoutVersion)
         } catch {
@@ -125,7 +128,7 @@ struct TestArchive: Sendable {
         return y.lexicographicallyPrecedes(x)
     }
 
-    /// Checks the names, types, permissions and sizes `file` lists, and the size of what it really holds, before
+    /// Checks the names, types and sizes `file` lists, and the size of what it really holds, before
     /// anything is unpacked. Returns the largest listed size.
     private static func checkListing(_ file: URL, maxUnpacked: Int) async throws -> Int {
         func lines(_ options: [String]) async throws -> [Substring] {
@@ -144,10 +147,9 @@ struct TestArchive: Sendable {
         let listing = try await lines(["-Z", "-l"]).dropFirst(2).dropLast()
         guard listing.count == names.count else { throw TestArchiveError.damaged }
         var total = 0, largest = 0
-        for (name, line) in zip(names, listing) {
+        for line in listing {
             let fields = line.split(separator: " ")
-            // unzip gives what it writes these permissions: without them the folder can't be read, changed or removed.
-            guard fields.count > 3, fields[0].hasPrefix(name.hasSuffix("/") ? "drwx" : "-rw"),
+            guard fields.count > 3, fields[0].hasPrefix("-") || fields[0].hasPrefix("d"),
                   let size = Int(fields[3]), size >= 0 else { throw TestArchiveError.damaged }
             let (sum, overflow) = total.addingReportingOverflow(size)
             guard !overflow, sum <= maxUnpacked else { throw TestArchiveError.tooBig(overflow ? .max : sum) }

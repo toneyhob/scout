@@ -240,15 +240,56 @@ final class TestArchiveReadTests: XCTestCase {
         try patch(file, name, at: 24, [10, 0, 0, 0])
     }
 
-    func testRefusesModesTheStoreCannotUse() async throws {
-        // The Unix mode is the upper half of the external attributes: type, then permissions.
-        for (name, mode) in [("steps/", 0o040000), ("steps/", 0o040500), ("steps/a.png", 0o100000),
-                             ("steps/a.png", 0o100400)] {
+    /// Sets the Unix mode of `name`: the upper half of the external attributes, type then permissions.
+    private func setMode(_ file: URL, _ name: String, _ mode: Int) throws {
+        try patch(file, name, at: 40, [UInt8(mode & 0xff), UInt8(mode >> 8)])
+    }
+
+    /// Marks `name` as made on an Acorn, where the listing shows other permissions than the ones unzip applies.
+    private func setAcorn(_ file: URL, _ name: String, attributes: UInt8) throws {
+        try patch(file, name, at: 5, [13])
+        try patch(file, name, at: 38, [attributes, 0, 0, 0])
+    }
+
+    func testModesInTheFileLeaveTheTestUsable() async throws {
+        let cases: [(String, (URL) throws -> Void)] = [
+            ("steps/ 0", { try self.setMode($0, "steps/", 0o040000) }),
+            ("steps/ 500", { try self.setMode($0, "steps/", 0o040500) }),
+            ("png 0", { try self.setMode($0, "steps/a.png", 0o100000) }),
+            ("png 400", { try self.setMode($0, "steps/a.png", 0o100400) }),
+            ("acorn steps/", { try self.setAcorn($0, "steps/", attributes: 0x10) }),
+            ("acorn png", { try self.setAcorn($0, "steps/a.png", attributes: 0) }),
+        ]
+        for (what, change) in cases {
             let file = try await zip(good())
-            try patch(file, name, at: 40, [UInt8(mode & 0xff), UInt8(mode >> 8)])
-            try await refuses(file, .damaged, "\(name) \(String(mode, radix: 8))")
-            XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("test").path), name)
+            try change(file)
+            _ = try await unpack(file)
+            let dir = out.appendingPathComponent("test")
+            for entry in try fm.subpathsOfDirectory(atPath: dir.path) {
+                let attributes = try fm.attributesOfItem(atPath: dir.appendingPathComponent(entry).path)
+                let folder = attributes[.type] as? FileAttributeType == .typeDirectory
+                let needed = folder ? 0o700 : 0o600
+                let mode = try XCTUnwrap(attributes[.posixPermissions] as? Int)
+                XCTAssertEqual(mode & needed, needed, "\(what): \(entry) has \(String(mode, radix: 8))")
+            }
+            try fm.removeItem(at: out)
         }
+    }
+
+    func testRefusedFileWithClosedFolderLeavesNothing() async throws {
+        // Refused after unpacking.
+        var files = try good()
+        files["data.json"] = Data("{".utf8)
+        var file = try await zip(files)
+        try setAcorn(file, "steps/", attributes: 0x10)
+        try await refuses(file, .damaged, "bad data.json")
+        XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("test").path))
+        // Refused by unzip itself: a compression method it does not have.
+        file = try await zip(good())
+        try setAcorn(file, "steps/", attributes: 0x10)
+        try patch(file, "steps/a.png", at: 10, [99, 0])
+        try await refuses(file, .damaged, "unknown compression")
+        XCTAssertFalse(fm.fileExists(atPath: out.appendingPathComponent("test").path))
     }
 
     func testLyingSizeStops() async throws {
