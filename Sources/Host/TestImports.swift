@@ -24,10 +24,19 @@ enum TestImportError: Error, Equatable { case unknownToken, alreadyExists }
 struct TestImports: Sendable {
     let store: TestStore
 
-    /// Empties `imports` and `exports`, which hold nothing worth keeping across launches.
-    func reset() {
+    /// Removes what is more than a day old from `imports` and `exports`. Newer entries stay, as another SCOUT on
+    /// this root may be using them.
+    func reset(now: Date = Date()) {
+        let fm = FileManager.default
         for name in ["imports", "exports"] {
-            try? FileManager.default.removeItem(at: store.root.appendingPathComponent(name))
+            let dir = store.root.appendingPathComponent(name)
+            for entry in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                // The entry's own date: unpacked files carry the dates in the zip.
+                let url = dir.appendingPathComponent(entry)
+                guard let modified = try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date,
+                      now.timeIntervalSince(modified) > 24 * 3600 else { continue }
+                try? fm.removeItem(at: url)
+            }
         }
     }
 

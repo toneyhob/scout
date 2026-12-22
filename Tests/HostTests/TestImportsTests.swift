@@ -277,17 +277,45 @@ final class TestImportsTests: XCTestCase {
         XCTAssertEqual(leftovers(), [])
     }
 
-    func testReset() throws {
-        let t = try b.create(name: "Keep", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
-        let before = try files(dir(b, t.id))
-        _ = try imports.begin()
+    /// Another SCOUT on the same root may be using what is new.
+    func testResetRemovesOnlyOldEntries() async throws {
+        let t = try make()
+        let file = try await export(t)
+        _ = try b.create(name: "Keep", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
+        let tests = try files(bundleDir(b))
+        let importsDir = b.root.appendingPathComponent("imports")
         let exports = b.root.appendingPathComponent("exports")
         try fm.createDirectory(at: exports, withIntermediateDirectories: true)
-        try Data("z".utf8).write(to: exports.appendingPathComponent("old.scout"))
+        let twoDaysAgo = Date().addingTimeInterval(-48 * 3600)
+        func date(_ url: URL) throws { try fm.setAttributes([.modificationDate: twoDaysAgo], ofItemAtPath: url.path) }
+
+        /// A token folder, one claimed by a confirm and an export. Unpacked files are as old as the zip says.
+        func entries() async throws -> (token: String, urls: [URL]) {
+            let token = try await upload(file).token
+            let taken = importsDir.appendingPathComponent("\(UUID().uuidString.lowercased()).taken")
+            let inside = taken.appendingPathComponent("content/test.json")
+            try fm.createDirectory(at: inside.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: inside)
+            try date(inside)
+            let export = exports.appendingPathComponent("\(UUID().uuidString.lowercased()).scout")
+            try Data("z".utf8).write(to: export)
+            return (token, [importsDir.appendingPathComponent(token), taken, export])
+        }
+        let old = try await entries()
+        // New files inside don't make an old folder new.
+        for url in old.urls { try date(url) }
+        let fresh = try await entries()
 
         imports.reset()
+        for url in old.urls { XCTAssertFalse(fm.fileExists(atPath: url.path), url.path) }
+        for url in fresh.urls { XCTAssertTrue(fm.fileExists(atPath: url.path), url.path) }
+        XCTAssertTrue(fm.fileExists(atPath: fresh.urls[1].appendingPathComponent("content/test.json").path))
+        XCTAssertEqual(try files(bundleDir(b)), tests)
+        XCTAssertEqual(try imports.confirm(token: fresh.token, mode: .new), t)
+
+        // The same entry goes once it is a day old.
+        imports.reset(now: Date().addingTimeInterval(25 * 3600))
         XCTAssertEqual(leftovers(), [])
-        XCTAssertEqual((try? fm.contentsOfDirectory(atPath: exports.path)) ?? [], [])
-        XCTAssertEqual(try files(dir(b, t.id)), before)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: exports.path), [])
     }
 }
