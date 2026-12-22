@@ -256,6 +256,27 @@ export interface UITestCase {
   launchScreenshot: boolean
 }
 
+export type ImportMode = 'new' | 'copy' | 'replace'
+
+/** What an uploaded `.scout` file holds, and the local test it would meet. Times are in seconds. */
+export interface ImportPreview {
+  token: string
+  name: string
+  bundleId: string
+  testId: string
+  platform: string
+  device: string
+  osVersion: string
+  stepCount: number
+  responseCount: number
+  exportedAt: number
+  changedAt: number
+  /** The file's SCOUT version, when it is newer than this one. */
+  newerVersion?: string
+  /** `changedAt` is 0 when the local test can't be read. */
+  existing?: { name: string; changedAt: number }
+}
+
 export interface TestSummary {
   id: string
   name: string

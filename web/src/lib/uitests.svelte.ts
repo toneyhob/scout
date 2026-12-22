@@ -1,6 +1,7 @@
 import { api } from './api'
 import { t } from './i18n'
 import { session } from './session.svelte'
+import { afterImport } from './transfer'
 import { LAUNCH_ID, mergedSettings, withChecks } from './ui'
 import type { Check, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
@@ -20,6 +21,8 @@ class UITests {
   relaunching = $derived(
     (!!this.recording && !this.recording.connected) || (!!this.run && this.run.phase !== 'playing'),
   )
+  /** An imported test that isn't on the screen: its app must be selected, or installed, first. */
+  importNote = $state<{ name: string; bundleId: string; kind: 'select' | 'install' } | null>(null)
   /** Host error text (Thai), shown as it came back. */
   error = $state('')
   busy = $state(false)
@@ -283,6 +286,18 @@ class UITests {
     } catch (e) {
       this.error = message(e)
     }
+  }
+
+  /** Shows an imported test when its app is the selected one, else leaves a note saying how to see it. */
+  async imported(t: UITestCase) {
+    const kind = afterImport(t.bundleId, session.bundleId, session.apps.map((a) => a.bundleId))
+    this.importNote = kind === 'open' ? null : { name: t.name, bundleId: t.bundleId, kind }
+    if (kind !== 'open') return
+    // A replace keeps the step ids, so the image URLs must change for the browser to fetch them again.
+    this.images++
+    this.accepts++
+    await this.load(this.bundleId, this.udid)
+    await this.open(t.id)
   }
 
   /** Replaces the checks of one saved step, or of the opening screen for `LAUNCH_ID`; true when saved. */

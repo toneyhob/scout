@@ -7,7 +7,9 @@
   import { uitests as u } from '../lib/uitests.svelte'
   import type { RunSummary, TestSummary } from '../lib/types'
   import DataPanel from './DataPanel.svelte'
+  import ExportDialog from './ExportDialog.svelte'
   import Icon from './Icon.svelte'
+  import ImportDialog from './ImportDialog.svelte'
   import RunHistory from './RunHistory.svelte'
   import TestCard from './TestCard.svelte'
   import TestSettings from './TestSettings.svelte'
@@ -105,18 +107,76 @@
     return () => { window.removeEventListener('keydown', key); window.removeEventListener('click', click, true) }
   })
 
+  let exporting = $state<TestSummary | null>(null)
+
+  /** The `.scout` file being imported. */
+  let importing = $state<File | null>(null)
+  let fileInput = $state<HTMLInputElement>()
+  /** A file is being dragged over the tab. */
+  let dragging = $state(false)
+
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files')
+
+  function ondragfile(e: DragEvent) {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    e.dataTransfer!.dropEffect = 'copy'
+    dragging = true
+  }
+  function ondragleave(e: DragEvent) {
+    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) dragging = false
+  }
+  function ondrop(e: DragEvent) {
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    dragging = false
+    importing = e.dataTransfer!.files[0] ?? null
+  }
+  /** A file let go outside the tab, or over a dialog, must not make the browser open it and leave SCOUT. */
+  function refuseFile(e: DragEvent) {
+    if (!hasFiles(e) || e.defaultPrevented) return
+    e.preventDefault()
+    e.dataTransfer!.dropEffect = 'none'
+  }
+
+  function onpick() {
+    importing = fileInput?.files?.[0] ?? null
+    // So choosing the same file again is a change.
+    if (fileInput) fileInput.value = ''
+  }
+
+  const appName = (bundleId: string) => s.apps.find((a) => a.bundleId === bundleId)?.name ?? bundleId
+
   function newTest() {
     const name = window.prompt(t('uitests.promptName'))?.trim()
     if (name) u.create(name)
   }
 </script>
 
+<svelte:window ondragover={refuseFile} ondrop={refuseFile} />
+
+{#snippet importButton()}
+  <button class="btn" onclick={() => fileInput?.click()}>{t('uitests.import')}</button>
+{/snippet}
+
 {#snippet actions()}
   <button class="btn" onclick={newTest} disabled={isIOS || locked}>{t('uitests.newTestPlus')}</button>
   <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>{t('uitests.playAllBtn')}</button>
+  {@render importButton()}
 {/snippet}
 
-<div class="ut">
+<!-- svelte-ignore a11y_no_static_element_interactions (the Import button does the same from the keyboard) -->
+<div class="ut" ondragenter={ondragfile} ondragover={ondragfile} {ondragleave} {ondrop}>
+<input type="file" accept=".scout" hidden bind:this={fileInput} onchange={onpick} />
+{#if dragging}
+  <div class="drop">{t('uitests.importDrop')}</div>
+{/if}
+{#if u.importNote && u.importNote.bundleId !== s.bundleId}
+  <div class="note info rec" role="status">
+    <span class="wrap">{t(u.importNote.kind === 'select' ? 'uitests.importedSelect' : 'uitests.importedInstall', { name: u.importNote.name, app: appName(u.importNote.bundleId) })}</span>
+    <button class="icon-btn" aria-label={t('common.close')} title={t('common.close')} onclick={() => (u.importNote = null)}><Icon name="x" size={16} /></button>
+  </div>
+{/if}
 {#if u.run && !u.current}
   <div class="note info rec">
     <span>{runText}</span>
@@ -130,7 +190,10 @@
   </div>
 {/if}
 {#if !ready}
-  <p class="empty muted">{t('uitests.pickApp')}</p>
+  <div class="noapp">
+    <p class="empty muted">{t('uitests.pickApp')}</p>
+    {@render importButton()}
+  </div>
 {:else}
   {#if isIOS}
     <div class="note info">{t('uitests.tvosOnly')}</div>
@@ -155,6 +218,7 @@
           <li>
             <TestCard test={x} result={u.lastResult(x)} selected={u.current?.id === x.id} {locked} playingStep={playingStep(x)}
                       onopen={() => u.open(x.id)} ondelete={() => removeTest(x)} onduplicate={() => u.duplicate(x)}
+                      onexport={() => (exporting = x)}
                       ondata={() => (dataOf = x)} />
           </li>
         {:else}
@@ -218,13 +282,30 @@
 {/if}
 </div>
 
+{#if exporting}
+  <ExportDialog test={exporting} onclose={() => (exporting = null)} />
+{/if}
+
+{#if importing}
+  <ImportDialog file={importing} onimported={(x) => u.imported(x)} onclose={() => (importing = null)} />
+{/if}
+
 {#if dataOf}
   <DataPanel bundleId={dataOf.bundleId} testId={dataOf.id} name={dataOf.name} locked={dataLocked}
              onchange={() => u.loadDataCount()} onclose={() => (dataOf = null)} />
 {/if}
 
 <style>
-  .ut { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  .ut { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+  /* Lets the drag events through, so moving over it doesn't count as leaving the tab. */
+  .drop {
+    position: absolute; inset: 0; z-index: 7; display: grid; place-items: center; padding: 16px; pointer-events: none;
+    border: 2px dashed var(--accent); border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--text-1);
+    font-weight: 600; text-align: center;
+  }
+  .noapp { display: flex; flex-direction: column; align-items: flex-start; }
+  .noapp > .btn { margin-left: 16px; }
+  .wrap { min-width: 0; overflow-wrap: anywhere; }
   .layout { flex: 1 1 0; min-height: 0; display: flex; gap: 12px; align-items: stretch; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .actions > .btn { flex: 1 1 auto; }
@@ -250,7 +331,7 @@
 
   /* Below 900 px the list folds into a select above the header; the page scrolls, as the shell does. */
   @media (max-width: 899.98px) {
-    .ut { flex: none; }
+    .ut { flex: 1 0 auto; }
     .pick { display: flex; }
     .icon-btn.only-fold { display: grid; }
     .side { display: none; }

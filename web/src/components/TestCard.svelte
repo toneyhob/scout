@@ -6,7 +6,7 @@
   import type { RunSummary, TestSummary } from '../lib/types'
   import Icon from './Icon.svelte'
 
-  let { test, result, selected, locked, playingStep, onopen, ondelete, onduplicate, ondata }: {
+  let { test, result, selected, locked, playingStep, onopen, ondelete, onduplicate, onexport, ondata }: {
     test: TestSummary
     result?: RunSummary
     selected: boolean
@@ -16,6 +16,7 @@
     onopen: () => void
     ondelete: () => void
     onduplicate: () => void
+    onexport: () => void
     /** Opens the test's recorded API data. */
     ondata: () => void
   } = $props()
@@ -74,6 +75,10 @@
         </button>
         <button role="menuitem" class="item" onclick={() => { closeMenu(false); onduplicate() }}>
           <Icon name="copy" size={16} />{t('uitests.cardDuplicate')}
+        </button>
+        <!-- Focus goes back to the menu button first, so the dialog returns it there on close. -->
+        <button role="menuitem" class="item" onclick={() => { closeMenu(true); onexport() }}>
+          <Icon name="download" size={16} />{t('uitests.export')}
         </button>
         <button role="menuitem" class="item danger" onclick={() => { closeMenu(false); ondelete() }}>
           <Icon name="trash" size={16} />{t('uitests.cardDelete')}

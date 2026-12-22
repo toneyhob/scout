@@ -1,15 +1,19 @@
-import type { AppBuild, AppStatus, DataEntrySummary, Detail, InstalledApp, PrefChange, PrefEntry, PrefFile, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
+import { attachmentName } from './transfer'
+import type { AppBuild, AppStatus, DataEntrySummary, Detail, ImportMode, ImportPreview, InstalledApp, PrefChange, PrefEntry, PrefFile, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
+
+/** The Host's message of an error answer, with its status. */
+async function failure(res: Response) {
+  const text = await res.text()
+  let message = text
+  try {
+    message = JSON.parse(text).error?.message ?? text
+  } catch {}
+  return Object.assign(new Error(message || `${res.status} ${res.statusText}`), { status: res.status })
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init)
-  if (!res.ok) {
-    const text = await res.text()
-    let message = text
-    try {
-      message = JSON.parse(text).error?.message ?? text
-    } catch {}
-    throw Object.assign(new Error(message || `${res.status} ${res.statusText}`), { status: res.status })
-  }
+  if (!res.ok) throw await failure(res)
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
 }
@@ -91,6 +95,14 @@ export const api = {
     /** The request goes to the real API from then on. */
     removeEntry: (bundleId: string, id: string, entryId: string) =>
       request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { method: 'DELETE' }),
+    export: async (bundleId: string, id: string) => {
+      const res = await fetch(`${testPath(bundleId, id)}/export`)
+      if (!res.ok) throw await failure(res)
+      return { blob: await res.blob(), name: attachmentName(res.headers.get('Content-Disposition')) }
+    },
+    importFile: (file: Blob) => request<ImportPreview>('/api/tests/import', { method: 'POST', body: file }),
+    confirmImport: (token: string, mode: ImportMode) => request<UITestCase>(`/api/tests/import/${enc(token)}`, post({ mode })),
+    cancelImport: (token: string) => request<void>(`/api/tests/import/${enc(token)}`, { method: 'DELETE' }),
     duplicate: (bundleId: string, id: string) => request<UITestCase>(`${testPath(bundleId, id)}/duplicate`, { method: 'POST' }),
   },
   record: {

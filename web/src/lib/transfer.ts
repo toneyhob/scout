@@ -1,0 +1,21 @@
+import type { ImportMode, ImportPreview } from './types'
+
+/** The file name in an export's `Content-Disposition`; the Host puts the real one in `filename*`. */
+export function attachmentName(header: string | null): string {
+  const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  try {
+    if (encoded) return decodeURIComponent(encoded)
+  } catch {}
+  return 'test.scout'
+}
+
+/** How a previewed file may be installed. */
+export function importActions(p: ImportPreview): ImportMode[] {
+  return p.existing ? ['copy', 'replace'] : ['new']
+}
+
+/** What to do with an imported test of `bundleId`: show it, or say what stands in the way of seeing it. */
+export function afterImport(bundleId: string, selected: string, installed: string[]): 'open' | 'select' | 'install' {
+  if (bundleId === selected) return 'open'
+  return installed.includes(bundleId) ? 'select' : 'install'
+}
