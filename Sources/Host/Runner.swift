@@ -607,11 +607,13 @@ actor Runner {
         }
     }
 
-    /// The app loaded a video, but none came from SCOUT although the test asks for it.
+    /// The app loaded a video that did not come from SCOUT although the test asks for it. A load and its answer have the
+    /// same name; a cached video is loaded again without another answer.
     private func swapWarning(_ run: TestRun, settings: TestSettings) -> String? {
         guard settings.player?.replaces == true else { return nil }
-        let kinds = ([run.launch?.playerEvents] + run.steps.map(\.playerEvents)).flatMap { $0 ?? [] }.map(\.kind)
-        return kinds.contains(.load) && !kinds.contains(.answer) ? "The app's video was not replaced" : nil
+        let events = ([run.launch?.playerEvents] + run.steps.map(\.playerEvents)).flatMap { $0 ?? [] }
+        let answered = Set(events.filter { $0.kind == .answer }.map(\.name))
+        return events.contains { $0.kind == .load && !answered.contains($0.name) } ? "The app's video was not replaced" : nil
     }
 
     /// Unserved calls to mocked endpoints that failed for real: what the recorded data is missing.

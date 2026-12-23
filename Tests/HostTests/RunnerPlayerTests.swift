@@ -831,4 +831,21 @@ final class RunnerPlayerTests: XCTestCase {
             XCTAssertEqual(run.status, .passed)
         }
     }
+
+    /// A replaced preview does not hide that the video itself was not. One answer is enough for a video loaded twice.
+    func testWarnsForEachVideoThatWasNotReplaced() async throws {
+        let preview = "example.com/preview.m3u8", video = "example.com/video.mp4", warning = "The app's video was not replaced"
+        for (loads, answers, expected) in [
+            ([preview, video], [preview], warning), ([preview, "example.com/video.m3u8"], [preview, "example.com/video.m3u8"], nil),
+            ([preview, preview], [preview], nil),
+        ] as [([String], [String], String?)] {
+            try reset()
+            let signals = signals!
+            signals.player?.add(event: PlayerEvent(ts: 1000, player: 1, main: true, kind: .load, name: loads[0]))
+            for name in answers { signals.player?.add(event: PlayerEvent(ts: 1000, player: 0, main: false, kind: .answer, name: name)) }
+            onPress { _, t in signals.player?.add(event: PlayerEvent(ts: t, player: 2, main: true, kind: .load, name: loads[1])) }
+            let run = await play(try makeTest([step("a")], player: PlayerSettings(video: .scout)))
+            XCTAssertEqual(run.warning, expected, "\(loads)")
+        }
+    }
 }
