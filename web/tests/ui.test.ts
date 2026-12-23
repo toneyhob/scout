@@ -8,6 +8,7 @@ import {
   tabBadge,
   joinRun,
   stepNode,
+  launchNode,
   recordingText,
   historyOrder,
   initialTheme,
@@ -32,7 +33,7 @@ import {
   launchFailedNote,
 } from '../src/lib/ui.ts'
 import { t } from '../src/lib/i18n.ts'
-import type { Check, UITestCase, DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
+import type { Check, UITestCase, DataEntrySummary, RunSummary, RunLaunch, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
 const summary = (status: RunStatus, id = 'r'): RunSummary => ({
   id,
@@ -152,6 +153,20 @@ test('stepNode', () => {
   assert.equal(stepNode(rs('passed', false), true), 'unsettled')
   assert.equal(stepNode(rs('failed'), true, true), 'failed')
   assert.equal(stepNode(rs('skipped'), true), 'skipped')
+})
+
+test('launchNode', () => {
+  const launch = (over: Partial<RunLaunch> = {}): RunLaunch => ({ requests: [], events: [], dataMisses: [], checks: [], screenshot: true, settled: true, ...over })
+  const node = (l?: RunLaunch, status: RunStatus = 'stopped') => launchNode({ ...run([]), status, launch: l })
+  assert.equal(launchNode(null), 'number')
+  assert.equal(node(undefined, 'running'), 'playing')
+  assert.equal(node(undefined), 'missing')
+  // Also what a stopped run from before `unjudged` was kept shows.
+  assert.equal(node(launch()), 'passed')
+  assert.equal(node(launch({ settled: false })), 'unsettled')
+  assert.equal(node(launch({ unjudged: true })), 'skipped')
+  assert.equal(node(launch({ unjudged: true, settled: false })), 'skipped')
+  assert.equal(node(launch({ unjudged: true, checks: [{ checkId: 'c-1', passed: false, expected: '', actual: '' }] })), 'failed')
 })
 
 test('recordingText', () => {

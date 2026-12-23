@@ -88,6 +88,16 @@ export function stepNode(result: RunStep | undefined, hasRun: boolean, current =
   }
 }
 
+/** The opening screen's node: its checks and settling in the run, or a plain node with no run. */
+export function launchNode(run: TestRun | null): StepNode {
+  if (!run) return 'number'
+  const l = run.launch
+  if (!l) return run.status === 'running' ? 'playing' : 'missing'
+  if (l.checks.some((x) => !x.passed)) return 'failed'
+  if (l.unjudged) return 'skipped'
+  return l.settled ? 'passed' : 'unsettled'
+}
+
 /** The pill text on a step that passed but did not settle: names the reason, or the plain label for runs without one. */
 export function settleLabel(result: Pick<RunStep, 'settleReason'>): string {
   switch (result.settleReason) {

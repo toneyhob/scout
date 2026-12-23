@@ -358,6 +358,27 @@ final class RunnerPlayerTests: XCTestCase {
         }
     }
 
+    /// Stopped before step 1, while its focus is awaited, and while the opening screen's own checks are awaited; then with
+    /// everything judged, by a check or by the first press.
+    func testStopSaysThatTheOpeningScreensChecksWereLeftOpen() async throws {
+        let open = status(.playing, within: 600), start = 1000.0
+        for (checks, target, after, unjudged) in [
+            ([loads(1)], nil, 0.0, true), ([loads(1)], "Play", 3, true), ([open, loads(1)], "Play", 3, true),
+            ([loads(1, .atLeast)], "Play", 3, nil), ([], "Play", 3, nil), ([loads(1)], nil, 100, nil),
+        ] as [([Check], String?, Double, Bool?)] {
+            try reset()
+            signals.set(snapshots: [snapshot("Other")])
+            signals.player?.add(event: PlayerEvent(ts: start, player: 1, main: true, kind: .load))
+            let time = time!, test = try makeTest([step("a", label: target), step("b", label: "Play")], launchChecks: checks)
+            let run = await play(test, isStopped: { time.now >= start + after })
+
+            XCTAssertEqual(run.launch?.unjudged, unjudged, "\(checks.map(\.kind)) \(after)")
+            XCTAssertEqual(try store.loadRun(bundleId: bundle, testId: test.id, runId: run.id).launch?.unjudged, unjudged)
+            if after < 100 { XCTAssertEqual(run.status, .stopped) }
+            if unjudged == true { XCTAssertEqual(run.launch?.checks, []) }
+        }
+    }
+
     /// Whatever is being waited for, a stop ends it within a poll and no press follows.
     func testStopEndsEveryWait() async throws {
         enum Wait: CaseIterable { case launchSettle, stepSettle, refreshSettle, settleAfterChecks, selectGap }

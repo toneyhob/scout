@@ -462,13 +462,15 @@ public struct RunLaunch: Codable, Sendable, Equatable {
     public var videoRect: PlayerRect?
     /// When the launch began, on the clock of the events; nil in runs made before this was kept.
     public var launchedAt: Double?
+    /// True when a stop left some of its checks without a result; steps say it with `skipped`.
+    public var unjudged: Bool?
 
     public init(requests: [RunRequest] = [], events: [String] = [], dataMisses: [RunRequest] = [],
                 settledAt: Double? = nil, api: ApiDiff? = nil, checks: [CheckResult] = [],
                 screenshot: Bool = false, settled: Bool = true, settleReason: SettleReason? = nil,
                 screen: ScreenResult? = nil, player: PlayerState? = nil, playerEvents: [PlayerEvent]? = nil,
-                videoRect: PlayerRect? = nil, launchedAt: Double? = nil) {
-        self.launchedAt = launchedAt
+                videoRect: PlayerRect? = nil, launchedAt: Double? = nil, unjudged: Bool? = nil) {
+        self.launchedAt = launchedAt; self.unjudged = unjudged
         self.player = player; self.playerEvents = playerEvents; self.videoRect = videoRect
         self.requests = requests; self.events = events; self.dataMisses = dataMisses
         self.settledAt = settledAt; self.api = api; self.checks = checks
@@ -492,6 +494,7 @@ public struct RunLaunch: Codable, Sendable, Equatable {
         playerEvents = try c.decodeIfPresent([PlayerEvent].self, forKey: .playerEvents)
         videoRect = try c.decodeIfPresent(PlayerRect.self, forKey: .videoRect)
         launchedAt = try c.decodeIfPresent(Double.self, forKey: .launchedAt)
+        unjudged = try c.decodeIfPresent(Bool.self, forKey: .unjudged)
     }
 }
 

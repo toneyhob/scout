@@ -361,6 +361,7 @@ actor Runner {
             launch.checks = done.results.compactMap { $0 }
             launchSnapshot = done.snapshot
             launchStopped = done.stopped
+            if done.stopped { launch.unjudged = true }
             pending = PendingChecks(done, bucket: nil, checks: test.launchChecks, since: launchFrom)
         }
         if save { await saveSnapshot(run, test, stepId: LaunchScreen.id, read: launchSnapshot, udid: udid) }
@@ -431,7 +432,9 @@ actor Runner {
                 await saveSnapshot(run, test, stepId: steps[d].id, read: nil, udid: udid)
             }
             // A step with a check nobody judged did not pass.
-            if let b = pending?.bucket { run.steps[b].status = .skipped }
+            if let p = pending {
+                if let b = p.bucket { run.steps[b].status = .skipped } else { run.launch?.unjudged = true }
+            }
             await close(at: now())
             skip(&run, from: i, onUpdate: onUpdate)
             return .stopped

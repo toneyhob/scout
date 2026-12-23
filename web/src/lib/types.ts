@@ -445,6 +445,8 @@ export interface RunLaunch {
   playerEvents?: PlayerEvent[]
   /** When the launch began, same clock as the events. Missing in older runs. */
   launchedAt?: number
+  /** A stop left some of its checks without a result. */
+  unjudged?: boolean
 }
 
 export type SpotKind = 'focusMoved' | 'moved' | 'missing' | 'appeared' | 'relabeled' | 'changed'
