@@ -23,13 +23,16 @@ public enum PlayerCheckEval {
         case .outOfDate: return result(false, "The probe in the app is out of date")
         case .unreadable: return result(false, "Couldn't read the player")
         }
-        guard window.hadPlayer else { return result(false, "No AVPlayer found in the app") }
-
         let tolerance = c.tolerance ?? defaultTolerance
         let samples = window.samples.filter { $0.ts <= window.to }
         // The window may carry one sample from before the press: it tells the current state, not what happened since.
         let sincePress = samples.filter { $0.ts >= window.from }
         let noPlayerNow = result(false, "No player now")
+        guard window.hadPlayer else {
+            // Closed by the press itself.
+            if window.previous != nil, !c.sticks, !c.isAtEnd { return noPlayerNow }
+            return result(false, "No AVPlayer found in the app")
+        }
         let noTracksYet = result(false, "audio and subtitles are not loaded yet")
 
         switch c.kind {

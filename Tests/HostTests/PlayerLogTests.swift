@@ -33,6 +33,9 @@ final class PlayerLogTests: XCTestCase {
         XCTAssertEqual(w.state?.position, 2)
         // Older: the player may be gone.
         XCTAssertEqual(log.window(from: 9.5, to: 10.01).samples, [])
+        // It did live as the window began.
+        XCTAssertEqual(log.window(from: 9.5, to: 20).previous?.ts, 9)
+        XCTAssertNil(log.window(from: 10.01, to: 20).previous)
     }
 
     func testSamplesAreNotDoubled() {

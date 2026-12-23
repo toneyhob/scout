@@ -169,6 +169,17 @@ final class PlayerCheckTests: XCTestCase {
         }
     }
 
+    /// A press that closes the player at once leaves no sample after it.
+    func testAPlayerClosedByThePressIsGone() {
+        var w = window(to: 10)
+        w.previous = PlayerSample(ts: -0.1, player: 1, item: 1, state: PlayerState(status: .playing, position: 1, rate: 1, muted: false))
+        for kind in kinds {
+            let c = valid(kind)
+            XCTAssertFalse(eval(c, w).passed, "\(kind)")
+            XCTAssertEqual(eval(c, w).actual, c.sticks || c.isAtEnd ? "No AVPlayer found in the app" : "No player now", "\(kind)")
+        }
+    }
+
     /// Apps close the player when the video ends.
     func testEndedStaysTrueOnceThePlayerIsGone() {
         let ended = check(.playerStatus) { $0.status = .ended }

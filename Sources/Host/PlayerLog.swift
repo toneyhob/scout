@@ -41,7 +41,7 @@ struct PlayerLog {
         if inside.isEmpty, let last = samples.last(where: { $0.ts < from }), to - last.ts <= 1 { inside = [last] }
         return PlayerWindow(from: from, to: to, samples: inside,
                             events: events.filter { $0.ts >= from && $0.ts < to }.map(withAnswer),
-                            next: samples.first { $0.ts > to })
+                            previous: samples.last { $0.ts < from && from - $0.ts <= 1 }, next: samples.first { $0.ts > to })
     }
 
     /// A player's error often says nothing about HTTP; the server's failing answer just before it does. It names the

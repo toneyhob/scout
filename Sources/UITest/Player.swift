@@ -109,12 +109,15 @@ public struct PlayerWindow: Codable, Equatable, Sendable {
     public var to: Double
     public var samples: [PlayerSample]
     public var events: [PlayerEvent]
+    /// The last sample before `from`, when at most 1 s older: its player lived as the window began.
+    public var previous: PlayerSample?
     /// The first sample after `to`, when there is one already.
     public var next: PlayerSample?
 
     public init(from: Double, to: Double, samples: [PlayerSample] = [], events: [PlayerEvent] = [],
-                next: PlayerSample? = nil) {
-        self.from = from; self.to = to; self.samples = samples; self.events = events; self.next = next
+                previous: PlayerSample? = nil, next: PlayerSample? = nil) {
+        self.from = from; self.to = to; self.samples = samples; self.events = events
+        self.previous = previous; self.next = next
     }
 
     public var state: PlayerState? { samples.last { $0.ts <= to }?.state }

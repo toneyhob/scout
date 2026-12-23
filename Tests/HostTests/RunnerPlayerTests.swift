@@ -590,7 +590,8 @@ final class RunnerPlayerTests: XCTestCase {
     func testWithinWhenThePlayerHasNoSampleNearTheLimit() async throws {
         let english = PlayerOption(name: "English", language: "en")
         let audio = check(4, .playerAudio) { $0.option = english; $0.within = 2 }
-        for (later, passed) in [(nil, false), (2.3, true)] as [(Double?, Bool)] {
+        // The last one closed on the press.
+        for (samples, passed) in [([0.25, 0.5, 0.75], false), ([0.25, 0.5, 0.75, 2.3], true), ([-0.1], false)] {
             try reset()
             let test = try makeTest([step("a", [audio])])
             let signals = signals!
@@ -598,7 +599,7 @@ final class RunnerPlayerTests: XCTestCase {
             onPress { _, t in
                 var state = Self.state(.playing, 1)
                 (state.audio, state.audioOptions) = (english, [english])
-                signals.player?.add(samples: ([0.25, 0.5, 0.75] + (later.map { [$0] } ?? [])).map {
+                signals.player?.add(samples: samples.map {
                     PlayerSample(ts: t + $0, player: 1, item: 1, state: state)
                 })
             }
