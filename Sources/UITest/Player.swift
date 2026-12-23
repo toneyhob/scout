@@ -75,9 +75,9 @@ public struct PlayerEvent: Codable, Equatable, Sendable {
     public var to: Double?
     /// `state`
     public var status: PlayerStatus?
-    /// `audio`, `subtitle` (nil = off); `load`, `answer`: "host/last-path-component"
+    /// `audio`, `subtitle` (nil = off); `load`, `answer`, `error`: "host/last-path-component"
     public var name: String?
-    /// `error`; `answer` uses `http`
+    /// `error`; `answer` uses `http`, and `message` for the short name of the tester's own video it stands for
     public var domain: String?
     public var code: Int?
     public var http: Int?

@@ -108,7 +108,7 @@ final class PlayerReader {
         // A message must not carry a stream URL, which may hold a token.
         let message = error?.localizedDescription
             .replacingOccurrences(of: #"\S+://\S+"#, with: "…", options: .regularExpression)
-        let event = PlayerEvent(ts: now(), player: watch.player.id, main: false, kind: .error,
+        let event = PlayerEvent(ts: now(), player: watch.player.id, main: false, kind: .error, name: watch.name,
                                 domain: error?.domain, code: error?.code, http: http, message: message)
         onMain { [self] in
             guard !watch.failed else { return }

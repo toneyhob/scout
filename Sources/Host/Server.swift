@@ -364,8 +364,8 @@ enum Server {
         // Like recording changes, run progress reaches the Hub through one stream to keep its order.
         let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
         let pass = ScreenPass(store: store, onRun: { run in await hub.runScreens(run) })
-        let playerServer = PlayerServer(clipDir: opt.clipDir, port: opt.port, answered: { udid, name, status in
-            await hub.playerAnswer(udid: udid, name: name, status: status, ts: Date().timeIntervalSince1970)
+        let playerServer = PlayerServer(clipDir: opt.clipDir, port: opt.port, answered: { udid, name, status, other in
+            await hub.playerAnswer(udid: udid, name: name, status: status, other: other, ts: Date().timeIntervalSince1970)
         })
         let preferences = Preferences()
         let runner = Runner(

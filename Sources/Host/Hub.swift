@@ -390,9 +390,9 @@ actor Hub {
     // MARK: Player
 
     /// A request the video server answered, which may be before the app that asked has said hello.
-    func playerAnswer(udid: String, name: String, status: Int, ts: Double) {
+    func playerAnswer(udid: String, name: String, status: Int, other: String? = nil, ts: Double) {
         playerAnswers[udid, default: []].append(
-            PlayerEvent(ts: ts, player: 0, main: false, kind: .answer, name: name, http: status))
+            PlayerEvent(ts: ts, player: 0, main: false, kind: .answer, name: name, http: status, message: other))
         let extra = playerAnswers[udid]!.count - PlayerLog.eventCap
         if extra > 0 { playerAnswers[udid]!.removeFirst(extra) }
     }

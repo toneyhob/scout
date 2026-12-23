@@ -31,7 +31,7 @@ enum PlayerServerCheck {
     }
 
     static func run(port: Int, clipDir: URL) async throws {
-        let server = PlayerServer(clipDir: clipDir, port: port, answered: { _, name, status in
+        let server = PlayerServer(clipDir: clipDir, port: port, answered: { _, name, status, _ in
             Line(answered: name, status: status).write()
         })
         let router = Router()

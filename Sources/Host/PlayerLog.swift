@@ -40,18 +40,20 @@ struct PlayerLog {
         var inside = samples.filter { $0.ts >= from && $0.ts <= to }
         if inside.isEmpty, let last = samples.last(where: { $0.ts < from }), to - last.ts <= 1 { inside = [last] }
         return PlayerWindow(from: from, to: to, samples: inside,
-                            events: events.filter { $0.ts >= from && $0.ts < to }.map(withStatus),
+                            events: events.filter { $0.ts >= from && $0.ts < to }.map(withAnswer),
                             next: samples.first { $0.ts > to })
     }
 
-    /// A player's error often says nothing about HTTP; the server's failing answer just before it does.
-    private func withStatus(_ event: PlayerEvent) -> PlayerEvent {
-        guard event.kind == .error, event.http == nil,
-              let answer = events.last(where: { $0.kind == .answer && $0.ts <= event.ts && event.ts - $0.ts <= 5 }),
-              let status = answer.http, status >= 400
-        else { return event }
+    /// A player's error often says nothing about HTTP; the server's failing answer just before it does. It names the
+    /// app's stream; the server knows whether that was the tester's own video.
+    private func withAnswer(_ event: PlayerEvent) -> PlayerEvent {
+        guard event.kind == .error else { return event }
         var event = event
-        event.http = status
+        let answers = events.filter { $0.kind == .answer && $0.ts <= event.ts }
+        if event.http == nil, let last = answers.last, event.ts - last.ts <= 5, let status = last.http, status >= 400 {
+            event.http = status
+        }
+        if let other = answers.last(where: { $0.name == event.name })?.message { event.name = other }
         return event
     }
 }

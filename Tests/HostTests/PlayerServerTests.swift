@@ -36,7 +36,9 @@ final class PlayerServerTests: XCTestCase {
     private func makeServer(port: Int) -> PlayerServer {
         let answers = answers!, clock = clock!
         return PlayerServer(clipDir: clip, port: port, now: { clock.value },
-                            answered: { udid, name, status in answers.add("\(udid) \(name) \(status)") })
+                            answered: { udid, name, status, other in
+                                answers.add(["\(udid) \(name) \(status)", other].compactMap { $0 }.joined(separator: " → "))
+                            })
     }
 
     private func encoded(_ url: String) -> String {
@@ -158,10 +160,12 @@ final class PlayerServerTests: XCTestCase {
     }
 
     func testCustomURL() async throws {
-        let token = try await begin(PlayerSettings(video: .url, url: "https://example.com/other.m3u8?k=1"))
+        let url = "https://me:secret@example.com/video/other.m3u8?k=1"
+        let token = try await begin(PlayerSettings(video: .url, url: url, fail: .init(status: 404, loads: 1)))
+        _ = await load(token)
         let answer = await load(token)
-        XCTAssertEqual(answer, .redirect("https://example.com/other.m3u8?k=1#scout"))
-        XCTAssertEqual(answers.all, ["U example.com/main.m3u8 302"])
+        XCTAssertEqual(answer, .redirect(url + "#scout"))
+        XCTAssertEqual(answers.all, ["U example.com/main.m3u8 404", "U example.com/main.m3u8 302 → example.com/other.m3u8"])
     }
 
     func testABadOriginalIsNotFound() async throws {

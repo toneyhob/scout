@@ -345,6 +345,22 @@ final class HubTests: XCTestCase {
         _ = stream
     }
 
+    /// The probe only knows the app's stream; the tester's own video is what failed.
+    func testAnErrorNamesTheTestersVideo() async throws {
+        let hub = Hub(logPath: nil, playerTimeout: .seconds(5))
+        let (conn, stream) = await connect(hub, extra: #","player":1,"pid":7"#)
+        var commands = stream.makeAsyncIterator()
+        await hub.playerAnswer(udid: "U", name: "example.com/a.m3u8", status: 302, other: "example.org/mine.m3u8", ts: 2)
+        await hub.playerAnswer(udid: "U", name: "example.com/b.m3u8", status: 404, ts: 3)
+        for (ts, name) in [(1, "a"), (20, "a"), (21, "b"), (22, "c")] {
+            await msg(hub, conn, "player.event",
+                      #"{"ts":\#(ts),"player":1,"main":true,"kind":"error","name":"example.com/\#(name).m3u8"}"#)
+        }
+        let (window, _) = try await read(hub, conn, &commands)
+        XCTAssertEqual(window.events.filter { $0.kind == .error }.map(\.name),
+                       ["example.com/a.m3u8", "example.org/mine.m3u8", "example.com/b.m3u8", "example.com/c.m3u8"])
+    }
+
     func testAnUnansweredReadingHasNothingOfAnEarlierProcess() async {
         let hub = Hub(logPath: nil, playerTimeout: .milliseconds(50))
         let nothing = await known(hub)

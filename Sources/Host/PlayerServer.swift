@@ -22,12 +22,13 @@ actor PlayerServer {
     private let clipDir: URL
     private let port: Int
     private let now: @Sendable () -> Double
-    private let answered: @Sendable (_ udid: String, _ name: String, _ status: Int) async -> Void
+    /// `other` is the short name of the tester's own video, when that is where the app's stream was sent.
+    private let answered: @Sendable (_ udid: String, _ name: String, _ status: Int, _ other: String?) async -> Void
     /// By token; one for each simulator.
     private var launches: [String: Launch] = [:]
 
     init(clipDir: URL, port: Int, now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
-         answered: @escaping @Sendable (_ udid: String, _ name: String, _ status: Int) async -> Void) {
+         answered: @escaping @Sendable (_ udid: String, _ name: String, _ status: Int, _ other: String?) async -> Void) {
         self.clipDir = clipDir; self.port = port; self.now = now; self.answered = answered
     }
 
@@ -53,6 +54,7 @@ actor PlayerServer {
 
         launch.loads += 1
         let answer: Answer, status: Int
+        var other: String?
         if let fail = launch.settings.fail, launch.loads <= fail.loads ?? .max {
             (answer, status) = (.status(fail.status), fail.status)
             if fail.status == 403, let session { launch.refused[session] = now() }
@@ -60,12 +62,14 @@ actor PlayerServer {
             answer = video(launch.settings, original: original)
             switch answer {
             case .status(let code): status = code
-            case .redirect: status = 302
+            case .redirect:
+                status = 302
+                if launch.settings.video == .url { other = launch.settings.url.flatMap(URL.init(string:)).map(PlayerRules.shortURL) }
             case .file: status = 200
             }
         }
         launches[token] = launch
-        await answered(launch.udid, PlayerRules.shortURL(original), status)
+        await answered(launch.udid, PlayerRules.shortURL(original), status, other)
         return answer
     }
 

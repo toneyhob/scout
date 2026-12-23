@@ -70,7 +70,7 @@ final class ServerTests: XCTestCase {
     private let failing = PlayerSettings(video: .app, fail: .init(status: 500, loads: 1))
 
     private func environment(_ r: LaunchRequest) async -> [String: String] {
-        let player = PlayerServer(clipDir: URL(fileURLWithPath: "/none"), port: 7421, answered: { _, _, _ in })
+        let player = PlayerServer(clipDir: URL(fileURLWithPath: "/none"), port: 7421, answered: { _, _, _, _ in })
         return await Launcher.environment(r, probe: "/p.dylib", port: 7421, playerServer: player)
     }
 

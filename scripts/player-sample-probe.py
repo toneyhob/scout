@@ -316,6 +316,8 @@ app.read()
 last = app.last()
 app.check("a missing stream is one error", len(app.events("error")) == 1 and app.events("error")[0].get("code") and
           app.events("error")[0]["main"], app.events())
+app.check("the error names host and file only", [e.get("name") for e in app.events("error")] == ["127.0.0.1/missing.m3u8"],
+          app.events("error"))
 app.check("a failed player has no picture", last.get("status") == "failed" and "videoRect" not in last, last)
 
 app = App("none")
@@ -353,6 +355,8 @@ for status in [403, 404, 500, 503]:
     app.check("%d request(s) for it" % (2 if status == 403 else 1),
               swapper.masters() == [status] * (2 if status == 403 else 1), swapper.masters())
     app.check("the app sees the failure", app.last().get("status") == "failed", app.last())
+    app.check("the error names the app's stream", [e.get("name") for e in app.events("error")] == [NAME],
+              app.events("error"))
 
 for screen in ["retry-asset", "retry-item", "retry-player"]:
     for status in [404, 403]:
