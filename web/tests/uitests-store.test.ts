@@ -17,7 +17,7 @@ interface Store {
   rerecord(stepId: string): Promise<void>
   startRecording(player?: { player: PlayerSettings | undefined }): Promise<void>
   stopRecording(): Promise<void>
-  addCheckTo(stepId: string, check: Check): Promise<boolean>
+  addCheckTo(testId: string, stepId: string, check: Check): Promise<boolean>
   imported(t: UITestCase): Promise<void>
   setRecording(r: RecordingState | null): void
   setRun(p: RunProgress | null): void
@@ -203,6 +203,16 @@ test('a finished save of checks or steps leaves the test opened meanwhile', asyn
   }
 })
 
+test('a check is added only to the test its panel was opened for', async () => {
+  const check: Check = { id: '', kind: 'playerNoErrors' }
+  assert.equal(await u.addCheckTo('t-1', 'launch', check), true)
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+  // The opening screen has the same id in every test.
+  await u.open('t-2')
+  assert.equal(await u.addCheckTo('t-1', 'launch', check), false)
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+})
+
 test('a second settings save keeps what the one under way changed', async () => {
   holdSave = true
   const first = u.saveSettings({ stepTimeout: 9 })
@@ -257,7 +267,7 @@ test('opening a test without runs reads each recorded screen once, and saving a 
   assert.equal(u.players.s3.playerEvents?.[0].name, 's3')
   await u.saveChecks('s1', [])
   await look()
-  await u.addCheckTo('s2', { id: '', kind: 'playerNoErrors' })
+  await u.addCheckTo('t-1', 's2', { id: '', kind: 'playerNoErrors' })
   await look()
   assert.equal(reads.length, 20)
 })

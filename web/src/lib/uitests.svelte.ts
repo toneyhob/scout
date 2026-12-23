@@ -402,10 +402,10 @@ class UITests {
     }
   }
 
-  /** Appends a check to one saved step or the opening screen. The Host assigns its id, so the test is reloaded
-   *  after saving; true when saved. */
-  async addCheckTo(stepId: string, check: Check) {
-    const t = this.current
+  /** Appends a check to one saved step or the opening screen of the open test, unless another one than `testId` is
+   *  open by now. The Host assigns its id, so the test is reloaded after saving; true when saved. */
+  async addCheckTo(testId: string, stepId: string, check: Check) {
+    const t = this.current?.id === testId ? this.current : null
     const step = t?.steps.find((s) => s.id === stepId)
     const checks = stepId === LAUNCH_ID ? t?.launchChecks : step && (step.checks ?? [])
     if (!t || !checks || !(await this.saveChecks(stepId, [...checks, { ...check, id: '' }]))) return false

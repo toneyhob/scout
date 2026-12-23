@@ -312,7 +312,10 @@
           {/if}
         </div>
         <div class="scroll">
-          <Timeline test={u.current} run={playing ?? shown} live={live?.steps} />
+          <!-- What is open in a row belongs to its test. -->
+          {#key u.current.id}
+            <Timeline test={u.current} run={playing ?? shown} live={live?.steps} />
+          {/key}
         </div>
       {:else if !u.list.length}
         <div class="empty muted nosteps">

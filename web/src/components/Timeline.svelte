@@ -312,11 +312,8 @@
 <!-- The shown run's player, or the recording's when no run is shown. -->
 {#snippet playerRow(stepId: string, result: RunStep | RunLaunch | undefined, from: number | undefined)}
   {@const data = shown ? result : u.players[stepId]}
-  <!-- The opening row stays when another test opens; its list does not. -->
-  {#key test.id}
-    <PlayerEvents player={data?.player} events={data?.playerEvents} {from} since={stepId === LAUNCH_ID ? 'launch' : 'press'}
-                  failed={!shown && u.players[stepId]?.failed} />
-  {/key}
+  <PlayerEvents player={data?.player} events={data?.playerEvents} {from} since={stepId === LAUNCH_ID ? 'launch' : 'press'}
+                failed={!shown && u.players[stepId]?.failed} />
 {/snippet}
 
 <div class="tl">

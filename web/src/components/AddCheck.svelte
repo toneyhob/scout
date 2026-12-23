@@ -202,7 +202,7 @@
     if (!c || saving) return
     saving = true
     try {
-      if (await u.addCheckTo(stepId, c)) onclose()
+      if (await u.addCheckTo(testId, stepId, c)) onclose()
     } finally {
       saving = false
     }
