@@ -791,6 +791,85 @@ final class RunnerPlayerTests: XCTestCase {
         XCTAssertEqual(run.steps.map(\.status), [.passed, .failed])
     }
 
+    // MARK: - Controls that hide by themselves
+
+    /// Every frame takes `cost` seconds.
+    private struct TimedShots: Screenshotter {
+        let time: FakeTime, cost: Double
+        func capture(udid: String, to url: URL) async throws {
+            await time.sleep(.seconds(cost))
+            try Data([1]).write(to: url)
+        }
+    }
+
+    /// Step a shows the controls of a playing video, which hide 2 s after its press on a timer of the app; step b
+    /// presses "Play" on them, which gets its focus `focusAfter` seconds after a's press.
+    /// The video leaves the screen after `videoFor` seconds, and read number `unreadable` after a's press gets no answer.
+    private func playOnControls(focusAfter: Double, videoFor: Double = .infinity, unreadable: Int? = nil) async throws -> TestRun {
+        let signals = signals!, time = time!, presses = pressTimes!
+        let play = snapshot("Play"), other = snapshot("Other"), hidden = AXSnapshot(nodes: [], focus: nil)
+        let update: @Sendable () -> Void = {
+            guard let shown = presses.all.first else { return }
+            let t = time.now - shown
+            signals.set(snapshots: [t >= 2 ? hidden : t >= focusAfter ? play : other])
+            signals.idle = IdleReport(timers: t >= 1.5 && t < 2 ? 1 : 0, animations: 0, loads: 0)
+        }
+        signals.set(snapshots: [other])
+        let reads = PressTimes()
+        signals.onSnapshot = {
+            update()
+            guard !presses.all.isEmpty else { return }
+            reads.add(time.now)
+            if reads.all.count == unreadable { signals.set(snapshots: [nil]) }
+        }
+        signals.onReading = { w in
+            var w = w
+            var state = Self.state(.playing, 0)
+            let gone = presses.all.first.map { w.to - $0 >= videoFor } ?? false
+            state.videoRect = gone ? nil : PlayerRect(x: 0, y: 0, width: 1920, height: 1080)
+            w.samples = [PlayerSample(ts: w.to, player: 1, item: 1, state: state)]
+            return .window(w)
+        }
+        let runner = Runner(store: store, signals: signals, launcher: FakeLauncher(), shots: TimedShots(time: time, cost: 0.4),
+                            now: { time.now }, match: { _, _ in false }, sleep: { await time.sleep($0); update() })
+        return await runner.play(test: try makeTest([step("a"), step("b", label: "Play")]), udid: "SIM-1", device: "Apple TV",
+                                 osVersion: "27.0", firebaseDebug: false, driver: driver, isStopped: { false }, onUpdate: { _ in })
+    }
+
+    func testControlsArePressedBeforeTheyHide() async throws {
+        let run = try await playOnControls(focusAfter: 0)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
+        let presses = pressTimes.all
+        XCTAssertLessThan(presses[1] - presses[0], 1.5)
+        // The frame of the step's own settle is its screen.
+        XCTAssertTrue(run.steps[0].screenshot)
+        XCTAssertEqual(run.steps[0].frameSettled, true)
+    }
+
+    /// The focus came late, so the frame is taken again; the controls hide meanwhile. Pressing now would act on the
+    /// screen behind them.
+    func testNoPressOnControlsThatHidDuringTheRetake() async throws {
+        let run = try await playOnControls(focusAfter: 1.2)
+        XCTAssertEqual(pressTimes.all.count, 1)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed])
+        XCTAssertEqual(run.steps[1].error, "Focus isn't on the recorded element")
+        XCTAssertEqual(run.steps[1].actual, "Nothing is focused")
+    }
+
+    /// The same when the video is no longer on the retaken frame.
+    func testNoPressAfterARetakeTheVideoLeft() async throws {
+        let run = try await playOnControls(focusAfter: 1.2, videoFor: 1.8)
+        XCTAssertEqual(pressTimes.all.count, 1)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .failed])
+    }
+
+    /// One missed answer does not mean that the focus came late. The settle of a reads the elements twice.
+    func testAMissedAnswerDoesNotHoldUpThePress() async throws {
+        let run = try await playOnControls(focusAfter: 0, unreadable: 3)
+        XCTAssertEqual(run.steps.map(\.status), [.passed, .passed])
+        XCTAssertLessThan(try XCTUnwrap(pressTimes.all.last) - pressTimes.all[0], 1.5)
+    }
+
     /// The app crashes in step a: its check fails, but what had been heard stays in the report.
     func testACrashKeepsWhatWasHeard() async throws {
         let test = try makeTest([step("a", [status(.paused, within: 2)]), step("b")], player: PlayerSettings(video: .scout))

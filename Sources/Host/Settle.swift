@@ -40,6 +40,8 @@ struct SettleResult: Sendable, Equatable {
     var stopped = false
     /// Where the video was on the kept frame, playing or not; nil without a frame.
     var videoRect: PlayerRect?
+    /// The screen settled while a video played on it.
+    var overVideo = false
 }
 
 /// Waits until the app is idle, then until two frames taken at least `stableFor` apart match. While a video plays on
@@ -100,6 +102,7 @@ struct Settler: Sendable {
         var older: Int?
         var cleared = false
         var settledAt: Double?
+        var playing = false
         // The previous frame is kept across a busy spell, but the next one is taken `stableFor` after the gate clears again.
         var wasBusy = false
         var gateClearedAt = 0.0
@@ -175,8 +178,8 @@ struct Settler: Sendable {
             // After the comparison, so an app without a player settles at the same time as ever.
             let player = await readPlayer()
             frame.videoRect = player?.videoRect
-            if settledAt == nil, let player, player.status == .playing, player.videoRect != nil,
-               let elements = await readElements() {
+            playing = player.map { $0.status == .playing && $0.videoRect != nil } ?? false
+            if settledAt == nil, playing, let elements = await readElements() {
                 frame.elements = elements
                 frame.elementsAt = now()
                 if let last, let before = last.elements, last.videoRect == frame.videoRect,
@@ -210,7 +213,8 @@ struct Settler: Sendable {
         }
         let videoRect = image ? last?.videoRect : nil
         if let settledAt {
-            return SettleResult(settled: true, reason: nil, settledAt: settledAt, image: image, videoRect: videoRect)
+            return SettleResult(settled: true, reason: nil, settledAt: settledAt, image: image, videoRect: videoRect,
+                                overVideo: playing)
         }
         return SettleResult(settled: false, reason: cleared ? .screenMoving : .appBusy, settledAt: nil, image: image,
                             stopped: stopped, videoRect: videoRect)

@@ -397,6 +397,8 @@ actor Runner {
         /// A step without checks waits for the next step's focus check before its screenshot, so the image shows
         /// the screen the test expects next. Holds that step's index until then.
         var deferred: Int?
+        /// The deferred step settled over a playing video.
+        var overVideo = false
         /// The window collecting requests now; `bucket` nil is the launch.
         var open: (bucket: Int?, from: Double)? = (nil, launchFrom)
         func close(at to: Double) async {
@@ -449,15 +451,27 @@ actor Runner {
             var checkSnapshot: AXSnapshot??
             var pendingFailed = false
             var checksStopped = false
+            var settledOverVideo = false
             let pressed = await perform(step, into: &result, test: test, udid: udid, settings: s, driver: driver,
                                         settle: {
                 let r = await settle(run, test, stepId: capture ? step.id : nil, afterPress: true, udid: udid, settings: s, isStopped: isStopped)
                 cut = r.stopped
+                settledOverVideo = r.overVideo
                 return r
             },
-                                        focusReady: { focusSnapshot in
+                                        focusReady: { focusSnapshot, waited in
+                var retook = false
                 if let d = deferred {
                     let t = now()
+                    // A player's controls hide by themselves, so nothing is waited for while they have the focus: the
+                    // frame of the step's own settle is its screen, unless the focus came later.
+                    if overVideo, !waited {
+                        run.steps[d].frameSettled = true
+                        await saveSnapshot(run, test, stepId: steps[d].id, read: .some(focusSnapshot), udid: udid)
+                        deferred = nil
+                        flushTime = now() - t
+                        return true
+                    }
                     // The step's own settle decided settled/reason; this only refreshes its image.
                     let again = await settle(run, test, stepId: steps[d].id, udid: udid, settings: s, isStopped: isStopped)
                     run.steps[d].frameSettled = again.settled
@@ -466,7 +480,9 @@ actor Runner {
                     await saveSnapshot(run, test, stepId: steps[d].id, read: .some(focusSnapshot), udid: udid)
                     deferred = nil
                     flushTime = now() - t
+                    retook = overVideo || again.videoRect != nil
                 }
+                return !retook
             }, beforePress: {
                 guard pending != nil else { return true }
                 let t = now()
@@ -530,6 +546,7 @@ actor Runner {
 
             if capture, result.error == nil, step.checks.isEmpty, deferred == nil, i + 1 < steps.count, steps[i + 1].target != nil {
                 deferred = i
+                overVideo = settledOverVideo
             } else {
                 if capture, result.settledAt == nil, let d = deferred {
                     // This step's focus check or press failed before it pressed: the screen it failed on is the
@@ -788,13 +805,14 @@ actor Runner {
     }
 
     /// Focus check, select gap, press and settle. A failure is left in `result.error`.
-    /// `focusReady` runs once the recorded focus is confirmed, before the press, with the snapshot that confirmed it.
+    /// `focusReady` runs once the recorded focus is confirmed, before the press, with the snapshot that confirmed it
+    /// and whether the focus had to be waited for; false reads the focus again, as the screen had time to change.
     /// `beforePress` runs next, also without a recorded focus; false keeps the press from being sent.
     /// Returns when the press was sent (or tried); nil when the focus check failed first, or, with no `result.error`,
     /// when `beforePress` or a stop prevented it.
     private func perform(_ step: Step, into result: inout RunStep, test: UITestCase, udid: String,
                          settings s: TestSettings, driver: ReplayDriver, settle: () async -> SettleResult,
-                         focusReady: (AXSnapshot?) async -> Void, beforePress: () async -> Bool,
+                         focusReady: (AXSnapshot?, Bool) async -> Bool, beforePress: () async -> Bool,
                          isStopped: @Sendable () async -> Bool) async -> Double? {
         guard case .press(let key) = step.action else { return nil }
 
@@ -803,13 +821,19 @@ actor Runner {
         let index = test.steps.firstIndex(where: { $0.id == step.id })
         let before = index.map { $0 == 0 ? test.launchChecks : test.steps[$0 - 1].checks } ?? []
         if let target = step.target?.renamed(by: before) {
-            let deadline = now() + s.focusRecheck
+            var deadline = now() + s.focusRecheck
+            var waited = false
             var snap: AXSnapshot?
             var actual: StepTarget?
             while true {
                 snap = await signals.axSnapshot(udid: udid, bundleId: test.bundleId)
                 actual = snap.flatMap { sn in sn.focus.map { AXMatch.target(forFocus: $0, in: sn.nodes) } }
-                if let actual, target.sameElement(as: actual) { await focusReady(snap); break }
+                if let actual, target.sameElement(as: actual) {
+                    if await focusReady(snap, waited) { break }
+                    deadline = now() + s.focusRecheck
+                    continue
+                }
+                if snap != nil { waited = true }
                 if await isStopped() { return nil }
                 if now() >= deadline {
                     result.error = snap == nil ? "Couldn't read the screen" : "Focus isn't on the recorded element"
