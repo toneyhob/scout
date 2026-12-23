@@ -20,6 +20,8 @@ final class PlayerLogTests: XCTestCase {
         XCTAssertEqual(w.to, 20)
         XCTAssertEqual(w.events.map(\.ts), [10, 19])
         XCTAssertEqual(w.samples.map(\.ts), [10, 20])
+        XCTAssertEqual(w.next?.ts, 20.5)
+        XCTAssertNil(log.window(from: 10, to: 21).next)
     }
 
     func testRecentSampleIsCarriedIntoAWindowWithoutOne() {

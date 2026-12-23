@@ -128,6 +128,7 @@ private extension PlayerReading {
     func cut(at limit: Double) -> PlayerReading {
         guard case .window(var w) = self, limit < w.to else { return self }
         w.to = limit
+        w.next = w.samples.first { $0.ts > limit } ?? w.next
         w.samples.removeAll { $0.ts > limit }
         w.events.removeAll { $0.ts >= limit }
         return .window(w)

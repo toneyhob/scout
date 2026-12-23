@@ -40,7 +40,8 @@ struct PlayerLog {
         var inside = samples.filter { $0.ts >= from && $0.ts <= to }
         if inside.isEmpty, let last = samples.last(where: { $0.ts < from }), to - last.ts <= 1 { inside = [last] }
         return PlayerWindow(from: from, to: to, samples: inside,
-                            events: events.filter { $0.ts >= from && $0.ts < to }.map(withStatus))
+                            events: events.filter { $0.ts >= from && $0.ts < to }.map(withStatus),
+                            next: samples.first { $0.ts > to })
     }
 
     /// A player's error often says nothing about HTTP; the server's failing answer just before it does.

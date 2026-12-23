@@ -34,7 +34,9 @@ public enum PlayerCheckEval {
 
         switch c.kind {
         case .playerStatus:
-            guard let last = samples.last else { return noPlayerNow }
+            // Apps close the player when a video ends.
+            let ended = c.status == .ended && samples.last?.state.status == .ended
+            guard let last = ended ? samples.last : window.current else { return noPlayerNow }
             guard last.state.status == c.status else { return result(false, last.state.status.rawValue) }
             // A frozen picture is not playing.
             if c.status == .playing {
@@ -52,7 +54,7 @@ public enum PlayerCheckEval {
             return result(true, last.state.status.rawValue)
 
         case .playerPosition:
-            guard let last = samples.last else { return noPlayerNow }
+            guard let last = c.compare == .atLeast ? window.current : samples.last else { return noPlayerNow }
             let want = c.seconds ?? 0
             let passed = c.compare == .atLeast
                 ? last.state.hasPosition && last.state.position >= want
@@ -66,13 +68,13 @@ public enum PlayerCheckEval {
             return result(abs(sum - (c.seconds ?? 0)) <= tolerance, signed(sum))
 
         case .playerAudio:
-            guard let state = window.state else { return noPlayerNow }
+            guard let state = window.current?.state else { return noPlayerNow }
             guard state.hasTracks else { return noTracksYet }
             let passed = c.option.map { matches($0, state.audio, among: state.audioOptions) } ?? false
             return result(passed, chosen(state.audio, among: state.audioOptions))
 
         case .playerSubtitles:
-            guard let state = window.state else { return noPlayerNow }
+            guard let state = window.current?.state else { return noPlayerNow }
             guard state.hasTracks else { return noTracksYet }
             let passed = c.option.map { matches($0, state.subtitle, among: state.subtitleOptions) }
                 ?? (state.subtitle == nil)
@@ -85,7 +87,7 @@ public enum PlayerCheckEval {
             return result(found != nil, (found ?? shown.last).map { "\"\($0)\"" } ?? "no subtitle shown")
 
         case .playerPicture:
-            guard let state = window.state else { return noPlayerNow }
+            guard let state = window.current?.state else { return noPlayerNow }
             guard let height = state.videoHeight, let want = c.number else { return result(false, "no picture") }
             return result(c.compare == .atLeast ? height >= want : height <= want, "\(height) lines")
 
@@ -105,7 +107,7 @@ public enum PlayerCheckEval {
             let errors = window.counted(.error)
             let passed = errors.contains { e in c.code.map { e.code == $0 || e.http == $0 } ?? true }
             guard errors.isEmpty else { return result(passed, errors.map(line).joined(separator: ", ")) }
-            return result(false, "no error (\(window.state?.status.rawValue ?? "no player now"))")
+            return result(false, "no error (\(window.current?.state.status.rawValue ?? "no player now"))")
 
         case .playerNoErrors:
             let bad = window.counted(.error) + window.counted(.stall)

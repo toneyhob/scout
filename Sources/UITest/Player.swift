@@ -109,12 +109,22 @@ public struct PlayerWindow: Codable, Equatable, Sendable {
     public var to: Double
     public var samples: [PlayerSample]
     public var events: [PlayerEvent]
+    /// The first sample after `to`, when there is one already.
+    public var next: PlayerSample?
 
-    public init(from: Double, to: Double, samples: [PlayerSample] = [], events: [PlayerEvent] = []) {
-        self.from = from; self.to = to; self.samples = samples; self.events = events
+    public init(from: Double, to: Double, samples: [PlayerSample] = [], events: [PlayerEvent] = [],
+                next: PlayerSample? = nil) {
+        self.from = from; self.to = to; self.samples = samples; self.events = events; self.next = next
     }
 
     public var state: PlayerState? { samples.last { $0.ts <= to }?.state }
+
+    /// The last sample, when its player still lived at `to`. The probe samples a living one 4 times a second, unless
+    /// the app's main thread is blocked: then the same player's next sample shows that it lived.
+    public var current: PlayerSample? {
+        guard let last = samples.last(where: { $0.ts <= to }) else { return nil }
+        return to - last.ts <= 1 || next?.player == last.player ? last : nil
+    }
 
     /// An `answer` is the server's, so it does not show that there was a player.
     public var hadPlayer: Bool { !samples.isEmpty || events.contains { $0.kind != .answer } }

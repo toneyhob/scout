@@ -10,14 +10,15 @@ final class PlayerCheckTests: XCTestCase {
     private let english = PlayerOption(name: "English", language: "en")
     private let french = PlayerOption(name: "French", language: "fr")
 
-    private func window(_ tuples: [Tuple] = [], events: [PlayerEvent] = [],
+    /// Ends at its last sample unless `to` says otherwise.
+    private func window(_ tuples: [Tuple] = [], events: [PlayerEvent] = [], to: Double? = nil,
                         edit: (inout PlayerState) -> Void = { _ in }) -> PlayerWindow {
         let samples = tuples.map { t in
             var state = PlayerState(status: t.status, position: t.position, rate: 1, muted: false)
             edit(&state)
             return PlayerSample(ts: t.ts, player: 1, item: 1, state: state)
         }
-        return PlayerWindow(from: 0, to: 100, samples: samples, events: events)
+        return PlayerWindow(from: 0, to: to ?? tuples.last?.ts ?? 1, samples: samples, events: events)
     }
 
     private func event(_ kind: PlayerEvent.Kind, from: Double? = nil, to: Double? = nil, domain: String? = nil,
@@ -148,6 +149,51 @@ final class PlayerCheckTests: XCTestCase {
         old = pressed([(4, .paused, 30), (5, .paused, 30)])
         XCTAssertTrue(eval(at, old).passed)
         XCTAssertTrue(eval(text, old).passed)
+    }
+
+    /// The probe sends samples only while a player lives, so an old one says nothing about now.
+    func testChecksAboutNowFailOnceThePlayerIsGone() {
+        let now = [valid(.playerStatus), check(.playerStatus) { $0.status = .ended }, valid(.playerAudio),
+                   check(.playerSubtitles), valid(.playerPicture),
+                   check(.playerPosition) { $0.seconds = 1; $0.compare = .atLeast }]
+        func played(to: Double) -> PlayerWindow {
+            window([(0.5, .playing, 0.5), (1.5, .playing, 1.5)], to: to) {
+                $0.audio = english; $0.audioOptions = [english]; $0.videoHeight = 720
+            }
+        }
+        for c in now {
+            let gone = eval(c, played(to: 2.6))
+            XCTAssertFalse(gone.passed, c.describe)
+            XCTAssertEqual(gone.actual, "No player now", c.describe)
+            XCTAssertEqual(eval(c, played(to: 2.5)).passed, c.status != .ended, c.describe)
+        }
+    }
+
+    /// Apps close the player when the video ends.
+    func testEndedStaysTrueOnceThePlayerIsGone() {
+        let ended = check(.playerStatus) { $0.status = .ended }
+        XCTAssertTrue(eval(ended, window([(0, .playing, 59), (1, .ended, 60)], to: 10)).passed)
+        XCTAssertEqual(eval(valid(.playerStatus), window([(0, .playing, 59), (1, .ended, 60)], to: 10)).actual, "No player now")
+    }
+
+    func testWhatHappenedStaysTrueOnceThePlayerIsGone() {
+        let events = [event(.jump, from: 0, to: 10), event(.load), event(.error, http: 404)]
+        let w = window([(1, .playing, 30)], events: events, to: 10) { $0.subtitleText = "hello" }
+        for c in [valid(.playerPosition), check(.playerSkipped) { $0.seconds = 10 }, check(.playerSubtitleText) { $0.text = "hello" },
+                  check(.playerLoads) { $0.number = 1; $0.compare = .exactly }, check(.playerError)] {
+            XCTAssertTrue(eval(c, w).passed, c.describe)
+        }
+        XCTAssertTrue(eval(check(.playerNoErrors), window([(1, .playing, 30)], to: 10)).passed)
+    }
+
+    /// While the app's main thread is blocked no samples are taken. The same player's next one shows that it lived.
+    func testAPlayerWithALaterSampleIsNotGone() {
+        var w = window([(0, .playing, 0), (1, .playing, 1)], to: 3) { $0.audio = english; $0.audioOptions = [english] }
+        w.next = PlayerSample(ts: 3.5, player: 1, item: 1, state: w.samples[1].state)
+        XCTAssertTrue(eval(valid(.playerAudio), w).passed)
+        XCTAssertTrue(eval(valid(.playerStatus), w).passed)
+        w.next?.player = 2
+        XCTAssertEqual(eval(valid(.playerAudio), w).actual, "No player now")
     }
 
     func testStatusReadsTheLastState() {
@@ -296,6 +342,7 @@ final class PlayerCheckTests: XCTestCase {
         XCTAssertFalse(none.passed)
         XCTAssertEqual(none.expected, "player error")
         XCTAssertEqual(none.actual, "no error (playing)")
+        XCTAssertEqual(eval(any, window([(0, .playing, 1)], to: 10)).actual, "no error (no player now)")
     }
 
     func testNoErrors() {

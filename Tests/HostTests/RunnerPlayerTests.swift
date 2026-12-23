@@ -564,6 +564,29 @@ final class RunnerPlayerTests: XCTestCase {
         XCTAssertEqual(run.steps[0].checks.map(\.passed), [false])
     }
 
+    /// Judged at its limit, once the slow settle is over: a player that closed before is gone, and one whose app's main
+    /// thread was blocked then, so without samples, is not.
+    func testWithinWhenThePlayerHasNoSampleNearTheLimit() async throws {
+        let english = PlayerOption(name: "English", language: "en")
+        let audio = check(4, .playerAudio) { $0.option = english; $0.within = 2 }
+        for (later, passed) in [(nil, false), (2.3, true)] as [(Double?, Bool)] {
+            try reset()
+            let test = try makeTest([step("a", [audio])])
+            let signals = signals!
+            signals.set(inFlight: 1)
+            onPress { _, t in
+                var state = Self.state(.playing, 1)
+                (state.audio, state.audioOptions) = (english, [english])
+                signals.player?.add(samples: ([0.25, 0.5, 0.75] + (later.map { [$0] } ?? [])).map {
+                    PlayerSample(ts: t + $0, player: 1, item: 1, state: state)
+                })
+            }
+            let run = await play(test)
+            XCTAssertEqual(run.steps[0].checks.map(\.passed), [passed])
+            if !passed { XCTAssertEqual(run.steps[0].checks.map(\.actual), ["No player now"]) }
+        }
+    }
+
     // MARK: - What sticks
 
     func testStickingCheckStaysPassed() async throws {
