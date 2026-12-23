@@ -65,16 +65,17 @@ class Swap:
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
-    """Serves the clip. Under /header/ and /cookie/ only to requests with what the sample app's asset options hold."""
+    """Serves the clip. Under /header/ and /cookie/ only to requests with what the sample app's asset options hold, and
+    under /playlist/ the playlists only with the header."""
     paths = []
     told = []  # for each request there, whether it had it
 
     def do_GET(self):
         self.paths.append(self.path)
         lock = self.path.split("/")[1]
-        if lock in ("header", "cookie"):
+        if lock in ("header", "cookie", "playlist"):
             has = "sample=yes" in (self.headers["Cookie"] or "") if lock == "cookie" else \
-                self.headers["Authorization"] == "Bearer sample"
+                self.headers["Authorization"] == "Bearer sample" or lock == "playlist" and ".m3u8" not in self.path
             self.told.append(has)
             if not has:
                 return self.send_error(401)
@@ -121,6 +122,8 @@ class App:
             env["SCOUT_PLAYER"] = "1"
         if swap:
             env["SCOUT_PLAYER_SWAP"] = swapper.begin(swap)
+            if swap.get("video") == "app":
+                env["SCOUT_PLAYER_OWN"] = "1"
         url = url or "http://127.0.0.1:%d/%s?token=%s" % (web.server_port, file, SECRET)
         simctl("launch", UDID, APP, "-screen", screen, "-url", url, "-start", str(start), env=env)
         self.until(lambda: self.of("hello"), 20)
@@ -384,6 +387,38 @@ for file in ["master.m3u8", "MASTER.M3U8"]:  # the disk of a Mac ignores case
     app.check("the original is asked for once, with its query", own == ["/%s?token=%s" % (file, SECRET)], own)
     app.check("the segments come from the original", any(".m4s" in p for p in Quiet.paths) and
               not any(".m4s" in l.get("request", "") for l in swapper.lines), swapper.lines[-3:])
+
+# An app that gives its assets a scheme of its own and loads the playlists itself, as some player SDKs do.
+app = App("loader")
+app.check("plays", app.until(playing(app), 20), app.last())
+
+app = App("loader", url=STREAM, swap={"video": "app", "fail": {"status": 403}})
+app.name = "own scheme, always 403"
+app.check("each try fails", app.until(lambda: len(app.events("error")) == 4, 30), app.events())
+app.check("four loads", swapper.answers() == swapper.masters() == [403] * 4, (swapper.answers(), swapper.masters()))
+names_told = {e["name"] for e in app.events("load")} | {l["answered"] for l in swapper.lines if "answered" in l}
+app.check("the app's own stream is named, on both sides", names_told == {NAME}, names_told)
+
+Quiet.paths.clear()
+Quiet.told.clear()
+# On another host than SCOUT, as a real one is.
+app = App("loader", url="http://localhost:%d/playlist/master.m3u8?token=%s" % (web.server_port, SECRET), swap={"video": "app", "fail": {"status": 503, "loads": 2}})
+app.name = "own scheme, 503 twice"
+app.check("then plays the app's own stream", app.until(playing(app), 20), app.last())
+time.sleep(1)
+app.check("three loads", swapper.answers() == [503, 503, 302], swapper.answers())
+own = [p for p in Quiet.paths if "master.m3u8" in p]
+app.check("the original is asked for once, with its query", own == ["/playlist/master.m3u8?token=" + SECRET], own)
+app.check("and with the header the app gave it", Quiet.told[:1] == [True], Quiet.told[:4])
+
+for swap, status, answer in [({"video": "scout"}, 404, 200), ({"video": "scout"}, 403, 200),
+                             ({"video": "url", "url": "http://127.0.0.1:%d/master.m3u8" % web.server_port}, 404, 302)]:
+    app = App("loader", url=STREAM, swap={**swap, "fail": {"status": status, "loads": 1}})
+    app.name = "own scheme, video %s after a %d" % (swap["video"], status)
+    app.check("plays", app.until(playing(app), 20), app.last())
+    time.sleep(1)
+    app.check("two loads", swapper.answers() == [status, answer], swapper.answers())
+    app.check("the app's own stream is named", {e["name"] for e in app.events("load")} == {NAME}, app.events("load"))
 
 # What the app gives its asset, on the way to its own stream. That is on another host than SCOUT, as a real one is.
 for swap in [None, {"video": "app"}]:

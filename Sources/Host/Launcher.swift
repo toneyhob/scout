@@ -59,6 +59,7 @@ enum Launcher {
         if r.readPlayer { env["SIMCTL_CHILD_SCOUT_PLAYER"] = "1" }
         if let player = r.player, player.replaces {
             env["SIMCTL_CHILD_SCOUT_PLAYER_SWAP"] = await playerServer.begin(udid: r.udid, settings: player)
+            if player.video == .app { env["SIMCTL_CHILD_SCOUT_PLAYER_OWN"] = "1" }
         }
         return env
     }

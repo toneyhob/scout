@@ -4,12 +4,13 @@ import UIKit
 
 /// A small tvOS app that plays one stream in the ways apps do, to prove that SCOUT reads any AVPlayer.
 ///
-///     -screen layer|controller|queue|subclass|full|retry-asset|retry-item|retry-player|preview|header|cookie|none
+///     -screen layer|controller|queue|subclass|full|retry-asset|retry-item|retry-player|loader|preview|header|cookie|none
 ///     -url <stream>
 ///     -start <seconds>    skips there before the stream is ready, as apps do to resume
 ///
 /// They are user defaults too, for launches by SCOUT, which passes no arguments of a test's own.
 /// `header` and `cookie` play a stream that needs one: `Authorization: Bearer sample`, or the cookie `sample=yes`.
+/// `loader` gives its asset a scheme of its own and loads the playlists itself, as some player SDKs do. It also retries.
 /// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -45,6 +46,53 @@ final class PlayerView: UIView {
     }
 }
 
+/// Loads playlists for assets whose URL has the scheme `sample` (http) or `samples` (https), and sends AVPlayer to the
+/// server for the rest.
+final class PlaylistLoader: NSObject, AVAssetResourceLoaderDelegate {
+    private let session = URLSession(configuration: .default)
+
+    static func asset(_ url: URL, loader: PlaylistLoader) -> AVURLAsset {
+        let asset = AVURLAsset(url: replaceScheme(of: url, ["http": "sample", "https": "samples"]))
+        asset.resourceLoader.setDelegate(loader, queue: .main)
+        return asset
+    }
+
+    private static func replaceScheme(of url: URL, _ schemes: [String: String]) -> URL {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: true)!
+        parts.scheme = schemes[parts.scheme!]!
+        return parts.url!
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource loading: AVAssetResourceLoadingRequest) -> Bool {
+        guard loading.request.url!.scheme!.hasPrefix("sample") else { return false }
+        var request = URLRequest(url: Self.replaceScheme(of: loading.request.url!, ["sample": "http", "samples": "https"]))
+        guard request.url!.pathExtension.lowercased() == "m3u8" else {
+            loading.redirect = request
+            loading.response = HTTPURLResponse(url: request.url!, statusCode: 302, httpVersion: nil, headerFields: nil)
+            loading.finishLoading()
+            return true
+        }
+        request.setValue("Bearer sample", forHTTPHeaderField: "Authorization")
+        request.setValue("https://www.example.com", forHTTPHeaderField: "Origin")
+        // Some look whether the stream is there first. Its answer changes nothing here.
+        var look = request
+        look.httpMethod = "HEAD"
+        session.dataTask(with: look).resume()
+        session.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data, status == 200 else {
+                return loading.finishLoading(with: error ?? NSError(domain: "PlaylistLoader", code: status))
+            }
+            loading.contentInformationRequest?.contentType = "public.m3u-playlist"
+            loading.contentInformationRequest?.contentLength = Int64(data.count)
+            loading.dataRequest?.respond(with: data)
+            loading.finishLoading()
+        }.resume()
+        return true
+    }
+}
+
 /// Plays without calling `-[AVPlayer play]`.
 final class SamplePlayer: AVPlayer {
     override func play() { rate = 1 }
@@ -52,7 +100,7 @@ final class SamplePlayer: AVPlayer {
 
 final class PlayerScreen: UIViewController {
     enum Kind: String {
-        case layer, controller, queue, subclass, full, preview, header, cookie, none
+        case layer, controller, queue, subclass, full, loader, preview, header, cookie, none
         case retryAsset = "retry-asset", retryItem = "retry-item", retryPlayer = "retry-player"
     }
 
@@ -62,6 +110,7 @@ final class PlayerScreen: UIViewController {
     private let kind: Kind
     private let url: URL
     private let asset: AVURLAsset?
+    private let loader = PlaylistLoader()
     private var player: AVPlayer?
     private var firstItem: AVPlayerItem?
     private var videoView: UIView?
@@ -148,7 +197,8 @@ final class PlayerScreen: UIViewController {
     private func silence(_ player: AVPlayer) { player.volume = 0 }
 
     private func newItem() -> AVPlayerItem {
-        asset.map { AVPlayerItem(asset: $0) } ?? AVPlayerItem(url: url)
+        if kind == .loader { return AVPlayerItem(asset: PlaylistLoader.asset(url, loader: loader)) }
+        return asset.map { AVPlayerItem(asset: $0) } ?? AVPlayerItem(url: url)
     }
 
     private func show(_ video: UIView) {
@@ -195,7 +245,7 @@ final class PlayerScreen: UIViewController {
     }
 
     private func failed(_ code: Int) {
-        guard [.retryAsset, .retryItem, .retryPlayer].contains(kind), retries < Self.maxRetries else {
+        guard [.retryAsset, .retryItem, .retryPlayer, .loader].contains(kind), retries < Self.maxRetries else {
             errorLabel.text = "Playback error \(code)"
             errorLabel.isHidden = false
             return

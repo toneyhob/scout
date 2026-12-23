@@ -188,7 +188,8 @@ Player checks and the choice of video have limits of their own:
 - They work in the Simulator only, and only with AVPlayer (AVQueuePlayer, AVPlayerViewController and your own subclasses included). Other players are not seen: a check then says "No AVPlayer found in the app".
 - The picture of a DRM-protected video is black in the Simulator. An app that waits for a licence before it plays may not start the video that replaces its own.
 - Only HLS streams (`.m3u8`) are replaced or made to fail. Any other video plays as it is.
-- While its video is replaced or made to fail, an app that reads `asset.url` back sees SCOUT's address (127.0.0.1) instead of its own.
+- Some player SDKs give AVPlayer addresses with a scheme of their own and load the playlists themselves. Their streams are replaced and made to fail too. For "App's video" the SDK must load them through a URLSession that SCOUT sees (above), after it makes its `AVURLAsset`.
+- While its video is replaced or made to fail, an app that reads `asset.url` back sees SCOUT's address (127.0.0.1) instead of its own. With "App's video", an address with a scheme of its own stays.
 - With "App's video" and a stream that fails at first, SCOUT sends the loads after that on to the app's own stream. An `Authorization` header the app gave the asset is missing from the first request there; AVPlayer asks again with it after a 401 or 403.
 
 ## Project layout

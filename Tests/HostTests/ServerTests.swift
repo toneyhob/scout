@@ -85,6 +85,9 @@ final class ServerTests: XCTestCase {
         let env = await environment(LaunchRequest(recording: recording, player: failing))
         XCTAssertEqual(env[read], "1")
         XCTAssertTrue(try XCTUnwrap(env[swap]).hasPrefix("http://127.0.0.1:7421/player/"))
+        XCTAssertEqual(env["SIMCTL_CHILD_SCOUT_PLAYER_OWN"], "1", "the app's own video plays after the failure")
+        let other = await environment(LaunchRequest(recording: recording, player: PlayerSettings(video: .scout)))
+        XCTAssertNil(other["SIMCTL_CHILD_SCOUT_PLAYER_OWN"])
         // What the page asks for is never one of them, whatever the request says.
         let page = #"{"udid":"U","bundleId":"com.example.app","readPlayer":true,"player":{"video":"scout"}}"#
         let ordinary = await environment(try JSONDecoder().decode(LaunchRequest.self, from: Data(page.utf8)))
