@@ -132,7 +132,14 @@ export interface Step {
   checks?: Check[]
 }
 
-export type CheckKind = 'textIs' | 'textContains' | 'visible' | 'focusIs' | 'apiCalled' | 'noApiErrors' | 'eventSent' | 'apiMatchesRecording'
+export type PlayerCheckKind =
+  | 'playerStatus' | 'playerPosition' | 'playerSkipped' | 'playerAudio' | 'playerSubtitles' | 'playerSubtitleText'
+  | 'playerPicture' | 'playerLoads' | 'playerError' | 'playerNoErrors'
+export type CheckKind =
+  | 'textIs' | 'textContains' | 'visible' | 'focusIs' | 'apiCalled' | 'noApiErrors' | 'eventSent' | 'apiMatchesRecording' | PlayerCheckKind
+
+/** `playerPosition`: at, atLeast. `playerPicture`: atLeast, atMost. `playerLoads`: exactly, atLeast, atMost. */
+export type CheckCompare = 'at' | 'atLeast' | 'atMost' | 'exactly'
 
 export interface Check {
   /** `c-` + 8 hex; empty when sent for the Host to assign. */
@@ -140,12 +147,83 @@ export interface Check {
   kind: CheckKind
   element?: StepTarget
   onFocus?: boolean
+  /** textIs, textContains, playerSubtitleText. */
   text?: string
   /** apiCalled: GraphQL op, or a path substring. */
   api?: string
   event?: string
   /** eventSent: each must match as text. */
   params?: Record<string, string>
+  /** playerStatus: playing, paused or ended. */
+  status?: PlayerStatus
+  /** playerPosition: the position. playerSkipped: how far, negative for back. */
+  seconds?: number
+  /** playerPosition at, playerSkipped; the Host takes 2 s without one. */
+  tolerance?: number
+  /** playerPicture: lines. playerLoads: times. */
+  number?: number
+  compare?: CheckCompare
+  /** playerAudio, playerSubtitles. Subtitles off: missing in a saved check, null in the form (missing there means not chosen). */
+  option?: PlayerOption | null
+  /** playerError: error code or HTTP status; missing means any error. */
+  code?: number
+  /** Seconds from the press that a player check may take. */
+  within?: number
+}
+
+export type PlayerStatus = 'none' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'failed'
+
+export interface PlayerOption {
+  name: string
+  language?: string
+}
+
+/** What the app's main player was doing at one moment. */
+export interface PlayerState {
+  status: PlayerStatus
+  position: number
+  /** Missing when live. */
+  duration?: number
+  rate: number
+  muted: boolean
+  audio?: PlayerOption
+  audioOptions: PlayerOption[]
+  /** Missing when off. */
+  subtitle?: PlayerOption
+  subtitleOptions: PlayerOption[]
+  subtitleText?: string
+  videoHeight?: number
+  maxHeight?: number
+  stalls: number
+  droppedFrames: number
+  bitrate?: number
+  /** In screen points. */
+  videoRect?: { x: number; y: number; width: number; height: number }
+  /** How many players the app had. */
+  players: number
+  /** False until the audio and subtitle lists are loaded. */
+  tracksKnown?: boolean
+}
+
+export interface PlayerEvent {
+  ts: number
+  player: number
+  /** The player was the main one when this happened. */
+  main: boolean
+  /** `answer` is the video server's, not a player's. */
+  kind: 'load' | 'state' | 'jump' | 'audio' | 'subtitle' | 'stall' | 'ended' | 'error' | 'answer'
+  /** jump */
+  from?: number
+  to?: number
+  /** state */
+  status?: PlayerStatus
+  /** audio, subtitle (missing = off); load, answer: host and last path component. */
+  name?: string
+  /** error; answer has `http` only. */
+  domain?: string
+  code?: number
+  http?: number
+  message?: string
 }
 
 export interface CheckResult {
@@ -182,6 +260,26 @@ export interface StepScreen {
   events: RunEvent[]
   /** When the screen settled, same clock as `RunRequest.ts`. */
   settledAt?: number | null
+  /** Missing without a player, and in recordings made before players were read. */
+  player?: PlayerState
+  playerEvents?: PlayerEvent[]
+  /** The opening screen only: when the app was launched, same clock as the events. Missing in older recordings. */
+  launchedAt?: number
+}
+
+/** What the player did on one recorded screen; empty when the Host has no such screen. */
+export interface RecordedPlayer extends Pick<StepScreen, 'player' | 'playerEvents' | 'launchedAt'> {
+  /** It could not be read. */
+  failed?: boolean
+}
+
+/** Which video plays in a launch made for the test. */
+export interface PlayerSettings {
+  /** The app's own stream, SCOUT's test clip, or the stream at `url`. */
+  video: 'app' | 'scout' | 'url'
+  url?: string
+  /** The stream answers `status` for the first `loads` loads, or every time without `loads`. */
+  fail?: { status: number; loads?: number }
 }
 
 /** Replay tuning, in seconds. Missing in tests written before replay existed. */
@@ -209,6 +307,8 @@ export interface TestSettings {
   screenMaxDiffPercent?: number
   /** Smallest changed region (% of the screen) that counts as a spot. */
   screenMinSpotPercent?: number
+  /** Missing plays the app's own video. */
+  player?: PlayerSettings
 }
 
 /** One recorded response as the data list shows it; `step` null is the app's launch. */
@@ -275,6 +375,8 @@ export interface ImportPreview {
   newerVersion?: string
   /** `changedAt` is 0 when the local test can't be read. */
   existing?: { name: string; changedAt: number }
+  /** The video the test plays; missing when it plays the app's own. */
+  player?: PlayerSettings
 }
 
 export interface TestSummary {
@@ -338,6 +440,13 @@ export interface RunLaunch {
   settled: boolean
   settleReason?: 'appBusy' | 'screenMoving'
   screen?: ScreenResult
+  /** Missing without a player, and when it could not be read. */
+  player?: PlayerState
+  playerEvents?: PlayerEvent[]
+  /** When the launch began, same clock as the events. Missing in older runs. */
+  launchedAt?: number
+  /** A stop left some of its checks without a result. */
+  unjudged?: boolean
 }
 
 export type SpotKind = 'focusMoved' | 'moved' | 'missing' | 'appeared' | 'relabeled' | 'changed'
@@ -360,7 +469,7 @@ export interface ScreenSpot {
 
 export interface ScreenResult {
   status: 'match' | 'differs' | 'skipped' | 'noBaseline' | 'newBaseline'
-  skip?: 'editedData' | 'renamed' | 'notPlayed'
+  skip?: 'editedData' | 'renamed' | 'notPlayed' | 'video'
   diffPercent?: number
   maskedPercent?: number
   spots: ScreenSpot[]
@@ -392,8 +501,13 @@ export interface RunStep {
   settleReason?: 'appBusy' | 'screenMoving'
   api?: ApiDiff
   screen?: ScreenResult
+  /** Missing without a player, and when it could not be read. */
+  player?: PlayerState
+  playerEvents?: PlayerEvent[]
   frameSettled?: boolean
   frameCopied?: boolean
+  /** When the key was pressed, same clock as the events. Missing without a press, and in older runs. */
+  pressedAt?: number
 }
 
 export interface RunSummary {
@@ -423,6 +537,8 @@ export interface TestRun {
   finishedAt?: number
   status: RunStatus
   error?: string
+  /** Something the results may depend on, in English from the Host. */
+  warning?: string
   launch?: RunLaunch
   steps: RunStep[]
   /** Screens are still being compared with their baselines. */

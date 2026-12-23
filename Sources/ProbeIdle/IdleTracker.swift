@@ -1,4 +1,5 @@
 import Foundation
+import QuartzCore
 import UITest
 
 /// What the app is still about to do: timers due soon that have not fired yet, and loads in flight.
@@ -71,12 +72,32 @@ public final class IdleTracker: @unchecked Sendable {
         return inFlight.values.filter { url in !ignoring.contains { url.contains($0) } }.count
     }
 
+    /// Whether an animation still moves something. `runningFor` is nil while its begin time is not filled in yet: a finite
+    /// animation was just added. One that repeats forever is then treated as long running, so a spinner never holds the
+    /// step until its timeout.
+    /// An endless duration on its own never counts: a curve stretched over it never gets anywhere. A group with one can
+    /// still move, through its children, which run on their own time.
+    public static func isPending(_ animation: CAAnimation, runningFor: TimeInterval?, horizon: TimeInterval) -> Bool {
+        if animation.duration == .infinity {
+            return ((animation as? CAAnimationGroup)?.animations ?? []).contains { child in
+                let begun = runningFor.map { $0 * Double(animation.speed) - child.beginTime }
+                return isPending(child, runningFor: begun, horizon: horizon)
+            }
+        }
+        let forever = animation.repeatCount == .infinity || animation.repeatDuration == .infinity
+        let active = activeDuration(duration: animation.duration, repeatCount: animation.repeatCount,
+                                    repeatDuration: animation.repeatDuration, autoreverses: animation.autoreverses,
+                                    speed: animation.speed)
+        return animationCounts(repeatsForever: forever, runningFor: runningFor ?? (forever ? .infinity : 0),
+                               horizon: horizon, activeDuration: active)
+    }
+
     /// An animation that repeats forever stops counting once it has run longer than `horizon`; a finite one
     /// once it has ended (it stays on the layer with `isRemovedOnCompletion = false`).
     public static func animationCounts(repeatsForever: Bool, runningFor: TimeInterval, horizon: TimeInterval,
                                        activeDuration: TimeInterval) -> Bool {
         if repeatsForever { return runningFor <= horizon }
-        return runningFor <= activeDuration
+        return runningFor < activeDuration
     }
 
     /// How long a Core Animation animation plays, from its timing fields. A zero duration plays as 0.25 s.

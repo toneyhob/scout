@@ -8,9 +8,10 @@ scout \(version): network and Firebase inspector for tvOS / iOS Simulator apps
 
 usage:
   scout run [--port 7420] [--no-open] [--builds <dir>]... [--log file.jsonl] [--web <dir>]
-            [--probe-dir <dir>] [--driver-dir <dir>]
+            [--probe-dir <dir>] [--driver-dir <dir>] [--clip-dir <dir>] [--test-root <dir>]
             start SCOUT and open http://127.0.0.1:7420 in the default browser
-            (--no-open leaves the browser alone; serve is the same command)
+            (--no-open leaves the browser alone; serve is the same command;
+            --test-root keeps tests and everything else SCOUT saves in <dir>, and opens no Simulator window)
   scout snapcheck <udid> [--runs 3] [--out dir]
   scout diff <a.png> <b.png>
   scout stats <file.jsonl> [--from ts] [--to ts]
@@ -28,8 +29,8 @@ func options(_ name: String) -> [String] {
     args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
 }
 
-/// The installed layout (npm package): bin/scout next to share/scout/{web,probes,driver}.
-/// Not found when running from a checkout, where web/dist and build/ are used instead.
+/// The installed layout (npm package): bin/scout next to share/scout/{web,probes,driver,player}.
+/// Not found when running from a checkout, where web/dist, build/ and assets/player-clip are used instead.
 func installedShare() -> URL? {
     guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
     let share = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("share/scout")
@@ -44,8 +45,15 @@ case "run", "serve":
     opt.webDir = option("--web") ?? share?.appendingPathComponent("web").path ?? opt.webDir
     opt.probeDir = option("--probe-dir") ?? share?.appendingPathComponent("probes").path ?? opt.probeDir
     opt.driverDir = option("--driver-dir") ?? share?.appendingPathComponent("driver").path ?? opt.driverDir
+    opt.clipDir = option("--clip-dir").map { URL(fileURLWithPath: $0) } ?? share?.appendingPathComponent("player") ?? opt.clipDir
     opt.buildRoots = options("--builds") + [NSHomeDirectory() + "/Library/Developer/Xcode/DerivedData"]
     opt.logPath = option("--log")
+    // Without its folder the option must not fall back on the user's own tests.
+    guard opt.readTestRoot(args) else { print(usage); exit(2) }
+    if args.contains("--test-root") {
+        Settler.scratchRoot = opt.testRoot.appendingPathComponent("tmp")
+        Simctl.opensWindows = false
+    }
     opt.openBrowser = !args.contains("--no-open")
     try await Server.run(opt)
 case "snapcheck" where args.count >= 2:
@@ -55,6 +63,8 @@ case "diff" where args.count >= 3:
     print(r.summary)
 case "stats" where args.count >= 2:
     try Stats.run(path: args[1], from: Double(option("--from") ?? ""), to: Double(option("--to") ?? ""))
+case "player-server" where args.count >= 3:
+    try await PlayerServerCheck.run(port: Int(args[1]) ?? 0, clipDir: URL(fileURLWithPath: args[2]))
 case "--version", "version":
     print(version)
 case "help", "--help", "-h":

@@ -21,9 +21,12 @@ struct ArchiveContent: Sendable {
 
 /// One test as a zip named `<test>.scout`: the files of its folder that another Mac needs, plus a manifest.
 struct TestArchive: Sendable {
-    static let format = 1
+    static let format = 2
     static let maxFile = 2 * 1024 * 1024 * 1024
     static let maxUnpacked = 4 * 1024 * 1024 * 1024
+
+    /// The format a test is written in: the older one unless it needs this one, so other SCOUTs can still read it.
+    static func formatFor(_ test: UITestCase) -> Int { test.usesPlayer ? format : 1 }
 
     /// Whether `entry` is a file an archive may hold. Runs and `served.json` are not.
     static func isAllowed(_ entry: String) -> Bool {
@@ -224,7 +227,9 @@ struct TestArchive: Sendable {
             if version < current { throw TestArchiveError.damaged }
         }
 
-        try checkVersion(decode(Format.self, "manifest.json").format, format)
+        let version = try decode(Format.self, "manifest.json").format
+        if version > format { throw TestArchiveError.newer }
+        if version < 1 { throw TestArchiveError.damaged }
         let manifest = try decode(ArchiveManifest.self, "manifest.json")
         let entries = try FileManager.default.subpathsOfDirectory(atPath: dir.path)
         let hasData = entries.contains("data.json")
@@ -248,7 +253,8 @@ struct TestArchive: Sendable {
             }
 
             let steps = test.steps.map(\.id)
-            guard TestStore.isTestId(test.id), TestStore.isBundleId(test.bundleId), steps.allSatisfy(TestStore.isStepId),
+            let checks = test.launchChecks + test.steps.flatMap(\.checks)
+            guard checks.allSatisfy({ $0.validationError == nil }), TestStore.isTestId(test.id), TestStore.isBundleId(test.bundleId), steps.allSatisfy(TestStore.isStepId),
                   !steps.contains(LaunchScreen.id), Set(steps).count == steps.count, test.settings?.validationError == nil else {
                 throw TestArchiveError.damaged
             }

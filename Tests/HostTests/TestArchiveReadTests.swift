@@ -324,7 +324,7 @@ final class TestArchiveReadTests: XCTestCase {
         object["launchChecks"] = [["id": "c-0000000a", "kind": "later", "onFocus": false]]
         let unknownCheck = try JSONSerialization.data(withJSONObject: object)
 
-        for (name, content) in [("manifest.json", #"{"format":2}"#), ("test.json", #"{"schema":2,"steps":"later"}"#),
+        for (name, content) in [("manifest.json", #"{"format":3}"#), ("test.json", #"{"schema":2,"steps":"later"}"#),
                                 ("data.json", #"{"schema":2,"entries":"later"}"#)] {
             var files = try good()
             files[name] = Data(content.utf8)
@@ -346,14 +346,14 @@ final class TestArchiveReadTests: XCTestCase {
     /// A later SCOUT may add entries. The manifest says so before anything is unpacked.
     func testNewerWithAnUnknownEntry() async throws {
         let cases: [(String, String, Data?, TestArchiveError)] = [
-            ("format 2", "video/a.mov", Data(#"{"format":2,"madeWith":{"scout":"x"}}"#.utf8), .newer),
+            ("format 3", "video/a.mov", Data(#"{"format":3,"madeWith":{"scout":"x"}}"#.utf8), .newer),
             ("newer version", "notes.json", try manifest("99.0.0"), .newer),
             ("newer version, other fields", "notes.json", Data(#"{"format":"1b","scoutVersion":"99.0.0"}"#.utf8), .newer),
             ("this version", "notes.json", try manifest(current), .damaged),
             ("no manifest", "notes.json", nil, .damaged),
             ("unreadable manifest", "notes.json", Data("{".utf8), .damaged),
             ("manifest over the cap", "notes.json",
-             Data(#"{"format":2,"x":"\#(String(repeating: "x", count: 70_000))"}"#.utf8), .damaged),
+             Data(#"{"format":3,"x":"\#(String(repeating: "x", count: 70_000))"}"#.utf8), .damaged),
         ]
         for (what, name, manifest, expected) in cases {
             var files = try good()
@@ -362,6 +362,40 @@ final class TestArchiveReadTests: XCTestCase {
             try await refuses(try await zip(files), expected, what)
             XCTAssertFalse(fm.fileExists(atPath: out.path), what)
         }
+    }
+
+    func testReadsFormatsOneAndTwo() async throws {
+        func file(_ format: Int) async throws -> URL {
+            var files = try good()
+            files["manifest.json"] = try json(ArchiveManifest(format: format, scoutVersion: current, exportedAt: 2000, changedAt: 1000))
+            return try await zip(files)
+        }
+        for format in [1, 2] {
+            let content = try await unpack(try await file(format))
+            XCTAssertEqual(content.manifest.format, format)
+            try fm.removeItem(at: out)
+        }
+        try await refuses(try await file(3), .newer, "format 3")
+        try await refuses(try await file(0), .damaged, "format 0")
+    }
+
+    func testImportRefusesABadPlayerCheck() async throws {
+        let bad = Check(id: "c-0000000a", kind: .playerNoErrors, within: 9999)
+        for onLaunch in [false, true] {
+            var t = test
+            if onLaunch { t.launchChecks = [bad] } else { t.steps[0].checks = [bad] }
+            var files = try good()
+            files["test.json"] = try json(t)
+            try await refuses(try await zip(files), .damaged, onLaunch ? "launch check" : "step check")
+        }
+        // Ordinary checks stay valid.
+        var t = test
+        t.launchChecks = [CheckKind.textIs, .textContains, .visible, .focusIs, .apiCalled, .noApiErrors,
+                          .eventSent, .apiMatchesRecording].map { Check(id: "c-0000000a", kind: $0) }
+        var files = try good()
+        files["test.json"] = try json(t)
+        let content = try await unpack(try await zip(files))
+        XCTAssertEqual(content.test, t)
     }
 
     func testIsNewer() {

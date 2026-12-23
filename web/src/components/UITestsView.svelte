@@ -3,9 +3,10 @@
   import { shortDate } from '../lib/format'
   import { t } from '../lib/i18n'
   import { session as s } from '../lib/session.svelte'
+  import { sameVideo, storedVideo, videoReady, videoText } from '../lib/player'
   import { launchFailedNote, recordingText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { RunSummary, TestSummary } from '../lib/types'
+  import type { PlayerSettings, RunSummary, TestSummary } from '../lib/types'
   import DataPanel from './DataPanel.svelte'
   import ExportDialog from './ExportDialog.svelte'
   import Icon from './Icon.svelte'
@@ -14,6 +15,7 @@
   import TestCard from './TestCard.svelte'
   import TestSettings from './TestSettings.svelte'
   import Timeline from './Timeline.svelte'
+  import VideoChoice from './VideoChoice.svelte'
 
   const isIOS = $derived(s.platform === 'iOS')
   const ready = $derived(!!s.udid && !!s.bundleId)
@@ -78,29 +80,57 @@
     if (window.confirm(t('uitests.confirmDelete', { name: test.name }))) u.remove(test.id)
   }
 
-  /** The settings popover; closing it over unsaved edits asks first. */
-  let settingsOpen = $state(false)
+  /** The open popover: all the test's settings, or the video beside Record. Closing it over unsaved edits asks first. */
+  let popover = $state<'settings' | 'video' | null>(null)
   let settingsDirty = $state(false)
   let settingsBtn = $state<HTMLButtonElement>()
   let settingsWrap = $state<HTMLElement>()
+  let videoBtn = $state<HTMLButtonElement>()
+  let videoWrap = $state<HTMLElement>()
+  let recordBtn = $state<HTMLButtonElement>()
+
+  /** The choice being made beside Record. */
+  let video = $state.raw<PlayerSettings>({ video: 'app' })
+  const videoDirty = $derived(popover === 'video' && !sameVideo(video, u.current?.settings?.player))
 
   /** False when the user chose to keep editing. */
-  function closeSettings(refocus: boolean): boolean {
-    if (!settingsOpen) return true
-    if (settingsDirty && !window.confirm(t('uitests.confirmDiscardSettings'))) return false
-    settingsOpen = false
-    if (refocus) settingsBtn?.focus()
+  function closePopover(refocus: boolean): boolean {
+    if (!popover) return true
+    if ((popover === 'settings' ? settingsDirty : videoDirty) && !window.confirm(t('uitests.confirmDiscardSettings'))) return false
+    const btn = popover === 'settings' ? settingsBtn : videoBtn
+    popover = null
+    if (refocus) btn?.focus()
     return true
   }
 
-  $effect(() => { u.current?.id; untrack(() => { settingsOpen = false }) })
+  function openVideo() {
+    video = u.current?.settings?.player ?? { video: 'app' }
+    popover = 'video'
+  }
+
+  async function saveVideo() {
+    const id = u.current?.id
+    const saved = await u.saveSettings({ player: storedVideo(video) })
+    // The saved test closed the popover, which held the focus.
+    if (saved && u.current?.id === id && document.activeElement === document.body) videoBtn?.focus()
+  }
+
+  /** Records with the choice in the open popover, which is saved first. When that fails the popover stays open. */
+  const record = () => u.startRecording(videoDirty ? { player: storedVideo(video) } : undefined)
+
+  $effect(() => { u.current?.id; untrack(() => { popover = null }) })
+  // Record and its video choice are not on the page while recording or playing.
+  $effect(() => { if (locked && untrack(() => popover) === 'video') popover = null })
   $effect(() => {
-    if (!settingsOpen) return
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') closeSettings(true) }
+    if (!popover) return
+    const wrap = popover === 'settings' ? settingsWrap : videoWrap
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') closePopover(true) }
     // Capture phase: a declined close also stops the click from reaching whatever lies outside.
     const click = (e: MouseEvent) => {
-      if (settingsWrap?.contains(e.target as Node)) return
-      if (!closeSettings(false)) { e.stopPropagation(); e.preventDefault() }
+      if (wrap?.contains(e.target as Node)) return
+      // Record takes the open video choice with it.
+      if (popover === 'video' && recordBtn?.contains(e.target as Node)) return
+      if (!closePopover(false)) { e.stopPropagation(); e.preventDefault() }
     }
     window.addEventListener('keydown', key)
     window.addEventListener('click', click, true)
@@ -232,34 +262,49 @@
         <div class="head">
           <div class="top">
             <strong class="title" title={u.current.name}>{u.current.name}</strong>
-            {#if u.run}
-              <button class="btn primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>{t('uitests.stopBtn')}</button>
-            {:else if live}
-              <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
-            {:else}
-              <button class="btn rec-btn" onclick={() => u.startRecording()} disabled={isIOS || u.busy || locked}>
-                <Icon name="record" size={16} />{t('uitests.record')}
-              </button>
-              <button class="btn primary" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>
-                <Icon name="play" size={16} />{t('uitests.play')}
-              </button>
-            {/if}
-            <!-- The card list (and its ⋯ menu) is hidden below 900 px, so the open test gets its own delete button there. -->
-            <button class="icon-btn bordered only-fold" aria-label={t('uitests.deleteTestLabel', { name: u.current.name })} title={t('uitests.deleteTest')}
-                    onclick={() => removeTest(u.current!)} disabled={locked}>
-              <Icon name="trash" size={20} />
-            </button>
-            <span class="settings" bind:this={settingsWrap}>
-              <button bind:this={settingsBtn} class="icon-btn bordered" aria-label={t('uitests.testSettings')} title={t('uitests.testSettings')} aria-haspopup="dialog"
-                      aria-expanded={settingsOpen} onclick={() => (settingsOpen ? closeSettings(false) : (settingsOpen = true))}>
-                <Icon name="settings" size={20} />
-              </button>
-              {#if settingsOpen}
-                <div class="popover pop" role="dialog" aria-label={t('uitests.testSettings')}>
-                  <TestSettings test={u.current} {locked} bind:dirty={settingsDirty} />
-                </div>
+            <div class="head-btns">
+              {#if u.run}
+                <button class="btn primary" onclick={() => u.stopRun()} disabled={u.busy && !u.leading}>{t('uitests.stopBtn')}</button>
+              {:else if live}
+                <button class="btn primary" onclick={() => u.stopRecording()} disabled={u.busy}>{t('uitests.stopRecordingBtn')}</button>
+              {:else}
+                {@const choice = videoText(u.current.settings?.player, t)}
+                <span class="video" bind:this={videoWrap}>
+                  <button bind:this={videoBtn} class="btn" title={t('uitests.videoButton', { choice })} aria-haspopup="dialog" aria-expanded={popover === 'video'}
+                          onclick={() => (popover === 'video' ? closePopover(false) : openVideo())} disabled={isIOS || locked}>
+                    <span class="choice">{t('uitests.videoButton', { choice })}</span>
+                  </button>
+                  {#if popover === 'video'}
+                    <div class="popover pop" role="dialog" aria-label={t('uitests.video')}>
+                      <VideoChoice bind:value={video} locked={u.busy} />
+                      <button class="btn sm primary save" onclick={saveVideo} disabled={u.busy || !videoDirty || !videoReady(video)}>{t('uitests.videoSave')}</button>
+                    </div>
+                  {/if}
+                </span>
+                <button bind:this={recordBtn} class="btn rec-btn" onclick={record} disabled={isIOS || u.busy || locked || (videoDirty && !videoReady(video))}>
+                  <Icon name="record" size={16} />{t('uitests.record')}
+                </button>
+                <button class="btn primary" onclick={() => u.play([u.current!.id])} disabled={isIOS || u.busy || locked || !u.current.steps.length}>
+                  <Icon name="play" size={16} />{t('uitests.play')}
+                </button>
               {/if}
-            </span>
+              <!-- The card list (and its ⋯ menu) is hidden below 900 px, so the open test gets its own delete button there. -->
+              <button class="icon-btn bordered only-fold" aria-label={t('uitests.deleteTestLabel', { name: u.current.name })} title={t('uitests.deleteTest')}
+                      onclick={() => removeTest(u.current!)} disabled={locked}>
+                <Icon name="trash" size={20} />
+              </button>
+              <span class="settings" bind:this={settingsWrap}>
+                <button bind:this={settingsBtn} class="icon-btn bordered" aria-label={t('uitests.testSettings')} title={t('uitests.testSettings')} aria-haspopup="dialog"
+                        aria-expanded={popover === 'settings'} onclick={() => (popover === 'settings' ? closePopover(false) : (popover = 'settings'))}>
+                  <Icon name="settings" size={20} />
+                </button>
+                {#if popover === 'settings'}
+                  <div class="popover pop" role="dialog" aria-label={t('uitests.testSettings')}>
+                    <TestSettings test={u.current} {locked} bind:dirty={settingsDirty} />
+                  </div>
+                {/if}
+              </span>
+            </div>
           </div>
           <div class="small muted summary" aria-live="polite">{summary}</div>
           {#if !live && (u.runs.length || liveRun)}
@@ -267,7 +312,10 @@
           {/if}
         </div>
         <div class="scroll">
-          <Timeline test={u.current} run={playing ?? shown} live={live?.steps} />
+          <!-- What is open in a row belongs to its test. -->
+          {#key u.current.id}
+            <Timeline test={u.current} run={playing ?? shown} live={live?.steps} />
+          {/key}
         </div>
       {:else if !u.list.length}
         <div class="empty muted nosteps">
@@ -316,12 +364,19 @@
   .main { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
   .rec { flex: none; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .head { flex: none; display: flex; flex-direction: column; gap: 6px; }
-  .top { display: flex; gap: 8px; align-items: center; }
-  .title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+  /* In a narrow column the buttons wrap below the title. The video popover lines up with the row, not with its button. */
+  .top { position: relative; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-items: center; }
+  .head-btns { flex: 0 1 auto; min-width: 0; display: flex; gap: 8px; align-items: center; }
+  .head-btns > .btn { flex: none; }
+  .title { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
   .summary { overflow-wrap: anywhere; }
-  .top > .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
+  .head-btns > .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
   .icon-btn.bordered { width: 40px; height: 40px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); }
   .settings { position: relative; flex: none; }
+  .video { flex: 0 1 auto; min-width: 0; }
+  .video > .btn { display: block; max-width: 100%; }
+  .choice { display: block; overflow: hidden; text-overflow: ellipsis; }
+  .save { margin-top: 12px; }
   .only-fold { display: none; color: var(--err-fg); }
   .popover.pop { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; width: min(480px, 92vw); max-height: calc(100dvh - 200px); overflow-y: auto; font-size: 13px; }
   .scroll { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }

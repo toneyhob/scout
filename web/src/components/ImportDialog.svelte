@@ -3,6 +3,7 @@
   import { api } from '../lib/api'
   import { shortDate } from '../lib/format'
   import { t } from '../lib/i18n'
+  import { videoText } from '../lib/player'
   import { session as s } from '../lib/session.svelte'
   import { importActions } from '../lib/transfer'
   import type { ImportMode, ImportPreview, UITestCase } from '../lib/types'
@@ -72,6 +73,13 @@
       <dt>{t('uitests.importDevice')}</dt><dd>{preview.device} · {preview.osVersion}</dd>
       <dt>{t('uitests.importSteps')}</dt><dd>{preview.stepCount}</dd>
       <dt>{t('uitests.importResponses')}</dt><dd>{preview.responseCount}</dd>
+      {#if preview.player}
+        <dt>{t('uitests.video')}</dt>
+        <dd>
+          {videoText(preview.player, t)}
+          {#if preview.player.video === 'url'}<div class="mono">{preview.player.url}</div>{/if}
+        </dd>
+      {/if}
       <dt>{t('uitests.importExportedAt')}</dt><dd>{shortDate(preview.exportedAt)}</dd>
       <dt>{t('uitests.importChangedAt')}</dt><dd>{shortDate(preview.changedAt)}</dd>
       {#if preview.existing}

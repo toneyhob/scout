@@ -1,6 +1,6 @@
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index.ts'
-import type { Check, DataEntrySummary, RunStep, RunSummary, Step, TestRun, TestSettings, UITestCase } from './types'
+import type { Check, DataEntrySummary, RecordingState, RunStep, RunSummary, Step, TestRun, TestSettings, UITestCase } from './types'
 
 export type Tone = 'ok' | 'warn' | 'err' | 'neutral'
 export type MethodTone = 'get' | 'write' | 'neutral'
@@ -88,6 +88,16 @@ export function stepNode(result: RunStep | undefined, hasRun: boolean, current =
   }
 }
 
+/** The opening screen's node: its checks and settling in the run, or a plain node with no run. */
+export function launchNode(run: TestRun | null): StepNode {
+  if (!run) return 'number'
+  const l = run.launch
+  if (!l) return run.status === 'running' ? 'playing' : 'missing'
+  if (l.checks.some((x) => !x.passed)) return 'failed'
+  if (l.unjudged) return 'skipped'
+  return l.settled ? 'passed' : 'unsettled'
+}
+
 /** The pill text on a step that passed but did not settle: names the reason, or the plain label for runs without one. */
 export function settleLabel(result: Pick<RunStep, 'settleReason'>): string {
   switch (result.settleReason) {
@@ -105,6 +115,14 @@ export const LAUNCH_ID = 'launch'
 export function openingRow(test: UITestCase): 'none' | 'recordAgain' | 'ready' {
   if (test.launchScreenshot) return 'ready'
   return test.launchChecks.length || test.steps.length ? 'recordAgain' : 'none'
+}
+
+/** The recorded screens the timeline shows, in order: those of the saved steps, or during a recording of the steps it
+ *  keeps and of its own once written. A recording from step 1 is about to replace the opening screen. */
+export function recordedScreens(test: UITestCase, live: Pick<RecordingState, 'steps' | 'keep'> | null): string[] {
+  const steps = live ? [...test.steps.slice(0, live.keep), ...live.steps] : test.steps
+  const opening = openingRow(test) === 'ready' && live?.keep !== 0
+  return [...(opening ? [LAUNCH_ID] : []), ...steps.filter((s) => s.screen).map((s) => s.id)]
 }
 
 /** The test with the checks of one step, or of the opening screen for `LAUNCH_ID`, replaced. */
@@ -240,9 +258,13 @@ export function prettyJson(text: string): { text: string; ok: boolean } {
   return { text: out, ok: true }
 }
 
-/** Settings back to the defaults; which endpoints are mocked or background is chosen in the API data panel, so it stays. */
+/** Settings back to the defaults; which endpoints are mocked or background is chosen in the API data panel, so it stays.
+ *  The video stays too: the test was recorded with it. */
 export function restoredSettings(current?: TestSettings | null): TestSettings {
-  const kept = current?.backgroundOverrides ? { backgroundOverrides: current.backgroundOverrides } : {}
+  const kept = {
+    ...(current?.backgroundOverrides && { backgroundOverrides: current.backgroundOverrides }),
+    ...(current?.player && { player: current.player }),
+  }
   return { ...DEFAULT_SETTINGS, mockEndpoints: current?.mockEndpoints ?? [], ...kept }
 }
 

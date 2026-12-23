@@ -67,6 +67,8 @@ final class ScoutURLProtocol: URLProtocol {
     private var captureBody = false
     private var response: HTTPURLResponse?
     private var served = false
+    /// The app's own request, while SCOUT is asked first (`PlayerSwap.requestURL`).
+    private var afterSwap: URLRequest?
     private let reqId = UUID().uuidString
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -102,7 +104,19 @@ final class ScoutURLProtocol: URLProtocol {
             serve(hit, url: url)
             return
         }
+        if inner.httpMethod == "GET", let url, let first = PlayerSwap.requestURL(for: url) {
+            afterSwap = inner as URLRequest
+            // Without the app's headers: SCOUT refuses an `Origin` other than its own.
+            innerTask = ForwardingSession.shared.start(URLRequest(url: first), for: self)
+            return
+        }
         innerTask = ForwardingSession.shared.start(inner as URLRequest, for: self)
+    }
+
+    /// The request to go on with when SCOUT lets a stream through (a redirect); nil for a redirect of any other server.
+    func takeAfterSwap() -> URLRequest? {
+        defer { afterSwap = nil }
+        return afterSwap
     }
 
     /// Answers from recorded data on the loading thread; no connection is opened.
@@ -126,6 +140,11 @@ final class ScoutURLProtocol: URLProtocol {
     // MARK: forwarding callbacks (called on ForwardingSession's serial queue)
 
     func didReceive(_ response: URLResponse) {
+        var response = response
+        // SCOUT's failure, in the name of the app's server.
+        if takeAfterSwap() != nil, let url = request.url, let http = response as? HTTPURLResponse {
+            response = HTTPURLResponse(url: url, statusCode: http.statusCode, httpVersion: "HTTP/1.1", headerFields: nil) ?? http
+        }
         self.response = response as? HTTPURLResponse
         captureBody = Self.isTextual(response.mimeType)
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -239,6 +258,10 @@ final class ForwardingSession: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         owner(task, remove: true)?.didComplete(error)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(owner(task)?.takeAfterSwap() ?? request)
     }
     // Redirects are followed inside the forwarding session (default behaviour);
     // the app sees the final response. Auth challenges use default handling.

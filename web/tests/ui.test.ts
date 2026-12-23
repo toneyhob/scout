@@ -8,6 +8,7 @@ import {
   tabBadge,
   joinRun,
   stepNode,
+  launchNode,
   recordingText,
   historyOrder,
   initialTheme,
@@ -32,7 +33,7 @@ import {
   launchFailedNote,
 } from '../src/lib/ui.ts'
 import { t } from '../src/lib/i18n.ts'
-import type { Check, UITestCase, DataEntrySummary, RunSummary, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
+import type { Check, UITestCase, DataEntrySummary, RunSummary, RunLaunch, RunStatus, Step, TestRun, RunStep } from '../src/lib/types.ts'
 
 const summary = (status: RunStatus, id = 'r'): RunSummary => ({
   id,
@@ -154,6 +155,20 @@ test('stepNode', () => {
   assert.equal(stepNode(rs('skipped'), true), 'skipped')
 })
 
+test('launchNode', () => {
+  const launch = (over: Partial<RunLaunch> = {}): RunLaunch => ({ requests: [], events: [], dataMisses: [], checks: [], screenshot: true, settled: true, ...over })
+  const node = (l?: RunLaunch, status: RunStatus = 'stopped') => launchNode({ ...run([]), status, launch: l })
+  assert.equal(launchNode(null), 'number')
+  assert.equal(node(undefined, 'running'), 'playing')
+  assert.equal(node(undefined), 'missing')
+  // Also what a stopped run from before `unjudged` was kept shows.
+  assert.equal(node(launch()), 'passed')
+  assert.equal(node(launch({ settled: false })), 'unsettled')
+  assert.equal(node(launch({ unjudged: true })), 'skipped')
+  assert.equal(node(launch({ unjudged: true, settled: false })), 'skipped')
+  assert.equal(node(launch({ unjudged: true, checks: [{ checkId: 'c-1', passed: false, expected: '', actual: '' }] })), 'failed')
+})
+
 test('recordingText', () => {
   assert.equal(recordingText(true), 'Recording — use the app in the Simulator window')
   assert.equal(recordingText(false), 'Opening the app…')
@@ -248,6 +263,15 @@ test('mergedSettings keeps every stored field the change leaves out', () => {
   const merged = mergedSettings(stored, { stepTimeout: 9, waitIgnore: ['/poll'] })
   assert.deepEqual(merged, { ...stored, stepTimeout: 9, waitIgnore: ['/poll'] })
   assert.deepEqual(mergedSettings(null, { stepTimeout: 9 }), { ...DEFAULT_SETTINGS, stepTimeout: 9 })
+})
+
+test('saving or restoring other settings keeps the video choice', () => {
+  const player = { video: 'url' as const, url: 'https://example.com/a.m3u8', fail: { status: 404, loads: 2 } }
+  const stored = { ...DEFAULT_SETTINGS, player }
+  assert.deepEqual(mergedSettings(stored, { stepTimeout: 9 }), { ...stored, stepTimeout: 9 })
+  assert.deepEqual(restoredSettings({ ...stored, stepTimeout: 99 }), stored)
+  // Choosing the app's own video takes it out of what is sent.
+  assert.equal('player' in JSON.parse(JSON.stringify(mergedSettings(stored, { player: undefined }))), false)
 })
 
 test('bgChoice and setBgChoice', () => {

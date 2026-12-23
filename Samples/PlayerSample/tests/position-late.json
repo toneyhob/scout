@@ -1,0 +1,12 @@
+{
+  "name": "Position at least 0:35 within 45 s",
+  "screens": ["layer"],
+  "player": {"video": "scout"},
+  "launchChecks": [],
+  "steps": [
+    {"focus": "play", "press": "right", "checks": [
+      {"kind": "playerPosition", "compare": "atLeast", "seconds": 35, "within": 45}
+    ]}
+  ],
+  "expected": {"status": "passed"}
+}

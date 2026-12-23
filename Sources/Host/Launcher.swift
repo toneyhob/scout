@@ -4,7 +4,7 @@ import Hummingbird
 /// Boots the simulator, installs and launches an app with the probe injected.
 enum Launcher {
     static func launch(_ r: LaunchRequest, hub: Hub, firebaseLog: FirebaseLog,
-                       probePath: (String) -> String?, port: Int) async throws -> LaunchResult {
+                       probePath: (String) -> String?, port: Int, playerServer: PlayerServer) async throws -> LaunchResult {
         guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
             throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
         }
@@ -34,12 +34,7 @@ enum Launcher {
         // Debug mode sticks across launches until the app is started with -FIRDebugDisabled,
         // so an unticked launch turns it off explicitly.
         args.append(r.firebaseDebug ?? false ? "-FIRAnalyticsDebugEnabled" : "-FIRDebugDisabled")
-        var env = [
-            "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probe,
-            "SIMCTL_CHILD_SCOUT_HOST_PORT": String(port),
-        ]
-        if r.recordBodies == true { env["SIMCTL_CHILD_SCOUT_RECORD_BODIES"] = "1" }
-        if let file = r.dataFile { env["SIMCTL_CHILD_SCOUT_DATA"] = file }
+        let env = await environment(r, probe: probe, port: port, playerServer: playerServer)
         let out = try await Simctl.simctl(args, env: env)
         // "com.example.app: 1234"
         let pid = out.split(separator: ":").last.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -51,5 +46,21 @@ enum Launcher {
             await firebaseLog.stop(udid: r.udid)
         }
         return LaunchResult(bundleId: bundleId, pid: pid)
+    }
+
+    /// What `simctl launch` passes to the app. A launch that replaces the video starts a new count of loads.
+    static func environment(_ r: LaunchRequest, probe: String, port: Int, playerServer: PlayerServer) async -> [String: String] {
+        var env = [
+            "SIMCTL_CHILD_DYLD_INSERT_LIBRARIES": probe,
+            "SIMCTL_CHILD_SCOUT_HOST_PORT": String(port),
+        ]
+        if r.recordBodies == true { env["SIMCTL_CHILD_SCOUT_RECORD_BODIES"] = "1" }
+        if let file = r.dataFile { env["SIMCTL_CHILD_SCOUT_DATA"] = file }
+        if r.readPlayer { env["SIMCTL_CHILD_SCOUT_PLAYER"] = "1" }
+        if let player = r.player, player.replaces {
+            env["SIMCTL_CHILD_SCOUT_PLAYER_SWAP"] = await playerServer.begin(udid: r.udid, settings: player)
+            if player.video == .app { env["SIMCTL_CHILD_SCOUT_PLAYER_OWN"] = "1" }
+        }
+        return env
     }
 }

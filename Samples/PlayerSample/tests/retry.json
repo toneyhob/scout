@@ -1,0 +1,14 @@
+{
+  "name": "Two failed loads, then the video",
+  "screens": ["retry-asset", "retry-item", "retry-player"],
+  "player": {"video": "scout", "fail": {"status": 404, "loads": 2}},
+  "launchChecks": [
+    {"kind": "playerStatus", "status": "playing"},
+    {"kind": "playerError", "code": 404},
+    {"kind": "playerLoads", "compare": "exactly", "number": 3}
+  ],
+  "steps": [
+    {"focus": "play", "press": "right"}
+  ],
+  "expected": {"status": "passed"}
+}

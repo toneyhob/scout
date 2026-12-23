@@ -24,11 +24,14 @@ final class FakeShots: Screenshotter, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls = 0
     var log: EventLog?
+    /// What is on screen.
+    var frame: UInt8 { get { lock.withLock { _frame } } set { lock.withLock { _frame = newValue } } }
+    private var _frame: UInt8 = 1
     var calls: Int { lock.withLock { _calls } }
     func capture(udid: String, to url: URL) async throws {
         lock.withLock { _calls += 1 }
         log?.add("shot")
-        try Data([1]).write(to: url)
+        try Data([frame]).write(to: url)
     }
 }
 
@@ -61,6 +64,31 @@ final class FakeScreens: ScreenSource, @unchecked Sendable {
     }
     var lastFocusChange: Double?
     var idleReport: IdleReport?
+    /// Where a paused video is on screen; nil: a probe that can't read players.
+    var videoRect: PlayerRect? { get { lock.withLock { _videoRect } } set { lock.withLock { _videoRect = newValue } } }
+    private var _videoRect: PlayerRect?
+    /// What the app's players did, windowed as the Hub does it.
+    var players: PlayerLog? { get { lock.withLock { _players } } set { lock.withLock { _players = newValue } } }
+    private var _players: PlayerLog?
+    /// The app has gone: what was heard of it is all there is.
+    var appGone = false
+    var playerDelay: Duration = .zero
+    private var _asked: [Double] = [], _answered: [Double] = []
+    /// The `from` of each reading asked for, and of each one answered from `players`.
+    var asked: [Double] { lock.withLock { _asked } }
+    var answered: [Double] { lock.withLock { _answered } }
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
+        lock.withLock { _asked.append(from) }
+        if playerDelay > .zero { try? await Task.sleep(for: playerDelay) }
+        if let players {
+            let window = players.window(from: from, to: to)
+            lock.withLock { _answered.append(from) }
+            return appGone ? .unreadable(known: window) : .window(window)
+        }
+        guard let videoRect else { return .outOfDate }
+        let state = PlayerState(status: .paused, position: 1, rate: 0, muted: false, videoRect: videoRect, players: 1)
+        return .window(PlayerWindow(from: from, to: to, samples: [PlayerSample(ts: to, player: 1, item: 1, state: state)]))
+    }
     func inFlight(udid: String, ignoring: [String]) async -> Int { inFlight }
     func lastFocusChange(udid: String) async -> Double? { lastFocusChange }
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { idleReport }
@@ -121,8 +149,8 @@ final class RecorderTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func poll(_ cond: @escaping () async -> Bool) async -> Bool {
-        for _ in 0..<100 {
+    private func poll(times: Int = 100, _ cond: @escaping () async -> Bool) async -> Bool {
+        for _ in 0..<times {
             if await cond() { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -132,7 +160,7 @@ final class RecorderTests: XCTestCase {
     /// Starts a session and delivers the hello.
     private func startRecording() async throws {
         let r = recorder!, b = bundle, u = udid, t = test.id
-        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: { _ in }) }
         let ok = await poll { await r.state != nil }
         XCTAssertTrue(ok)
         await r.probeHello(udid: u, bundleId: b, supportsCommands: true)
@@ -142,6 +170,24 @@ final class RecorderTests: XCTestCase {
     private func imageExists(_ stepId: String) throws -> Bool {
         let url = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: stepId)
         return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// The video is chosen at launch, so the launch gets the test's saved choice.
+    func testStartLaunchesWithTheTestsVideo() async throws {
+        struct Boom: Error {}
+        let saved = PlayerSettings(video: .scout, fail: .init(status: 404, loads: 2))
+        test.settings?.player = saved
+        try store.save(test)
+        let launched = expectation(description: "launched")
+        do {
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id) { player in
+                XCTAssertEqual(player, saved)
+                launched.fulfill()
+                throw Boom()
+            }
+            XCTFail("expected throw")
+        } catch is Boom {}
+        await fulfillment(of: [launched], timeout: 1)
     }
 
     func testStartSendsCommandsAfterHello() async throws {
@@ -154,7 +200,7 @@ final class RecorderTests: XCTestCase {
     func testStartTimesOutWithoutHello() async throws {
         let t0 = Date()
         do {
-            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: {})
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { _ in })
             XCTFail("expected timeout")
         } catch RecorderError.appDidNotConnect {}
         XCTAssertLessThan(Date().timeIntervalSince(t0), 1)
@@ -166,7 +212,7 @@ final class RecorderTests: XCTestCase {
     func testStartClearsStateWhenLaunchFails() async throws {
         struct Boom: Error {}
         do {
-            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { throw Boom() })
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { _ in throw Boom() })
             XCTFail("expected throw")
         } catch is Boom {}
         let s = await recorder.state
@@ -273,7 +319,7 @@ final class RecorderTests: XCTestCase {
     func testSecondStartIsRejected() async throws {
         try await startRecording()
         do {
-            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: {})
+            try await recorder.start(udid: udid, bundleId: bundle, testId: test.id, launch: { _ in })
             XCTFail("expected rejection")
         } catch RecorderError.alreadyRecording {}
         let s = await recorder.state
@@ -356,7 +402,7 @@ final class RecorderTests: XCTestCase {
 
     func testOldProbeFailsStart() async throws {
         let r = recorder!, b = bundle, u = udid, t = test.id
-        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: {}) }
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: { _ in }) }
         let ok = await poll { await r.state != nil }
         XCTAssertTrue(ok)
         await r.probeHello(udid: u, bundleId: b, supportsCommands: false)
@@ -587,7 +633,7 @@ final class RecorderTests: XCTestCase {
         let r = recorder!, u = udid
         do {
             // A press that arrives while the launch is failing: the session is dropped with its screen data.
-            try await r.start(udid: u, bundleId: bundle, testId: test.id, launch: {
+            try await r.start(udid: u, bundleId: bundle, testId: test.id, launch: { _ in
                 await r.press(udid: u, key: .right, target: nil, ts: 1)
                 await r.press(udid: u, key: .select, target: nil, ts: 2)
                 throw Boom()
@@ -977,7 +1023,7 @@ final class RecorderTests: XCTestCase {
     func testTakeOverKeepsPrefix() async throws {
         try saveSteps(3)
         try await takeOver(keep: 1)
-        XCTAssertEqual(link.sent, ["cmd.data.off", "cmd.ax.enable", "cmd.record.start"])
+        XCTAssertEqual(link.sent, ["cmd.data.off", "cmd.player.start", "cmd.ax.enable", "cmd.record.start"])
         let s = await recorder.state
         XCTAssertEqual(s?.connected, true)
         XCTAssertEqual(s?.keep, 1)
@@ -1191,6 +1237,29 @@ extension RecorderTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: try prevURL(id).path))
     }
 
+    func testScreensKeepTheVideoRectOfTheirFrame() async throws {
+        func rect(_ x: Double) -> PlayerRect { PlayerRect(x: x, y: 0, width: 100, height: 100) }
+        try allowLaunchSettle()
+        screens.videoRect = rect(1)
+        try await startRecording()
+        try await Task.sleep(for: .milliseconds(150))
+        screens.videoRect = rect(2)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let first = await firstStepId()
+        let shot = await poll { (try? self.imageExists(first)) == true }
+        XCTAssertTrue(shot)
+        try await Task.sleep(for: .milliseconds(50))
+        await recorder.press(udid: udid, key: .down, target: nil, ts: Date().timeIntervalSince1970)
+        let second = await poll { await self.recorder.state?.steps.last?.screenshot == true }
+        XCTAssertTrue(second)
+        // The last screen is taken again at stop.
+        screens.videoRect = rect(3)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(store.launchScreen(bundleId: bundle, testId: test.id)?.videoRect, rect(1))
+        XCTAssertEqual(try saved.steps.map { try store.stepScreen(bundleId: bundle, testId: test.id, stepId: $0.id).videoRect },
+                       [rect(2), rect(3)])
+    }
+
     func testUnsettledRetakeKeepsPrev() async throws {
         // Busy throughout: each capture takes two frames at its deadline, the first one becoming its previous frame.
         withFrames(Array(1...20))
@@ -1229,4 +1298,218 @@ extension RecorderTests {
         XCTAssertNotNil(store.launchScreen(bundleId: bundle, testId: test.id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: baseline.path))
     }
+
+    // MARK: Player
+
+    private func sample(_ ts: Double, _ position: Double) -> PlayerSample {
+        PlayerSample(ts: ts, player: 1, item: 1,
+                     state: PlayerState(status: .playing, position: position, rate: 1, muted: false, players: 1))
+    }
+
+    private func event(_ ts: Double, _ kind: PlayerEvent.Kind) -> PlayerEvent {
+        PlayerEvent(ts: ts, player: 1, main: true, kind: kind)
+    }
+
+    private func playerLog(samples: [PlayerSample], events: [PlayerEvent]) -> PlayerLog {
+        var log = PlayerLog()
+        log.add(samples: samples)
+        events.forEach { log.add(event: $0) }
+        return log
+    }
+
+    private func launchScreenOf() throws -> StepScreen {
+        try XCTUnwrap(store.launchScreen(bundleId: bundle, testId: test.id))
+    }
+
+    /// The last window ends at Stop, which is on the wall clock, so these presses are too.
+    func testStepsHoldTheirPlayerWindow() async throws {
+        let t = Date().timeIntervalSince1970 - 100
+        screens.players = playerLog(samples: [sample(t + 2, 1), sample(t + 4, 3), sample(t + 7, 30)],
+                                    events: [event(t + 2, .load), event(t + 5, .jump), event(t + 8, .stall),
+                                             event(t + 1000, .ended)])
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: t + 1)
+        await recorder.press(udid: udid, key: .right, target: nil, ts: t + 5)
+        let saved = try await recorder.stop()
+        let first = try screenOf(saved.steps[0].id), last = try screenOf(saved.steps[1].id)
+        XCTAssertEqual(first.playerEvents?.map(\.kind), [.load])
+        XCTAssertEqual(first.player?.position, 3)
+        // An event at the press belongs to the new step; one after Stop to none.
+        XCTAssertEqual(last.playerEvents?.map(\.kind), [.jump, .stall])
+        XCTAssertEqual(last.player?.position, 30)
+    }
+
+    func testOpeningScreenHoldsEarlyLoads() async throws {
+        screens.players = playerLog(samples: [sample(101, 0), sample(103, 2), sample(106, 5)],
+                                    events: [event(99, .stall), event(101, .load), event(105, .jump)])
+        let clock = Clock(100)
+        recorder = clocked(clock)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 105)
+        _ = try await recorder.stop()
+        let launch = try launchScreenOf()
+        XCTAssertEqual(launch.playerEvents?.map(\.kind), [.load])
+        XCTAssertEqual(launch.player?.position, 2)
+        XCTAssertEqual(launch.launchedAt, 100)
+    }
+
+    /// The probe keeps only so much, so the opening screen is read at the first press, not at Stop.
+    func testOpeningScreenIsReadAtFirstPress() async throws {
+        screens.players = playerLog(samples: [sample(101, 1)], events: [event(101, .load)])
+        recorder = clocked(Clock(100))
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 105)
+        let fake = screens!
+        let read = await poll { fake.answered.contains(100) }
+        XCTAssertTrue(read)
+        screens.players = PlayerLog()
+        _ = try await recorder.stop()
+        XCTAssertEqual(try launchScreenOf().playerEvents?.map(\.kind), [.load])
+    }
+
+    func testNoPlayerLeavesFieldsOut() async throws {
+        screens.players = PlayerLog()
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let saved = try await recorder.stop()
+        let launchFile = screenFile(saved.steps[0].id).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("launch.json")
+        for file in [launchFile, screenFile(saved.steps[0].id)] {
+            let json = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(json.contains("\"player\""), json)
+            XCTAssertFalse(json.contains("\"playerEvents\""), json)
+        }
+    }
+
+    func testOldProbeStillRecords() async throws {
+        // `FakeScreens` without players answers `.outOfDate`.
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.map(\.screen), [true])
+        let screen = try screenOf(saved.steps[0].id)
+        XCTAssertNil(screen.player)
+        XCTAssertNil(screen.playerEvents)
+        XCTAssertNil(try launchScreenOf().player)
+    }
+
+    func testAppGoneKeepsWhatWasKnown() async throws {
+        screens.players = playerLog(samples: [sample(2, 1)], events: [event(2, .error)])
+        screens.appGone = true
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let saved = try await recorder.stop()
+        let screen = try screenOf(saved.steps[0].id)
+        XCTAssertEqual(screen.playerEvents?.map(\.kind), [.error])
+        XCTAssertEqual(screen.player?.position, 1)
+    }
+
+    func testRecordingAfterALeadInStartsFresh() async throws {
+        let t = Date().timeIntervalSince1970 - 100
+        screens.players = playerLog(samples: [sample(t + 1, 1), sample(t + 11, 9)],
+                                    events: [event(t + 1, .load), event(t + 11, .jump)])
+        try saveSteps(2)
+        try await takeOver(keep: 2)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: t + 10)
+        let saved = try await recorder.stop()
+        let screen = try screenOf(saved.steps[2].id)
+        XCTAssertEqual(screen.playerEvents?.map(\.kind), [.jump])
+        XCTAssertNil(store.launchScreen(bundleId: bundle, testId: test.id))
+    }
+
+    /// A probe that hangs makes a reading slow. No press waits for it, and each step still gets its own window.
+    func testSlowPlayerReadingDoesNotHoldUpPresses() async throws {
+        screens.players = playerLog(samples: [], events: [event(1.5, .load), event(2.5, .jump), event(3.5, .stall)])
+        screens.playerDelay = .milliseconds(400)
+        recorder = clocked(Clock(0))
+        try await startRecording()
+        let started = Date()
+        for ts in [1.0, 2, 3] { await recorder.press(udid: udid, key: .right, target: nil, ts: ts) }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.2)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(saved.steps.count, 3)
+        XCTAssertEqual(try saved.steps.map { try screenOf($0.id).playerEvents?.map(\.kind) },
+                       [[.load], [.jump], [.stall]])
+    }
+
+
+    /// A hung probe makes the last reading slow: what is pressed meanwhile is after the recording.
+    func testPressesWhileStopReadsTheLastWindowAreIgnored() async throws {
+        screens.players = PlayerLog()
+        screens.playerDelay = .seconds(1)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!, fake = screens!
+        let stopping = Task { try await r.stop() }
+        // The last step's window is being read, so it has closed.
+        let closed = await poll(times: 1000) { fake.asked.contains(1) }
+        XCTAssertTrue(closed)
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 2)
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 3)
+        let saved = try await stopping.value
+        XCTAssertEqual(saved.steps.map(\.action), [.press(.select)])
+
+        // The next recording takes presses again.
+        screens.playerDelay = .zero
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 4)
+        let again = await recorder.state?.steps.count
+        XCTAssertEqual(again, 1)
+    }
+
+    /// What a hung probe gives: a slow answer with only what was already heard.
+    func testQuickPressesWithAHungProbeKeepWhatWasKnown() async throws {
+        screens.players = playerLog(samples: [], events: [event(1.5, .load), event(2.5, .jump), event(3.5, .stall)])
+        screens.appGone = true
+        screens.playerDelay = .milliseconds(400)
+        recorder = clocked(Clock(0))
+        try await startRecording()
+        let started = Date()
+        for ts in [1.0, 2, 3] { await recorder.press(udid: udid, key: .right, target: nil, ts: ts) }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.2)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(try saved.steps.map { try screenOf($0.id).playerEvents?.map(\.kind) },
+                       [[.load], [.jump], [.stall]])
+    }
+
+    func testTakeOverFromStepOneReadsTheOpeningScreenFromTheLeadInsLaunch() async throws {
+        screens.players = playerLog(samples: [sample(101, 1)],
+                                    events: [event(99, .stall), event(101, .load), event(106, .jump)])
+        try saveSteps(2)
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: 0,
+                                    openingScreen: true, launchStart: 100)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 105)
+        let saved = try await recorder.stop()
+        XCTAssertEqual(try launchScreenOf().playerEvents?.map(\.kind), [.load])
+        XCTAssertEqual(try launchScreenOf().player?.position, 1)
+        XCTAssertEqual(try screenOf(saved.steps[0].id).playerEvents?.map(\.kind), [.jump])
+        XCTAssertEqual(try launchScreenOf().launchedAt, 100)
+        XCTAssertNil(try screenOf(saved.steps[0].id).launchedAt)
+    }
+
+
+    /// The press is ignored, but it still moves the app: the screen after it is not the last step's.
+    func testNothingIsCapturedAfterStopClosedTheLastStep() async throws {
+        screens.players = PlayerLog()
+        try await startRecording()
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 1)
+        let r = recorder!, fake = screens!
+        let shown = await poll { await r.state?.steps.first?.screenshot == true }
+        XCTAssertTrue(shown)
+        screens.playerDelay = .seconds(1)
+        let stopping = Task { try await r.stop() }
+        let closed = await poll(times: 1000) { fake.asked.contains(1) }
+        XCTAssertTrue(closed)
+        // Only the window's reading stays slow, so a capture started now would end before Stop does.
+        screens.playerDelay = .zero
+        let taken = shots.calls
+        shots.frame = 2
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 2)
+        await recorder.focusChanged(udid: udid)
+        let saved = try await stopping.value
+        XCTAssertEqual(shots.calls, taken)
+        let image = try store.stepImageURL(bundleId: bundle, testId: test.id, stepId: saved.steps[0].id)
+        XCTAssertEqual(try Data(contentsOf: image), Data([1]))
+    }
+
 }

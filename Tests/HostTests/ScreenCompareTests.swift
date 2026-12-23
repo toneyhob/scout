@@ -99,6 +99,61 @@ final class ScreenCompareTests: XCTestCase {
         XCTAssertEqual(d.maskedPixels, 0)
     }
 
+    // The 400×300 frames show a 1920×1440 screen, so one pixel is 4.8 points.
+    private func points(_ r: CGRect) -> CGRect {
+        CGRect(x: r.minX * 4.8, y: r.minY * 4.8, width: r.width * 4.8, height: r.height * 4.8)
+    }
+
+    func testVideoAreaIsLeftOut() throws {
+        let video = CGRect(x: 40, y: 10, width: 200, height: 80)
+        let a = try frame("a.png")
+        let inside = try frame("inside.png", squares: [video])
+        let d = try ScreenCompare.diff(baseline: a, played: inside, masks: [], leaveOut: [points(video)], overlay: nil)
+        XCTAssertEqual(d.changedPixels, 0)
+        XCTAssertEqual(d.maskedPixels, 200 * 80)
+        XCTAssertTrue(d.spots.isEmpty)
+
+        // The same area counted from the bottom of the screen is not left out.
+        let block = CGRect(x: 100, y: 220, width: 16, height: 16)
+        let outside = try frame("outside.png", squares: [video, block])
+        let o = try ScreenCompare.diff(baseline: a, played: outside, masks: [], leaveOut: [points(video)], overlay: nil)
+        XCTAssertEqual(o.changedPixels, 256)
+        XCTAssertEqual(o.spots.count, 1)
+        XCTAssertTrue(o.spots[0].rect.contains(block))
+    }
+
+    func testBothSidesAreLeftOut() throws {
+        let one = CGRect(x: 20, y: 10, width: 80, height: 60), two = CGRect(x: 200, y: 150, width: 80, height: 60)
+        let a = try frame("a.png", squares: [one])
+        let b = try frame("b.png", squares: [two])
+        let d = try ScreenCompare.diff(baseline: a, played: b, masks: [], leaveOut: [points(one), points(two)], overlay: nil)
+        XCTAssertEqual(d.changedPixels, 0)
+        XCTAssertTrue(d.spots.isEmpty)
+        XCTAssertEqual(try ScreenCompare.diff(baseline: a, played: b, masks: [], leaveOut: [points(one)], overlay: nil).spots.count, 1)
+    }
+
+    func testVideoPartlyOrWhollyOffScreen() throws {
+        let a = try frame("a.png")
+        let b = try frame("b.png", squares: [CGRect(x: 0, y: 0, width: 30, height: 30)])
+        let partly = points(CGRect(x: -50, y: -50, width: 80, height: 80))
+        XCTAssertEqual(try ScreenCompare.diff(baseline: a, played: b, masks: [], leaveOut: [partly], overlay: nil).changedPixels, 0)
+        let off = points(CGRect(x: 500, y: 400, width: 80, height: 80))
+        XCTAssertEqual(try ScreenCompare.diff(baseline: a, played: b, masks: [], leaveOut: [off], overlay: nil).changedPixels, 900)
+    }
+
+    func testRemaining() {
+        let screen = CGSize(width: 1920, height: 1080)
+        let rect = { (x: Double, y: Double, w: Double, h: Double) in CGRect(x: x, y: y, width: w, height: h) }
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: []), 1)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(0, 0, 1920, 1080)]), 0)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(0, 0, 960, 1080), rect(960, 0, 960, 1080)]), 0)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(0, 0, 960, 1080), rect(0, 0, 960, 1080)]), 0.5)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(0, 0, 960, 1080), rect(480, 0, 960, 1080)]), 0.25)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(-960, 0, 1920, 1080)]), 0.5)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(2000, 0, 960, 1080)]), 1)
+        XCTAssertEqual(ScreenCompare.remaining(screen: screen, leaveOut: [rect(0, 0, 1728, 1080)]), 0.1)
+    }
+
     func testSizeMismatch() throws {
         let a = try frame("a.png")
         let b = try frame("b.png", w: 300, h: 200)

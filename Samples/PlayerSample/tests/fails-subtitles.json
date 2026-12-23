@@ -1,0 +1,17 @@
+{
+  "name": "Must fail: the wrong subtitles",
+  "screens": ["layer"],
+  "player": {"video": "scout"},
+  "launchChecks": [{"kind": "playerStatus", "status": "playing"}],
+  "steps": [
+    {"focus": "play", "press": "right"},
+    {"focus": "forward", "press": "right"},
+    {"focus": "back", "press": "right"},
+    {"focus": "audio", "press": "right"},
+    {"focus": "subtitles", "press": "select", "checks": [
+      {"kind": "playerSubtitles", "option": {"name": "Thai", "language": "th"}}
+    ]},
+    {"focus": "subtitles", "press": "left"}
+  ],
+  "expected": {"status": "failed", "at": 5, "wanted": "subtitles Thai", "got": "English (available: English, Thai)"}
+}

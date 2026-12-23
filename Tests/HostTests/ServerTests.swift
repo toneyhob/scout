@@ -1,3 +1,4 @@
+import ImageIO
 import XCTest
 import Hummingbird
 import UITest
@@ -64,6 +65,51 @@ final class ServerTests: XCTestCase {
         XCTAssertNil(LeadFailedAnswer(lead: run, keep: Runner.keep(after: run)))
     }
 
+    // MARK: - Player
+
+    private let failing = PlayerSettings(video: .app, fail: .init(status: 500, loads: 1))
+
+    private func environment(_ r: LaunchRequest) async -> [String: String] {
+        let player = PlayerServer(clipDir: URL(fileURLWithPath: "/none"), port: 7421, answered: { _, _, _, _ in })
+        return await Launcher.environment(r, probe: "/p.dylib", port: 7421, playerServer: player)
+    }
+
+    func testOnlyRecordingAndReplayTouchThePlayer() async throws {
+        let recording = RecordStartRequest(udid: "U", bundleId: "com.example.app", testId: "t-00000001")
+        let read = "SIMCTL_CHILD_SCOUT_PLAYER", swap = "SIMCTL_CHILD_SCOUT_PLAYER_SWAP"
+        for own in [nil, PlayerSettings(video: .app)] {
+            let env = await environment(LaunchRequest(recording: recording, player: own))
+            XCTAssertEqual(env[read], "1")
+            XCTAssertNil(env[swap])
+        }
+        let env = await environment(LaunchRequest(recording: recording, player: failing))
+        XCTAssertEqual(env[read], "1")
+        XCTAssertTrue(try XCTUnwrap(env[swap]).hasPrefix("http://127.0.0.1:7421/player/"))
+        XCTAssertEqual(env["SIMCTL_CHILD_SCOUT_PLAYER_OWN"], "1", "the app's own video plays after the failure")
+        let other = await environment(LaunchRequest(recording: recording, player: PlayerSettings(video: .scout)))
+        XCTAssertNil(other["SIMCTL_CHILD_SCOUT_PLAYER_OWN"])
+        // What the page asks for is never one of them, whatever the request says.
+        let page = #"{"udid":"U","bundleId":"com.example.app","readPlayer":true,"player":{"video":"scout"}}"#
+        let ordinary = await environment(try JSONDecoder().decode(LaunchRequest.self, from: Data(page.utf8)))
+        XCTAssertNil(ordinary[read])
+        XCTAssertNil(ordinary[swap])
+    }
+
+    func testReplayLaunchCarriesThePlayer() async throws {
+        struct Stop: Error {}
+        let settings = failing
+        let launcher = LauncherRelauncher(hub: Hub(logPath: nil), launch: { r in
+            XCTAssertEqual(r.player, settings)
+            XCTAssertTrue(r.readPlayer)
+            throw Stop()
+        })
+        do {
+            try await launcher.relaunch(udid: "U", bundleId: "com.example.app", firebaseDebug: false, dataFile: nil,
+                                        recordBodies: false, player: settings, readPlayer: true)
+            XCTFail("expected throw")
+        } catch is Stop {}
+    }
+
     // MARK: - Screen routes
 
     private var root: URL!
@@ -113,6 +159,35 @@ final class ServerTests: XCTestCase {
         }
     }
 
+    func testAcceptOfAFullScreenVideoIsConflict() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let t = try setUpStore()
+        let video = PlayerRect(x: 0, y: 0, width: 1920, height: 1080)
+        let run = TestRun(id: store.newRunId(), testId: t.id, bundleId: bundle, udid: "U", device: "Apple TV 4K",
+                          osVersion: "18.0", startedAt: 1, finishedAt: 2, status: .passed,
+                          steps: [RunStep(stepId: "s1", screenshot: true, videoRect: video)])
+        try store.saveRun(run)
+        let url = try store.runImageURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 192, height: 108, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+
+        do {
+            _ = try await acceptScreens(store: store, pass: ScreenPass(store: store, onRun: { _ in }), queued: false,
+                                        bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+            XCTFail("expected a conflict")
+        } catch let e as HTTPError {
+            XCTAssertEqual(e.status, .conflict)
+            XCTAssertEqual(e.body, "The video fills this screen, so it can't be a baseline")
+        }
+        let key = store.baselineKey(device: "Apple TV 4K", osVersion: "18.0")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key, stepId: "s1").path))
+    }
+
     func testAcceptWhileQueuedIsConflict() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let t = try setUpStore()
@@ -160,6 +235,22 @@ final class ServerTests: XCTestCase {
         // An explicit baseline wins.
         try write(store.baselineURL(bundleId: bundle, testId: t.id, key: other, stepId: "s1"), "explicit")
         XCTAssertEqual(try fetch(other), Data("explicit".utf8))
+    }
+
+    // MARK: - Checks
+
+    /// Adding a check and editing one both go through the test's PUT, which runs `prepareChecks`.
+    func testPlayerCheckWithoutItsFieldsIsBadRequest() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        var t = try setUpStore()
+        for id in ["", "c-00000001"] {
+            t.steps[0].checks = [Check(id: id, kind: .playerLoads)]
+            await expectStatus(.badRequest) { try prepareChecks(&t) }
+            t.steps[0].checks = []
+            t.launchChecks = [Check(id: id, kind: .playerLoads)]
+            await expectStatus(.badRequest) { try prepareChecks(&t) }
+            t.launchChecks = []
+        }
     }
 
     // MARK: - Accept body

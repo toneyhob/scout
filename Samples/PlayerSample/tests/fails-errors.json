@@ -1,0 +1,10 @@
+{
+  "name": "Must fail: no errors on a stream that fails",
+  "screens": ["layer"],
+  "player": {"video": "scout", "fail": {"status": 500}},
+  "launchChecks": [{"kind": "playerNoErrors", "within": 10}],
+  "steps": [
+    {"focus": "play", "press": "right"}
+  ],
+  "expected": {"status": "failed", "at": "launch", "wanted": "no player errors or stalls", "got": "HTTP 500", "waited": 10}
+}

@@ -11,15 +11,25 @@ struct ServerOptions {
     var probeDir: String = "build"
     /// Holds ScoutDriverUITests.swift (the XCUITest source the Host compiles into the runner).
     var driverDir: String = "driver"
-    /// Where assembled runner apps are cached per Xcode build.
-    var driverCache: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/SCOUT/driver")
+    /// Holds SCOUT's own test video, master.m3u8 and its files (scripts/make-player-clip.sh).
+    var clipDir = URL(fileURLWithPath: "assets/player-clip")
     var buildRoots: [String] = []
     var logPath: String?
-    /// Where UI tests are stored.
+    /// Where SCOUT keeps everything it saves: UI tests, imports and exports, and the driver.
     var testRoot: URL = TestStore.defaultRoot
+    /// Where assembled runner apps are cached per Xcode build.
+    var driverCache: URL { testRoot.appendingPathComponent("driver") }
     /// Open the web UI in the default browser once the server listens (`scout run` without --no-open).
     var openBrowser = false
+
+    /// Reads `--test-root <dir>`. False when the folder is missing or given as `--test-root=<dir>`.
+    mutating func readTestRoot(_ args: [String]) -> Bool {
+        if args.contains(where: { $0.hasPrefix("--test-root=") }) { return false }
+        guard let i = args.firstIndex(of: "--test-root") else { return true }
+        guard i + 1 < args.count, !args[i + 1].isEmpty, !args[i + 1].hasPrefix("--") else { return false }
+        testRoot = URL(fileURLWithPath: args[i + 1])
+        return true
+    }
 }
 
 struct Items<T: Codable & Sendable>: ResponseEncodable {
@@ -36,6 +46,21 @@ struct LaunchRequest: Decodable {
     var recordBodies: Bool?
     /// Recorded mode: the served file the probe answers from.
     var dataFile: String?
+    /// Recording and replay: the video that plays, and whether the probe reads the players. Not in `CodingKeys`, so
+    /// the page can't ask for them: an app opened normally is never observed or changed.
+    var player: PlayerSettings?
+    var readPlayer = false
+
+    private enum CodingKeys: String, CodingKey {
+        case udid, bundleId, appPath, clear, firebaseDebug, recordBodies, dataFile
+    }
+}
+
+extension LaunchRequest {
+    init(recording r: RecordStartRequest, player: PlayerSettings?) {
+        self.init(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: r.firebaseDebug ?? false,
+                  recordBodies: true, player: player, readPlayer: true)
+    }
 }
 
 struct LaunchResult: ResponseEncodable {
@@ -167,7 +192,7 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
     }
 }
 
-/// Gives every check without an id one (`c-` + 8 hex) and rejects an `apiCalled` check with no API.
+/// Gives every check without an id one (`c-` + 8 hex) and rejects a check that cannot run.
 func prepareChecks(_ t: inout UITestCase) throws {
     func prepare(_ checks: inout [Check]) throws {
         for j in checks.indices {
@@ -178,6 +203,7 @@ func prepareChecks(_ t: inout UITestCase) throws {
             if c.kind == .apiCalled, c.api?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
                 throw HTTPError(.badRequest, message: "Specify the API to check")
             }
+            if let invalid = c.validationError { throw HTTPError(.badRequest, message: invalid) }
         }
     }
     try prepare(&t.launchChecks)
@@ -219,6 +245,8 @@ func acceptScreens(store: TestStore, pass: ScreenPass, queued: Bool, bundleId: S
         throw HTTPError(.notFound, message: "This step is no longer in the test")
     } catch ScreenPassError.noFrame {
         throw HTTPError(.notFound, message: "This run has no screen image for that step")
+    } catch ScreenPassError.videoFillsScreen {
+        throw HTTPError(.conflict, message: "The video fills this screen, so it can't be a baseline")
     }
 }
 
@@ -286,10 +314,11 @@ struct LauncherRelauncher: AppRelauncher {
     let hub: Hub
     let launch: @Sendable (LaunchRequest) async throws -> LaunchResult
 
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool,
+                  player: PlayerSettings?, readPlayer: Bool) async throws {
         let launched = try await launch(LaunchRequest(udid: udid, bundleId: bundleId, appPath: nil, clear: false,
                                                       firebaseDebug: firebaseDebug, recordBodies: recordBodies,
-                                                      dataFile: dataFile?.path))
+                                                      dataFile: dataFile?.path, player: player, readPlayer: readPlayer))
         let deadline = ContinuousClock.now + .seconds(15)
         var probe = await hub.replayProbe(udid: udid, bundleId: bundleId)
         // The old run's probe can still be connected for a moment; wait for the new pid.
@@ -335,11 +364,15 @@ enum Server {
         // Like recording changes, run progress reaches the Hub through one stream to keep its order.
         let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
         let pass = ScreenPass(store: store, onRun: { run in await hub.runScreens(run) })
+        let playerServer = PlayerServer(clipDir: opt.clipDir, port: opt.port, answered: { udid, name, status, other in
+            await hub.playerAnswer(udid: udid, name: name, status: status, other: other, ts: Date().timeIntervalSince1970)
+        })
         let preferences = Preferences()
         let runner = Runner(
             store: store, signals: hub,
             launcher: LauncherRelauncher(hub: hub, launch: { r in
-                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
+                                          playerServer: playerServer)
             }),
             shots: SnapshotScreenshotter(),
             screens: { runs in for r in runs { _ = await pass.compare(r) } })
@@ -358,6 +391,8 @@ enum Server {
         // First, so it covers the page, the API and the WebSockets.
         router.add(middleware: CallerCheck(port: opt.port))
         router.add(middleware: FileMiddleware(opt.webDir, searchForIndexHtml: true))
+
+        playerServer.addRoute(to: router)
 
         // MARK: WebSockets
         router.ws("/ws/probe") { _, _ in .upgrade() } onUpgrade: { inbound, outbound, _ in
@@ -458,7 +493,8 @@ enum Server {
         }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
+                                             playerServer: playerServer)
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
@@ -674,12 +710,11 @@ enum Server {
             do {
                 try await mapTestError {
                     _ = try store.load(bundleId: r.bundleId, id: r.testId)
-                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) {
+                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) { player in
                         do {
                             _ = try await Launcher.launch(
-                                LaunchRequest(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false,
-                                              firebaseDebug: r.firebaseDebug ?? false, recordBodies: true),
-                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port)
+                                LaunchRequest(recording: r, player: player),
+                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port, playerServer: playerServer)
                         } catch { throw LaunchFailed(underlying: error) }
                     }
                 }

@@ -1,0 +1,13 @@
+{
+  "name": "Always 503",
+  "screens": ["layer"],
+  "player": {"video": "scout", "fail": {"status": 503}},
+  "launchChecks": [
+    {"kind": "playerError", "code": 503},
+    {"kind": "textContains", "element": {"identifier": "error"}, "text": "Playback error"}
+  ],
+  "steps": [
+    {"focus": "play", "press": "right"}
+  ],
+  "expected": {"status": "passed"}
+}

@@ -16,6 +16,8 @@ struct ImportPreview: Codable, Sendable {
     /// The file's `scoutVersion` when it is newer than this SCOUT.
     var newerVersion: String?
     var existing: ExistingTest?
+    /// The video choice the test brings with it, so it shows before anything is saved.
+    var player: PlayerSettings?
 }
 
 enum TestImportError: Error, Equatable { case unknownToken, alreadyExists }
@@ -69,7 +71,8 @@ struct TestImports: Sendable {
                 device: test.device, osVersion: test.osVersion, stepCount: test.steps.count,
                 responseCount: found.responseCount, exportedAt: found.manifest.exportedAt,
                 changedAt: found.manifest.changedAt,
-                newerVersion: found.madeByNewer ? found.manifest.scoutVersion : nil, existing: existing)
+                newerVersion: found.madeByNewer ? found.manifest.scoutVersion : nil, existing: existing,
+                player: test.settings?.player)
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error

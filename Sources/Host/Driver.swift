@@ -25,13 +25,22 @@ struct XcodebuildSpawner: DriverSpawner {
         try handle.seekToEnd()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        p.arguments = ["xcodebuild", "test-without-building", "-xctestrun", xctestrun.path, "-destination", "id=\(udid)"]
+        try? FileManager.default.removeItem(at: Self.results(log: log))
+        p.arguments = Self.arguments(xctestrun: xctestrun, udid: udid, log: log)
         p.standardOutput = handle
         p.standardError = handle
         p.terminationHandler = { _ in try? handle.close() }
         do { try p.run() } catch { try? handle.close(); throw error }
         return XcodebuildProcess(process: p, log: log)
     }
+
+    static func arguments(xctestrun: URL, udid: String, log: URL) -> [String] {
+        ["xcodebuild", "test-without-building", "-xctestrun", xctestrun.path, "-destination", "id=\(udid)",
+         "-derivedDataPath", results(log: log).path]
+    }
+
+    /// Where xcodebuild leaves its results: next to the log, for the last start only.
+    static func results(log: URL) -> URL { log.deletingPathExtension() }
 }
 
 private final class XcodebuildProcess: DriverProcess, @unchecked Sendable {

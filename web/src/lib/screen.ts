@@ -69,11 +69,11 @@ export interface Readiness {
 
 /** How many of a test's screens (the opening screen, then each step with a screenshot) can be compared, from the ids
  *  that have a baseline on the recording's device. Screens the shown run did not compare on purpose (edited data, a
- *  check that renames) never get one, so they are left out. Null while the list is unknown. */
+ *  check that renames, a video that fills the screen) never get one, so they are left out. Null while the list is unknown. */
 export function readiness(test: UITestCase, withBaseline: string[] | null, run: TestRun | null | undefined): Readiness | null {
   if (!withBaseline) return null
   const never = new Set([run?.launch && { stepId: 'launch', screen: run.launch.screen }, ...(run?.steps ?? [])]
-    .filter((x) => x?.screen?.status === 'skipped' && (x.screen.skip === 'editedData' || x.screen.skip === 'renamed'))
+    .filter((x) => x?.screen?.status === 'skipped' && (x.screen.skip === 'editedData' || x.screen.skip === 'renamed' || x.screen.skip === 'video'))
     .map((x) => x!.stepId))
   const ids = [...(test.launchScreenshot ? ['launch'] : []), ...test.steps.filter((x) => x.screenshot).map((x) => x.id)]
     .filter((id) => !never.has(id))

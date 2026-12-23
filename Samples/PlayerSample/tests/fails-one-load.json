@@ -1,0 +1,13 @@
+{
+  "name": "Must fail: one load on a screen that retries",
+  "screens": ["retry-item"],
+  "player": {"video": "scout", "fail": {"status": 404, "loads": 2}},
+  "launchChecks": [
+    {"kind": "playerStatus", "status": "playing"},
+    {"kind": "playerLoads", "compare": "exactly", "number": 1}
+  ],
+  "steps": [
+    {"focus": "play", "press": "right"}
+  ],
+  "expected": {"status": "failed", "at": "launch", "wanted": "exactly 1 load", "got": "3 loads"}
+}

@@ -7,6 +7,8 @@ enum TestStoreError: Error { case notFound, invalidId }
 struct BaselineInfo: Codable, Equatable {
     var source: String
     var at: Double
+    /// Where the video was on that screen.
+    var videoRect: PlayerRect?
 }
 
 /// UI tests on disk: `<root>/tests/<bundle-id>/<test-id>/test.json` plus `steps/<step-id>.png`,
@@ -219,7 +221,7 @@ struct TestStore: Sendable {
 
     /// Packs the test into a new `.scout` file under `<root>/exports`.
     func export(bundleId: String, id: String, scoutVersion: String) async throws -> URL {
-        let manifest = ArchiveManifest(format: TestArchive.format, scoutVersion: scoutVersion,
+        let manifest = ArchiveManifest(format: TestArchive.formatFor(try load(bundleId: bundleId, id: id)), scoutVersion: scoutVersion,
                                        exportedAt: Date().timeIntervalSince1970,
                                        changedAt: try changedAt(bundleId: bundleId, id: id))
         let file = root.appendingPathComponent("exports").appendingPathComponent("\(UUID().uuidString.lowercased()).scout")

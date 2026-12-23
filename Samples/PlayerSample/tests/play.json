@@ -1,0 +1,32 @@
+{
+  "name": "Play, skip, choose audio and subtitles",
+  "screens": ["layer", "controller", "queue", "subclass"],
+  "plays": 2,
+  "player": {"video": "scout"},
+  "launchChecks": [
+    {"kind": "playerStatus", "status": "playing"},
+    {"kind": "playerLoads", "compare": "exactly", "number": 1},
+    {"kind": "playerNoErrors"}
+  ],
+  "steps": [
+    {"focus": "play", "press": "right"},
+    {"focus": "forward", "press": "select", "checks": [
+      {"kind": "playerSkipped", "seconds": 10},
+      {"kind": "playerStatus", "status": "playing"},
+      {"kind": "playerLoads", "compare": "atMost", "number": 0},
+      {"kind": "playerNoErrors"}
+    ]},
+    {"focus": "forward", "press": "right"},
+    {"focus": "back", "press": "right"},
+    {"focus": "audio", "press": "select", "checks": [
+      {"kind": "playerAudio", "option": {"name": "Thai", "language": "th"}}
+    ]},
+    {"focus": "audio", "press": "right"},
+    {"focus": "subtitles", "press": "select", "checks": [
+      {"kind": "playerSubtitles", "option": {"name": "English", "language": "en"}},
+      {"kind": "playerSubtitleText", "text": "English "},
+      {"kind": "playerNoErrors", "within": 5}
+    ]}
+  ],
+  "expected": {"status": "passed", "screens": "match"}
+}

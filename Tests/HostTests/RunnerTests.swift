@@ -58,6 +58,24 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     var idle: IdleReport? { get { lock.withLock { _idle } } set { lock.withLock { _idle = newValue } } }
     private var _idle: IdleReport?
     func idleReport(udid: String, bundleId: String, horizon: Double, ignoring: [String]) async -> IdleReport? { lock.withLock { _idle } }
+    /// What the players did and will do; a reading sees the part up to its end. Nil: `noWindow` answers instead.
+    var player: PlayerLog? { get { lock.withLock { _player } } set { lock.withLock { _player = newValue } } }
+    private var _player: PlayerLog? = PlayerLog()
+    var noWindow: PlayerReading { get { lock.withLock { _noWindow } } set { lock.withLock { _noWindow = newValue } } }
+    private var _noWindow = PlayerReading.outOfDate
+    /// Can answer a reading in place of the window it is given. Set before playing.
+    var onReading: (@Sendable (PlayerWindow) -> PlayerReading?)?
+    /// Every `playerReading` window, in order.
+    var playerWindows: [(from: Double, to: Double)] { lock.withLock { _playerWindows } }
+    private var _playerWindows: [(from: Double, to: Double)] = []
+    func playerReading(udid: String, bundleId: String, from: Double, to: Double) async -> PlayerReading {
+        let window = lock.withLock {
+            _playerWindows.append((from, to))
+            return _player?.window(from: from, to: to)
+        }
+        guard let window else { return noWindow }
+        return onReading?(window) ?? .window(window)
+    }
     func inFlight(udid: String, ignoring: [String]) async -> Int { lock.withLock { _inFlight } }
     func lastFocusChange(udid: String) async -> Double? { lock.withLock { _focusTime } }
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
@@ -82,16 +100,17 @@ extension FakeSignals: ScreenSource {}
 
 final class FakeLauncher: AppRelauncher, @unchecked Sendable {
     private let lock = NSLock()
-    private var _launches: [(dataFile: URL?, recordBodies: Bool)] = []
+    private var _launches: [(dataFile: URL?, recordBodies: Bool, player: PlayerSettings?, readPlayer: Bool)] = []
     private var _onRelaunch: (@Sendable () async -> Void)?
     let error: Error?
     init(error: Error? = nil) { self.error = error }
     var calls: Int { lock.withLock { _launches.count } }
     /// The data file and whole-bodies flag of every relaunch, in order.
-    var launches: [(dataFile: URL?, recordBodies: Bool)] { lock.withLock { _launches } }
+    var launches: [(dataFile: URL?, recordBodies: Bool, player: PlayerSettings?, readPlayer: Bool)] { lock.withLock { _launches } }
     func set(onRelaunch: @escaping @Sendable () async -> Void) { lock.withLock { _onRelaunch = onRelaunch } }
-    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool) async throws {
-        lock.withLock { _launches.append((dataFile, recordBodies)) }
+    func relaunch(udid: String, bundleId: String, firebaseDebug: Bool, dataFile: URL?, recordBodies: Bool,
+                  player: PlayerSettings?, readPlayer: Bool) async throws {
+        lock.withLock { _launches.append((dataFile, recordBodies, player, readPlayer)) }
         if let hook = lock.withLock({ _onRelaunch }) { await hook() }
         if let error { throw error }
     }
@@ -945,6 +964,18 @@ final class RunnerTests: XCTestCase {
         XCTAssertNil(launcher.launches[1].dataFile)
     }
 
+    func testEveryPlayReadsThePlayerAndPassesItsSettings() async throws {
+        var test = try makeTest([step("a", .down)])
+        let saved = PlayerSettings(video: .scout)
+        test.settings?.player = saved
+        let launcher = FakeLauncher()
+        _ = await play(test, driver: FakeDriver(), launcher: launcher)
+        _ = await play(try makeTest([step("b", .down)]), driver: FakeDriver(), launcher: launcher)
+        _ = try await runLead(makeRunner(launcher: launcher), test, steps: 0, factory: FakeDriverFactory())
+        XCTAssertEqual(launcher.launches.map(\.player), [saved, nil, saved])
+        XCTAssertEqual(launcher.launches.map(\.readPlayer), [true, true, true])
+    }
+
     func testLeadInAsksForWholeBodies() async throws {
         let test = try makeTest([step("a", .down), step("b", .down)])
         let launcher = FakeLauncher()
@@ -1183,7 +1214,7 @@ final class RunnerTests: XCTestCase {
         let recorder = Recorder(store: store, link: FakeLink(), shots: shots, screens: rec, settle: .milliseconds(30),
                                 helloTimeout: .milliseconds(200), match: Self.sameBytes, onChange: { _ in })
         let u = udid, b = bundle, id = test.id
-        let starting = Task { try await recorder.start(udid: u, bundleId: b, testId: id, launch: {}) }
+        let starting = Task { try await recorder.start(udid: u, bundleId: b, testId: id, launch: { _ in }) }
         for _ in 0..<100 where await recorder.state == nil { try await Task.sleep(for: .milliseconds(10)) }
         await recorder.probeHello(udid: u, bundleId: b, supportsCommands: true)
         try await starting.value

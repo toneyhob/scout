@@ -1,6 +1,13 @@
 import Foundation
 
-public enum CheckKind: String, Codable, Sendable { case textIs, textContains, visible, focusIs, apiCalled, noApiErrors, eventSent, apiMatchesRecording }
+public enum CheckKind: String, Codable, Sendable {
+    case textIs, textContains, visible, focusIs, apiCalled, noApiErrors, eventSent, apiMatchesRecording
+    case playerStatus, playerPosition, playerSkipped, playerAudio, playerSubtitles, playerSubtitleText,
+         playerPicture, playerLoads, playerError, playerNoErrors
+}
+
+/// `playerPosition`: at, atLeast. `playerPicture`: atLeast, atMost. `playerLoads`: exactly, atLeast, atMost.
+public enum CheckCompare: String, Codable, Sendable { case at, atLeast, atMost, exactly }
 
 public struct Check: Codable, Sendable, Equatable, Identifiable {
     /// `c-` + 8 lowercase hex.
@@ -10,7 +17,7 @@ public struct Check: Codable, Sendable, Equatable, Identifiable {
     public var element: StepTarget?
     /// Text checks: read the focused element's text (picked while it had focus).
     public var onFocus: Bool
-    /// textIs, textContains.
+    /// textIs, textContains, playerSubtitleText.
     public var text: String?
     /// apiCalled: GraphQL op, or a path substring.
     public var api: String?
@@ -18,11 +25,30 @@ public struct Check: Codable, Sendable, Equatable, Identifiable {
     public var event: String?
     /// eventSent: each must match as text.
     public var params: [String: String]?
+    /// playerStatus: playing, paused or ended.
+    public var status: PlayerStatus?
+    /// playerPosition: the position. playerSkipped: how far, negative for back.
+    public var seconds: Double?
+    /// playerPosition at, playerSkipped; nil means 2 s.
+    public var tolerance: Double?
+    /// playerPicture: lines. playerLoads: times.
+    public var number: Int?
+    public var compare: CheckCompare?
+    /// playerAudio, playerSubtitles (nil = off).
+    public var option: PlayerOption?
+    /// playerError: error code or HTTP status; nil means any error.
+    public var code: Int?
+    /// Seconds from the press that the check may take.
+    public var within: Double?
 
     public init(id: String, kind: CheckKind, element: StepTarget? = nil, onFocus: Bool = false, text: String? = nil,
-                api: String? = nil, event: String? = nil, params: [String: String]? = nil) {
+                api: String? = nil, event: String? = nil, params: [String: String]? = nil,
+                status: PlayerStatus? = nil, seconds: Double? = nil, tolerance: Double? = nil, number: Int? = nil,
+                compare: CheckCompare? = nil, option: PlayerOption? = nil, code: Int? = nil, within: Double? = nil) {
         self.id = id; self.kind = kind; self.element = element; self.onFocus = onFocus; self.text = text
         self.api = api; self.event = event; self.params = params
+        self.status = status; self.seconds = seconds; self.tolerance = tolerance; self.number = number
+        self.compare = compare; self.option = option; self.code = code; self.within = within
     }
 
     public init(from decoder: Decoder) throws {
@@ -35,6 +61,14 @@ public struct Check: Codable, Sendable, Equatable, Identifiable {
         api = try c.decodeIfPresent(String.self, forKey: .api)
         event = try c.decodeIfPresent(String.self, forKey: .event)
         params = try c.decodeIfPresent([String: String].self, forKey: .params)
+        status = try c.decodeIfPresent(PlayerStatus.self, forKey: .status)
+        seconds = try c.decodeIfPresent(Double.self, forKey: .seconds)
+        tolerance = try c.decodeIfPresent(Double.self, forKey: .tolerance)
+        number = try c.decodeIfPresent(Int.self, forKey: .number)
+        compare = try c.decodeIfPresent(CheckCompare.self, forKey: .compare)
+        option = try c.decodeIfPresent(PlayerOption.self, forKey: .option)
+        code = try c.decodeIfPresent(Int.self, forKey: .code)
+        within = try c.decodeIfPresent(Double.self, forKey: .within)
     }
 
     /// Thai, ready to show.
@@ -48,6 +82,72 @@ public struct Check: Codable, Sendable, Equatable, Identifiable {
         case .noApiErrors: return "No API errors"
         case .eventSent: return "Sends event \(CheckEval.eventText(event ?? "", params ?? [:]))"
         case .apiMatchesRecording: return "APIs match the recording"
+        case .playerStatus: return "Player is \(status?.rawValue ?? "")"
+        case .playerPosition:
+            return "Position is \(compare == .atLeast ? "at least" : "at") \(PlayerCheckEval.time(seconds ?? 0))"
+        case .playerSkipped: return "Skipped by \(PlayerCheckEval.signed(seconds ?? 0))"
+        case .playerAudio: return "Audio is \(option?.name ?? "")"
+        case .playerSubtitles: return "Subtitles are \(option?.name ?? "off")"
+        case .playerSubtitleText: return "Subtitle text contains \"\(text ?? "")\""
+        case .playerPicture:
+            return "Picture is \(compare == .atLeast ? "at least" : "at most") \(number ?? 0) lines"
+        case .playerLoads:
+            return "Stream loads \(PlayerCheckEval.comparison(compare)) \(PlayerCheckEval.count(number ?? 0, "time"))"
+        case .playerError: return code.map { "Player error \($0)" } ?? "Player error"
+        case .playerNoErrors: return "No player errors or stalls"
+        }
+    }
+
+    public var isPlayer: Bool {
+        switch kind {
+        case .textIs, .textContains, .visible, .focusIs, .apiCalled, .noApiErrors, .eventSent, .apiMatchesRecording:
+            return false
+        case .playerStatus, .playerPosition, .playerSkipped, .playerAudio, .playerSubtitles, .playerSubtitleText,
+             .playerPicture, .playerLoads, .playerError, .playerNoErrors:
+            return true
+        }
+    }
+
+    /// Can only be judged once the step is over: more events could still make it fail.
+    public var isAtEnd: Bool {
+        kind == .playerNoErrors || (kind == .playerLoads && (compare == .exactly || compare == .atMost))
+    }
+
+    /// About something that happened, so it stays passed once it has passed.
+    public var sticks: Bool {
+        switch kind {
+        case .playerSkipped, .playerSubtitleText, .playerError: return true
+        case .playerPosition: return compare == .at
+        case .playerLoads: return compare == .atLeast
+        default: return false
+        }
+    }
+
+    /// Why this check cannot run; nil when it can.
+    public var validationError: String? {
+        if let within, !(1...600).contains(within) { return "Within must be 1 to 600 seconds" }
+        if let tolerance, !(tolerance >= 0) { return "The tolerance can't be negative" }
+        switch kind {
+        case .playerStatus:
+            return status == .playing || status == .paused || status == .ended ? nil : "Choose playing, paused or ended"
+        case .playerPosition:
+            guard let seconds, seconds >= 0 else { return "Specify a position of 0 seconds or more" }
+            return compare == .at || compare == .atLeast ? nil : "Choose at or at least"
+        case .playerSkipped:
+            return (seconds ?? 0) != 0 ? nil : "Specify how many seconds were skipped"
+        case .playerAudio:
+            return option != nil ? nil : "Choose the audio"
+        case .playerSubtitleText:
+            return text?.isEmpty ?? true ? "Specify the subtitle text" : nil
+        case .playerPicture:
+            guard let number, number > 0 else { return "Specify the number of lines" }
+            return compare == .atLeast || compare == .atMost ? nil : "Choose at least or at most"
+        case .playerLoads:
+            guard let number, number >= 0 else { return "Specify the number of loads" }
+            return compare == .exactly || compare == .atLeast || compare == .atMost ? nil
+                : "Choose exactly, at least or at most"
+        default:
+            return nil
         }
     }
 }
@@ -77,7 +177,8 @@ public enum CheckEval {
     private static let textReach = 24.0
 
     public static func evaluate(_ c: Check, snapshot: AXSnapshot?, requests: [RunRequest], events: [RunEvent],
-                                baseline: StepBaseline? = nil, background: Set<String> = []) -> CheckResult {
+                                baseline: StepBaseline? = nil, background: Set<String> = [],
+                                player: PlayerReading = .unreadable(known: nil)) -> CheckResult {
         func result(_ passed: Bool, _ expected: String, _ actual: String) -> CheckResult {
             CheckResult(checkId: c.id, passed: passed, expected: expected, actual: actual)
         }
@@ -140,6 +241,10 @@ public enum CheckEval {
             let parts = [d.extra.isEmpty ? nil : "Extra: " + d.extra.joined(separator: ", "),
                          d.missing.isEmpty ? nil : "Missing: " + d.missing.joined(separator: ", ")]
             return result(false, expected, parts.compactMap { $0 }.joined(separator: " · "))
+
+        case .playerStatus, .playerPosition, .playerSkipped, .playerAudio, .playerSubtitles, .playerSubtitleText,
+             .playerPicture, .playerLoads, .playerError, .playerNoErrors:
+            return PlayerCheckEval.evaluate(c, player)
         }
     }
 

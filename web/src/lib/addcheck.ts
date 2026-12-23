@@ -1,10 +1,11 @@
 import { describeTarget, eventText } from './format.ts'
 import { t } from './i18n.ts'
 import type { MessageKey } from './messages/index'
+import { hasPlayer, isPlayerKind, playerCheckText } from './player.ts'
 import { LAUNCH_ID, nodeGroup, type NodeGroup } from './ui.ts'
-import type { AXNode, Check, CheckKind, CheckResult, Rect, RunRequest, StepScreen } from './types'
+import type { AXNode, Check, CheckKind, CheckResult, PlayerCheckKind, Rect, RunRequest, StepScreen } from './types'
 
-/** The "What to check" menu: on-screen kinds, then API and Firebase kinds. */
+/** The "What to check" menu: on-screen kinds, then API and Firebase kinds, then player kinds. */
 export const CHECK_MENU: { group: MessageKey; kinds: { kind: CheckKind; text: MessageKey }[] }[] = [
   {
     group: 'uitests.onScreen',
@@ -24,15 +25,35 @@ export const CHECK_MENU: { group: MessageKey; kinds: { kind: CheckKind; text: Me
       { kind: 'apiMatchesRecording', text: 'uitests.kindApiMatches' },
     ],
   },
+  {
+    group: 'uitests.groupPlayer',
+    kinds: [
+      { kind: 'playerStatus', text: 'uitests.kindPlayerStatus' },
+      { kind: 'playerPosition', text: 'uitests.kindPlayerPosition' },
+      { kind: 'playerSkipped', text: 'uitests.kindPlayerSkipped' },
+      { kind: 'playerAudio', text: 'uitests.kindPlayerAudio' },
+      { kind: 'playerSubtitles', text: 'uitests.kindPlayerSubtitles' },
+      { kind: 'playerSubtitleText', text: 'uitests.kindPlayerSubtitleText' },
+      { kind: 'playerPicture', text: 'uitests.kindPlayerPicture' },
+      { kind: 'playerLoads', text: 'uitests.kindPlayerLoads' },
+      { kind: 'playerError', text: 'uitests.kindPlayerError' },
+      { kind: 'playerNoErrors', text: 'uitests.kindPlayerNoErrors' },
+    ],
+  },
 ]
 
 export const isScreenKind = (k: CheckKind): boolean => CHECK_MENU[0].kinds.some((x) => x.kind === k)
 
-/** Every kind with whether the step's data can support it. */
+/** Every kind on offer, with whether the step's data can support it. Player kinds are left out of a step without a player. */
 export function kindsFor(screen: StepScreen): { kind: CheckKind; disabled: boolean }[] {
-  return CHECK_MENU.flatMap((g) => g.kinds).map(({ kind }) => ({
+  const player = hasPlayer(screen)
+  return CHECK_MENU.flatMap((g) => g.kinds).filter(({ kind }) => player || !isPlayerKind(kind)).map(({ kind }) => ({
     kind,
-    disabled: isScreenKind(kind) ? !screen.snapshot : kind === 'apiCalled' ? !screen.requests.length : kind === 'eventSent' ? !screen.events.length : false,
+    disabled: isScreenKind(kind) ? !screen.snapshot
+      : kind === 'apiCalled' ? !screen.requests.length
+      : kind === 'eventSent' ? !screen.events.length
+      : kind === 'playerAudio' ? !screen.player?.audioOptions.length
+      : false,
   }))
 }
 
@@ -66,7 +87,7 @@ const ELEMENT_TYPE: Record<NodeGroup, MessageKey> = {
 /** `button "Watch now"`. */
 export const elementWhat = (node: AXNode): string => `${t(ELEMENT_TYPE[nodeGroup(node.traits)])} "${node.label || node.value || ''}"`
 
-const SUMMARY: Record<CheckKind, MessageKey> = {
+const SUMMARY: Record<Exclude<CheckKind, PlayerCheckKind>, MessageKey> = {
   textIs: 'uitests.sumTextIs',
   textContains: 'uitests.sumTextContains',
   visible: 'uitests.sumVisible',
@@ -80,15 +101,19 @@ const SUMMARY: Record<CheckKind, MessageKey> = {
 const SEP = ' · '
 
 /** `n` is the step number, or `LAUNCH_ID` for the opening screen, whose summary swaps the step prefix (the text
- *  before the first ` · `) for its own; a template without one keeps all its text after the launch prefix. */
-export function checkSummary(n: number | typeof LAUNCH_ID, kind: CheckKind, a: { what?: string; text?: string; api?: string; event?: string }): string {
-  const s = t(SUMMARY[kind], { n: n === LAUNCH_ID ? 0 : n, what: a.what ?? '', text: a.text ?? '', api: a.api ?? '', event: a.event ?? '' })
+ *  before the first ` · `) for its own; a template without one keeps all its text after the launch prefix.
+ *  A player kind needs `check`. */
+export function checkSummary(n: number | typeof LAUNCH_ID, kind: CheckKind, a: { what?: string; text?: string; api?: string; event?: string; check?: Check }): string {
+  const s = t(isPlayerKind(kind) ? 'uitests.sumPlayer' : SUMMARY[kind], {
+    check: a.check ? playerCheckText(a.check, t) : '',
+    n: n === LAUNCH_ID ? 0 : n, what: a.what ?? '', text: a.text ?? '', api: a.api ?? '', event: a.event ?? '',
+  })
   if (n !== LAUNCH_ID) return s
   const cut = s.indexOf(SEP)
   return t('uitests.whenLaunch') + SEP + (cut < 0 ? s : s.slice(cut + SEP.length))
 }
 
-const TAG: Record<CheckKind, MessageKey> = {
+const TAG: Record<Exclude<CheckKind, PlayerCheckKind>, MessageKey> = {
   textIs: 'uitests.tagText',
   textContains: 'uitests.tagText',
   visible: 'uitests.tagScreen',
@@ -99,8 +124,11 @@ const TAG: Record<CheckKind, MessageKey> = {
   eventSent: 'uitests.tagFirebase',
 }
 
+const capitalized = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
 /** How a saved check reads in the step's check list: tag, sentence and the boxed required value. */
 export function checkLine(c: Check): { tag: string; text: string; value?: string } {
+  if (isPlayerKind(c.kind)) return { tag: t('uitests.tagPlayer'), text: capitalized(playerCheckText(c, t)) }
   const tag = t(TAG[c.kind])
   // A check on the focused element has no element when it was added without one; Check stores no element type.
   const what = describeTarget(c.element) || (c.onFocus ? t('uitests.focusedElement') : '')
@@ -113,6 +141,7 @@ export function checkLine(c: Check): { tag: string; text: string; value?: string
     case 'noApiErrors': return { tag, text: t('uitests.lineNoApiErrors') }
     case 'eventSent': return { tag, text: t('uitests.lineEventSent'), value: eventText(c.event ?? '', c.params) }
     case 'apiMatchesRecording': return { tag, text: t('uitests.lineApiMatches') }
+    default: return { tag, text: '' }
   }
 }
 

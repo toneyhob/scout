@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { t } from '../src/lib/i18n.ts'
 import { acceptable, anyAcceptable, baselineKey, readiness, screenLine, screenVersion, spotText, viewerMode } from '../src/lib/screen.ts'
 import type { RunStep, ScreenResult, ScreenSpot, Step, TestRun, UITestCase } from '../src/lib/types.ts'
 
@@ -22,8 +23,19 @@ test('screenLine: skipped, no baseline, new baseline', () => {
   assert.deepEqual(screenLine(res({ status: 'skipped', skip: 'editedData' }), false), { tone: 'muted', key: 'uitests.screenSkip.editedData' })
   assert.deepEqual(screenLine(res({ status: 'skipped', skip: 'renamed' }), false), { tone: 'muted', key: 'uitests.screenSkip.renamed' })
   assert.deepEqual(screenLine(res({ status: 'skipped', skip: 'notPlayed' }), false), { tone: 'muted', key: 'uitests.screenSkip.notPlayed' })
+  assert.deepEqual(screenLine(res({ status: 'skipped', skip: 'video' }), false), { tone: 'muted', key: 'uitests.screenSkip.video' })
   assert.deepEqual(screenLine(res({ status: 'noBaseline' }), false), { tone: 'muted', key: 'uitests.screenNoBaseline' })
   assert.deepEqual(screenLine(res({ status: 'newBaseline' }), false), { tone: 'muted', key: 'uitests.screenNewBaseline' })
+})
+
+test('a video that fills the screen reads as skipped, not as a failure', () => {
+  const video = res({ status: 'skipped', skip: 'video' })
+  const line = screenLine(video, false)
+  assert.ok(line)
+  assert.equal(line.tone, 'muted')
+  assert.equal(t(line.key), 'Video fills the screen')
+  assert.equal(viewerMode(video), null)
+  assert.equal(acceptable(video), false)
 })
 
 test('screenLine: a result is shown even while pending', () => {
@@ -98,8 +110,8 @@ test('readiness: an old test has no opening screen to count', () => {
   assert.deepEqual({ ready: r.ready, total: r.total }, { ready: 1, total: 1 })
 })
 
-test('readiness: screens never compared (edited data, a renaming check) are left out', () => {
-  const r = readiness(rtest(['s1', 's2', 's3']), ['launch'], rrun({ s1: 'editedData', s2: 'renamed', s3: 'notPlayed' }))
+test('readiness: screens never compared (edited data, a renaming check, a full-screen video) are left out', () => {
+  const r = readiness(rtest(['s1', 's2', 's3', 's4']), ['launch'], rrun({ s1: 'editedData', s2: 'renamed', s3: 'notPlayed', s4: 'video' }))
   assert.equal(r.total, 2)
   assert.equal(r.ready, 1)
   assert.deepEqual([...r.missing], ['s3'])

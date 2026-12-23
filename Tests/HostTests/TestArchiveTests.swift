@@ -108,6 +108,23 @@ final class TestArchiveTests: XCTestCase {
         XCTAssertThrowsError(try store.changedAt(bundleId: bundle, id: "t-00000000"))
     }
 
+    func testFormatRisesOnlyForPlayerTests() async throws {
+        let plain = try make()
+        // `save` reads the recorded data, and the placeholder is not readable.
+        try FileManager.default.removeItem(at: dir(plain).appendingPathComponent("data.json"))
+        let check = Check(id: "c-0000000a", kind: .playerNoErrors)
+        var settings = plain, onStep = plain, onLaunch = plain
+        settings.settings = TestSettings(player: PlayerSettings(video: .scout))
+        onStep.steps[0].checks = [check]
+        onLaunch.launchChecks = [check]
+        for (what, t, format) in [("plain", plain, 1), ("settings", settings, 2), ("step", onStep, 2), ("launch", onLaunch, 2)] {
+            try store.save(t)
+            let file = try await store.export(bundleId: bundle, id: t.id, scoutVersion: "0.4.2")
+            let m = try JSONDecoder().decode(ArchiveManifest.self, from: try await unzip(["-p", file.path, "manifest.json"]))
+            XCTAssertEqual(m.format, format, what)
+        }
+    }
+
     func testFileName() {
         XCTAssertEqual(TestArchive.fileName(for: "หน้า/Home: \"A\""), "หน้า-Home- \"A\".scout")
         XCTAssertEqual(TestArchive.fileName(for: "a\nb"), "a-b.scout")

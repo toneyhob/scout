@@ -14,11 +14,10 @@ final class CallerCheckTests: XCTestCase {
         let web = root.appendingPathComponent("web")
         try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
         try Data("page".utf8).write(to: web.appendingPathComponent("index.html"))
-        port = try freePort()
+        port = try Self.freePort()
         var opt = ServerOptions()
         opt.port = port
         opt.webDir = web.path
-        opt.driverCache = root.appendingPathComponent("driver")
         opt.testRoot = root.appendingPathComponent("tests")
         server = Task { [opt] in try await Server.run(opt) }
         let deadline = ContinuousClock.now + .seconds(10)
@@ -38,7 +37,7 @@ final class CallerCheckTests: XCTestCase {
 
     private struct SocketError: Error { var code = errno }
 
-    private func address(_ port: Int) -> sockaddr_in {
+    private static func address(_ port: Int) -> sockaddr_in {
         var a = sockaddr_in()
         a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         a.sin_family = sa_family_t(AF_INET)
@@ -47,7 +46,7 @@ final class CallerCheckTests: XCTestCase {
         return a
     }
 
-    private func freePort() throws -> Int {
+    static func freePort() throws -> Int {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(fd) }
         var a = address(0), size = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -66,7 +65,7 @@ final class CallerCheckTests: XCTestCase {
         var on: Int32 = 1, wait = timeval(tv_sec: 5, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
-        var a = address(port)
+        var a = Self.address(port)
         let connected = withUnsafePointer(to: &a) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
@@ -134,7 +133,8 @@ final class CallerCheckTests: XCTestCase {
     func testRefusesOnEveryKindOfRoute() throws {
         let own = "127.0.0.1:\(port)"
         for (method, path) in [("GET", "/"), ("GET", "/index.html"), ("GET", "/api/builds"), ("POST", "/api/tests/import"),
-                               ("PUT", "/api/prefs"), ("DELETE", "/api/tests/com.example.app/t-00000001"), ("GET", "/api/none")] {
+                               ("PUT", "/api/prefs"), ("DELETE", "/api/tests/com.example.app/t-00000001"), ("GET", "/api/none"),
+                               ("GET", "/player/none/1/master.m3u8")] {
             XCTAssertEqual(try status(method, path, host: own, origin: "https://example.com"), 403, "\(method) \(path)")
             XCTAssertEqual(try status(method, path, host: "example.com:\(port)"), 403, "\(method) \(path)")
         }

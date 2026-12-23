@@ -1,0 +1,10 @@
+{
+  "name": "A video that fills the screen is not compared",
+  "screens": ["full"],
+  "player": {"video": "scout"},
+  "launchChecks": [{"kind": "playerStatus", "status": "playing"}],
+  "steps": [
+    {"focus": "play", "press": "right"}
+  ],
+  "expected": {"status": "passed", "screens": "video"}
+}

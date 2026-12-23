@@ -7,12 +7,13 @@
   import { describeCheck, describeStep, duration, rerecordPrompt, RUN_STATUS } from '../lib/format'
   import { session as s } from '../lib/session.svelte'
   import { acceptable, anyAcceptable, baselineKey, readiness, screenLine, screenVersion, viewerMode } from '../lib/screen'
-  import { joinRun, LAUNCH_ID, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
+  import { joinRun, LAUNCH_ID, launchNode, openingRow, recordingText, settleLabel, stepNode, type StepNode } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { MessageKey } from '../lib/messages/index'
-  import type { Check, CheckResult, RunRequest, RunStep, ScreenResult, Step, TestRun, UITestCase } from '../lib/types'
+  import type { Check, CheckResult, RunLaunch, RunRequest, RunStep, ScreenResult, Step, TestRun, UITestCase } from '../lib/types'
   import AddCheck from './AddCheck.svelte'
   import Icon from './Icon.svelte'
+  import PlayerEvents from './PlayerEvents.svelte'
   import ShotViewer from './ShotViewer.svelte'
 
   let { test, run = null, live }: {
@@ -48,6 +49,9 @@
   const mismatch = $derived(!!shown && (shown.device !== test.device || shown.osVersion !== test.osVersion))
   const checkById = $derived(new Map<string, Check>([...test.launchChecks, ...test.steps.flatMap((x) => x.checks ?? [])].map((c) => [c.id, c])))
 
+  // Follows everything that decides which recorded screens are on show.
+  $effect(() => u.readPlayers())
+
   const opening = $derived(openingRow(test))
   const ready = $derived(live ? null : readiness(test, u.baselines, shown))
   /** The screens still missing a baseline, named as the timeline numbers them; the first five, then "…". */
@@ -56,13 +60,7 @@
     const names = [...ready.missing].map((id) => id === LAUNCH_ID ? t('uitests.openingShort') : `#${test.steps.findIndex((x) => x.id === id) + 1}`)
     return names.length > 5 ? `${names.slice(0, 5).join(', ')}, …` : names.join(', ')
   })
-  /** The opening screen's node: its checks and settling in the shown run, or a plain node with no run. */
-  const launchNode = $derived.by((): StepNode => {
-    if (!shown) return 'number'
-    const l = shown.launch
-    if (!l) return shown.status === 'running' ? 'playing' : 'missing'
-    return l.checks.some((x) => !x.passed) ? 'failed' : l.settled ? 'passed' : 'unsettled'
-  })
+  const opened = $derived(launchNode(shown))
 
   type Node = StepNode | 'record'
   const NODE: Record<Node, { glyph: string; label?: MessageKey }> = {
@@ -311,6 +309,13 @@
   {/if}
 {/snippet}
 
+<!-- The shown run's player, or the recording's when no run is shown. -->
+{#snippet playerRow(stepId: string, result: RunStep | RunLaunch | undefined, from: number | undefined)}
+  {@const data = shown ? result : u.players[stepId]}
+  <PlayerEvents player={data?.player} events={data?.playerEvents} {from} since={stepId === LAUNCH_ID ? 'launch' : 'press'}
+                failed={!shown && u.players[stepId]?.failed} />
+{/snippet}
+
 <div class="tl">
   {#if live}
     <div class="banner" role="status">
@@ -339,7 +344,7 @@
     <div class="run-meta">
       <span class="pill {RUN_STATUS[shown.status].pill}">{RUN_STATUS[shown.status].text}</span>
       <span class="small muted">{t('uitests.runCounts', { passed: counts.passed, failed: counts.failed, unsettled: counts.unsettled })}</span>
-      {#if launchNode === 'failed'}<span class="small err-text">{t('uitests.launchFailed')}</span>{/if}
+      {#if opened === 'failed'}<span class="small err-text">{t('uitests.launchFailed')}</span>{/if}
       {#if summary && (summary.screensMatch || summary.screensDiffer)}
         <span class="small muted">{t('uitests.screensSummary', { match: summary.screensMatch ?? 0, differ: summary.screensDiffer ?? 0 })}</span>
       {/if}
@@ -353,6 +358,9 @@
     {#if shown.error}
       <div class="note err">{shown.error}</div>
     {/if}
+    {#if shown.warning}
+      <div class="note warn">{shown.warning}</div>
+    {/if}
   {/if}
   {#if joined.stale}
     <p class="small muted stale">{t('uitests.stale')}</p>
@@ -361,6 +369,7 @@
   {#if shown?.launch && opening === 'none'}
     <div class="launch">
       <strong class="small">{t('uitests.launchBucket')}</strong>
+      {@render playerRow(LAUNCH_ID, shown.launch, shown.launch.launchedAt)}
       {@render traffic({ ...shown.launch, played: true })}
     </div>
   {/if}
@@ -370,12 +379,12 @@
       {#if opening !== 'none'}
         {@const l = shown?.launch}
         {@const results = new Map((l?.checks ?? []).map((cr) => [cr.checkId, cr]))}
-        {@const failed = launchNode === 'failed'}
+        {@const failed = opened === 'failed'}
         {@const played = !!l?.screenshot}
-        <li class="row" class:failed>
-          <span class="node {launchNode}" class:pulse={launchNode === 'playing'}
-                role={launchNode === 'number' ? undefined : 'img'} aria-label={nodeLabel(launchNode) || undefined} title={nodeLabel(launchNode) || undefined}>
-            {#if launchNode === 'playing'}<span class="dot"></span>{:else}{NODE[launchNode].glyph}{/if}
+        <li class="row" class:failed class:skipped={opened === 'skipped'}>
+          <span class="node {opened}" class:pulse={opened === 'playing'}
+                role={opened === 'number' ? undefined : 'img'} aria-label={nodeLabel(opened) || undefined} title={nodeLabel(opened) || undefined}>
+            {#if opened === 'playing'}<span class="dot"></span>{:else}{NODE[opened].glyph}{/if}
           </span>
 
           {#if test.launchScreenshot || played}
@@ -393,15 +402,17 @@
           <div class="body">
             <div class="line">
               <span class="desc">{t('uitests.launchBucket')}</span>
-              {#if launchNode === 'unsettled' && l}<span class="pill warn small">{settleLabel(l)}</span>{/if}
+              {#if opened === 'skipped'}<span class="pill neutral small">{nodeLabel(opened)}</span>{/if}
+              {#if opened === 'unsettled' && l}<span class="pill warn small">{settleLabel(l)}</span>{/if}
               {#if ready?.missing.has(LAUNCH_ID)}<span class="pill neutral small">{t('uitests.noBaselineYet')}</span>{/if}
             </div>
 
             {@render checkChips(LAUNCH_ID, test.launchChecks, results, true)}
 
             {@render screenRow(l?.screen, played, LAUNCH_ID, test.launchScreenshot)}
+            {@render playerRow(LAUNCH_ID, l, shown ? l?.launchedAt : u.players[LAUNCH_ID]?.launchedAt)}
 
-            {#if l && !failed}{@render traffic({ ...l, played: true })}{/if}
+            {#if l && !failed}{@render traffic({ ...l, played: opened !== 'skipped' })}{/if}
 
             <div class="acts">
               {#if opening === 'ready'}
@@ -458,6 +469,7 @@
             {@render checkChips(step.id, step.checks ?? [], results, saved)}
 
             {@render screenRow(result?.screen, !!result?.screenshot, step.id, step.screenshot)}
+            {@render playerRow(step.id, result, shown ? result?.pressedAt : step.ts)}
 
             {#if result && !failed}{@render traffic({ ...result, played: result.status === 'passed' || result.status === 'failed' })}{/if}
 

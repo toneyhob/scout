@@ -95,7 +95,31 @@ final class TestImportsTests: XCTestCase {
         (try? fm.contentsOfDirectory(atPath: b.root.appendingPathComponent("imports").path)) ?? []
     }
 
+    func testPreviewShowsTheVideoChoice() async throws {
+        var t = try make()
+        let player = PlayerSettings(video: .url, url: "https://example.com/a.m3u8", fail: .init(status: 404, loads: 1))
+        t.settings = TestSettings(player: player)
+        try a.save(t)
+        let preview = try await upload(try await export(t))
+        XCTAssertEqual(preview.player, player)
+        let installed = try imports.confirm(token: preview.token, mode: .copy)
+        XCTAssertEqual(try b.load(bundleId: bundle, id: installed.id).settings?.player, player)
+    }
+
     // MARK: - Tests
+
+    func testVideoRectsSurviveExportAndImport() async throws {
+        let t = try make(), rect = PlayerRect(x: 1, y: 2, width: 3, height: 4), key = "Apple_TV-27.0"
+        try a.saveStepScreen(StepScreen(settled: true, videoRect: rect), bundleId: bundle, testId: t.id, stepId: "s1")
+        try a.saveLaunchScreen(StepScreen(videoRect: rect), bundleId: bundle, testId: t.id)
+        try a.saveBaselineIndex(["s1": BaselineInfo(source: "recording", at: 1, videoRect: rect)], bundleId: bundle,
+                                testId: t.id, key: key)
+        let preview = try await upload(try await export(t))
+        _ = try imports.confirm(token: preview.token, mode: .new)
+        XCTAssertEqual(try b.stepScreen(bundleId: bundle, testId: t.id, stepId: "s1").videoRect, rect)
+        XCTAssertEqual(b.launchScreen(bundleId: bundle, testId: t.id)?.videoRect, rect)
+        XCTAssertEqual(b.baselineIndex(bundleId: bundle, testId: t.id, key: key)["s1"]?.videoRect, rect)
+    }
 
     func testImportIntoEmptyStore() async throws {
         let t = try make()

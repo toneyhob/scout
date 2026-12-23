@@ -11,7 +11,6 @@ protocol Screenshotter: Sendable {
 
 /// What the Recorder reads from the app to keep each step's screen: the Hub in production.
 protocol ScreenSource: SettleSignals {
-    func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot?
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
 }
 
@@ -61,8 +60,8 @@ struct CapturedResponse: Sendable {
 ///
 /// Each step also keeps its screen data (`steps/<id>.json`): the AX snapshot taken just before
 /// its screenshot (only while the step is still the last one, else none), and the activity
-/// between its press and the next press (or stop). When a next step exists, the focused element
-/// is that step's target: what replay sees before pressing it.
+/// between its press and the next press (or stop), with what the app's players did then. When a next step
+/// exists, the focused element is that step's target: what replay sees before pressing it.
 ///
 /// A plain recording of a test without steps captures the screen the app opens on the same way, under
 /// `LaunchScreen.id` (`steps/launch.png`, `launch.json`): until the first press, with retakes after focus changes.
@@ -97,14 +96,21 @@ actor Recorder {
     private var settledAt: [String: Double] = [:]
     /// Whether the frame finally kept for each screen settled (the first capture, or the retake that replaced it).
     private var keptSettled: [String: Bool] = [:]
+    /// Where the video was on the frame kept for each screen.
+    private var keptVideoRect: [String: PlayerRect] = [:]
     /// When the launch began; the launch window ends at the first press.
     private var launchStart: Double?
     /// The launch screen has its screenshot (`steps/launch.png`) in this session.
     private var launchShot = false
+    /// What the players did before the first press. Read then, not at stop: the probe keeps only so much.
+    private var launchPlayer: Task<PlayerReading, Never>?
     /// Steps whose window has closed; each one has a task writing its screen file.
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
     private var stopping = false
+    /// Stop has closed the last step's window: a later press is after the recording, and so is the screen, so no
+    /// settle timer or capture starts. Reset by the next session.
+    private var stepsClosed = false
     private var probeOld = false
     /// API responses of this session, in arrival order.
     private var captured: [CapturedResponse] = []
@@ -123,12 +129,14 @@ actor Recorder {
         self.helloTimeout = helloTimeout; self.now = now; self.onChange = onChange
     }
 
+    /// `launch` gets the test's saved choice of video.
     func start(udid: String, bundleId: String, testId: String,
-               launch: @Sendable () async throws -> Void) async throws {
+               launch: @Sendable (PlayerSettings?) async throws -> Void) async throws {
         guard state == nil else { throw RecorderError.alreadyRecording }
         let mine = UUID()
         session = mine
         probeOld = false
+        stepsClosed = false
         captured = []
         openingScreen = true
         tookOver = false
@@ -139,11 +147,12 @@ actor Recorder {
         onChange(state)
         launchStart = now()
         launchShot = false
+        launchPlayer = nil
         // `launch` is a fixed key: nothing of an earlier session may stand in for this launch.
         settledAt[LaunchScreen.id] = nil
         snapshots[LaunchScreen.id] = nil
         do {
-            try await launch()
+            try await launch(settings.player)
         } catch {
             abort(mine)
             throw error
@@ -179,7 +188,7 @@ actor Recorder {
     @discardableResult
     private func settleLaunch() -> Task<Void, Never>? {
         if let inFlight = captures[LaunchScreen.id] { return inFlight }
-        guard !stopping, openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart,
+        guard !stopping, !stepsClosed, openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart,
               settings.launchTimeout > 0 else { return nil }
         let started = Date().timeIntervalSince1970
         // The first attempt waits for the app to open; a retake waits like a step's.
@@ -214,11 +223,13 @@ actor Recorder {
         guard state == nil else { throw RecorderError.alreadyRecording }
         session = UUID()
         probeOld = false
+        stepsClosed = false
         captured = []
         self.openingScreen = openingScreen
         tookOver = true
         self.launchStart = openingScreen ? launchStart : nil
         launchShot = false
+        launchPlayer = nil
         // The opening screen settled during the lead-in: that is its cut, and the first attempt keeps it.
         settledAt[LaunchScreen.id] = openingScreen ? launchSettledAt : nil
         snapshots[LaunchScreen.id] = nil
@@ -227,15 +238,22 @@ actor Recorder {
         onChange(state)
         // The lead-in may have played on recorded data; record what the real API answers.
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.data.off")
+        // Read from now on, if the app was launched without.
+        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.player.start")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
         settleLaunch()
     }
 
     func press(udid: String, key: RemoteKey, target: StepTarget?, ts: Double) async {
-        guard state?.udid == udid else { return }
+        guard state?.udid == udid, !stepsClosed else { return }
         // The first press cuts the launch's capture short.
         captures[LaunchScreen.id]?.cancel()
+        if openingScreen, let s = state, s.keep == 0, s.steps.isEmpty, let start = launchStart {
+            launchPlayer = Task { [screens] in
+                await screens.playerReading(udid: s.udid, bundleId: s.bundleId, from: start, to: ts)
+            }
+        }
         if let prev = state?.steps.last {
             // The next press cuts the settle short: the capture keeps its last frame.
             captures[prev.id]?.cancel()
@@ -278,13 +296,16 @@ actor Recorder {
         settleTask = nil
         // The last step's window ends now; every screen file is written before the test is saved.
         if let last = state?.steps.last { closeWindow(stepId: last.id, to: Date().timeIntervalSince1970) }
+        stepsClosed = true
         while let task = screenTasks.popLast() { await task.value }
+        // Before `final`, so that nothing changes between it and the save.
+        let player = await launchPlayer?.value.kept
         // Re-read: the captures above have marked their steps.
         guard let final = state else { throw RecorderError.notRecording }
         resumeWaiter(false)
         // Save while the session is still announced, so a failure loses no steps and other
         // tabs only re-fetch once test.json is on disk. The session ends either way.
-        let launchScreen = await launchWindow(final)
+        let launchScreen = await launchWindow(final, player: player)
         let saved: Result<UITestCase, Error> = Result {
             var test = try store.load(bundleId: final.bundleId, id: final.testId)
             // A re-record that recorded nothing replaces nothing.
@@ -309,8 +330,10 @@ actor Recorder {
         snapshots = [:]
         settledAt = [:]
         keptSettled = [:]
+        keptVideoRect = [:]
         windowed = []
         captured = []
+        launchPlayer = nil
         state = nil
         onChange(nil)
         _ = await link.send(udid: final.udid, bundleId: final.bundleId, type: "cmd.record.stop")
@@ -319,7 +342,8 @@ actor Recorder {
 
     /// The launch's screen: what happened before the first press, for a plain recording of a test without steps or
     /// a take-over from step 1.
-    private func launchWindow(_ session: RecordingState) async -> StepScreen? {
+    private func launchWindow(_ session: RecordingState,
+                              player: (state: PlayerState?, events: [PlayerEvent]?)?) async -> StepScreen? {
         guard openingScreen, session.keep == 0, let start = launchStart, let first = session.steps.first else { return nil }
         let snapshot = snapshots.removeValue(forKey: LaunchScreen.id)
         let activity = await screens.stepActivity(udid: session.udid, from: start, to: first.ts)
@@ -327,7 +351,8 @@ actor Recorder {
         return StepScreen(snapshot: snapshot, focused: Self.focused(next: first, snapshot: snapshot),
                           requests: activity.requests, events: activity.events,
                           settledAt: settledAt[LaunchScreen.id].map { min($0, first.ts) },
-                          settled: keptSettled[LaunchScreen.id])
+                          settled: keptSettled[LaunchScreen.id], player: player?.state,
+                          playerEvents: player?.events, videoRect: keptVideoRect[LaunchScreen.id], launchedAt: start)
     }
 
     /// The test's data after this session. Kept captures: API rows with a status, not on an excluded host.
@@ -368,8 +393,10 @@ actor Recorder {
         snapshots = [:]
         settledAt = [:]
         keptSettled = [:]
+        keptVideoRect = [:]
         windowed = []
         captured = []
+        launchPlayer = nil
         helloWaiter = nil
         state = nil
         onChange(nil)
@@ -386,6 +413,7 @@ actor Recorder {
     }
 
     private func restartSettle() {
+        guard !stepsClosed else { return }
         settleTask?.cancel()
         let mine = session
         let delay = settle
@@ -409,7 +437,7 @@ actor Recorder {
     @discardableResult
     private func startCapture(stepId: String, again: Bool = false) -> Task<Void, Never>? {
         if let inFlight = captures[stepId] { return inFlight }
-        guard let s = state, let step = s.steps.first(where: { $0.id == stepId }), again || !step.screenshot else { return nil }
+        guard !stepsClosed, let s = state, let step = s.steps.first(where: { $0.id == stepId }), again || !step.screenshot else { return nil }
         // The settle clock is the wall clock, not the injected `now`: a fixed test clock would never
         // reach the deadline. `now` only stamps the launch window.
         let started = Date().timeIntervalSince1970
@@ -541,6 +569,7 @@ actor Recorder {
             }
         }
         keptSettled[id] = result.settled
+        keptVideoRect[id] = result.videoRect
         if id == LaunchScreen.id {
             launchShot = true
         } else if let idx = state?.steps.firstIndex(where: { $0.id == id }) {
@@ -565,13 +594,15 @@ actor Recorder {
         guard session == mine, let s = state, let step = s.steps.first(where: { $0.id == stepId }) else { return }
         let snapshot = snapshots.removeValue(forKey: stepId)
         let activity = await screens.stepActivity(udid: s.udid, from: step.ts, to: end)
-        // The session may have ended (abort) while the activity was read.
+        let player = await screens.playerReading(udid: s.udid, bundleId: s.bundleId, from: step.ts, to: end).kept
+        // The session may have ended (abort) while these were read.
         guard session == mine, let idx = state?.steps.firstIndex(where: { $0.id == stepId }) else { return }
         let next = state?.steps.dropFirst(idx + 1).first
         // A settle the next press cut short ended at that press.
         let screen = StepScreen(snapshot: snapshot, focused: Self.focused(next: next, snapshot: snapshot),
                                 requests: activity.requests, events: activity.events, settledAt: settledAt[stepId].map { min($0, end) },
-                                settled: keptSettled[stepId])
+                                settled: keptSettled[stepId], player: player.state, playerEvents: player.events,
+                                videoRect: keptVideoRect[stepId])
         guard (try? store.saveStepScreen(screen, bundleId: s.bundleId, testId: s.testId, stepId: stepId)) != nil else { return }
         state?.steps[idx].screen = true
         onChange(state)

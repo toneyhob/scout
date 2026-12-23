@@ -1,0 +1,413 @@
+import { after, before, beforeEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer, type ViteDevServer } from 'vite'
+import { DEFAULT_SETTINGS } from '../src/lib/ui.ts'
+import type { Check, PlayerSettings, RecordedPlayer, RecordingState, RunProgress, Step, StepScreen, TestSettings, UITestCase } from '../src/lib/types.ts'
+
+/** The real store, compiled by Vite, against a made-up Host. */
+interface Store {
+  current: UITestCase | null
+  error: string
+  busy: boolean
+  load(bundleId: string, udid: string): Promise<void>
+  open(id: string): Promise<void>
+  saveSettings(changes: Partial<TestSettings> | null): Promise<boolean>
+  saveChecks(stepId: string, checks: Check[]): Promise<boolean>
+  deleteStep(stepId: string): Promise<void>
+  rerecord(stepId: string): Promise<void>
+  startRecording(player?: { player: PlayerSettings | undefined }): Promise<void>
+  stopRecording(): Promise<void>
+  addCheckTo(testId: string, stepId: string, check: Check): Promise<boolean>
+  imported(t: UITestCase): Promise<void>
+  setRecording(r: RecordingState | null): void
+  setRun(p: RunProgress | null): void
+  images: number
+  players: Record<string, RecordedPlayer>
+  readPlayers(): void
+}
+
+let vite: ViteDevServer
+let u: Store
+let calls: { what: string; body?: { settings?: TestSettings; testId?: string; fromStepId?: string } }[] = []
+let refuseSave = false
+/** Lets every held answer to a save, or to the list, go. */
+let held: (() => void)[] = []
+const release = () => held.splice(0).forEach((go) => go())
+let holdSave = false
+let holdList = false
+/** The Host's answers in the tests of the recorded screens; null leaves the plain ones. */
+let host: { tests: Record<string, UITestCase>; runs: Record<string, string[]>; screen: (id: string) => Response | Promise<Response> } | null = null
+let holdRuns = false
+/** Which recorded screens were read, in order. */
+let reads: string[] = []
+
+const stored: TestSettings = { ...DEFAULT_SETTINGS, stepTimeout: 7 }
+const recorded = (id = 't-1'): UITestCase => ({
+  schema: 1, id, name: 'n', bundleId: 'com.example.app', platform: 'tvOS', device: 'd', osVersion: '26', createdAt: 1, updatedAt: 2,
+  steps: [{ id: `${id}-s`, action: { press: 'select' }, screenshot: false, screen: false, ts: 1, checks: [] }] as unknown as UITestCase['steps'], settings: stored, launchChecks: [], launchScreenshot: false,
+})
+
+before(async () => {
+  const none = { getItem: () => null, setItem: () => {} }
+  Object.assign(globalThis, { localStorage: none, window: { addEventListener() {} }, setInterval: () => 0 })
+  globalThis.fetch = async (path, init) => {
+    const what = `${init?.method ?? 'GET'} ${path}`
+    if (init?.method === 'PUT') {
+      calls.push({ what, body: JSON.parse(String(init.body)) })
+      if (holdSave) await new Promise<void>((done) => held.push(done))
+      return refuseSave ? new Response('{"error":{"message":"Refused"}}', { status: 400 }) : new Response(null, { status: 204 })
+    }
+    if (String(path) === '/api/record/start') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return new Response(null, { status: 204 }) }
+    const id = /^\/api\/tests\/com\.example\.app\/([^/]+)$/.exec(String(path))?.[1]
+    if (host) {
+      const [, , , , test, kind, name, file] = String(path).split('/')
+      if (id) return Response.json(host.tests[id])
+      if (path === '/api/record/stop') return Response.json(host.tests['t-1'])
+      if (kind === 'steps' && file === 'screen') { reads.push(`${test}/${name}`); return host.screen(name) }
+      if (kind === 'runs' && name) return Response.json({ id: name, testId: test, steps: [] })
+      if (kind === 'runs') {
+        if (holdRuns) await new Promise<void>((done) => held.push(done))
+        return Response.json({ items: (host.runs[test] ?? []).map((x) => ({ id: x })) })
+      }
+    }
+    if (id) return Response.json(recorded(id))
+    if (holdList && String(path).startsWith('/api/tests?')) await new Promise<void>((done) => held.push(done))
+    return Response.json({ items: [] })
+  }
+  vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
+  u = (await vite.ssrLoadModule('/src/lib/uitests.svelte.ts')).uitests
+})
+after(() => vite.close())
+
+beforeEach(async () => {
+  refuseSave = holdSave = holdList = holdRuns = false
+  host = null
+  reads = []
+  u.setRecording(null)
+  held = []
+  await u.load('com.example.app', 'SIM')
+  u.current = recorded()
+  calls = []
+})
+
+const SAVE = 'PUT /api/tests/com.example.app/t-1'
+const START = 'POST /api/record/start'
+
+test('Record saves the video choice first, keeping the other settings', async () => {
+  await u.startRecording({ player: { video: 'scout' } })
+  assert.deepEqual(calls.map((c) => c.what), [SAVE, START])
+  assert.deepEqual(calls[0].body?.settings, { ...stored, player: { video: 'scout' } })
+  assert.equal(u.busy, false)
+})
+
+test('Record without a change saves nothing', async () => {
+  await u.startRecording()
+  assert.deepEqual(calls.map((c) => c.what), [START])
+})
+
+test('Record does not start when the save fails, and shows why', async () => {
+  refuseSave = true
+  await u.startRecording({ player: { video: 'scout' } })
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+  assert.equal(u.error, 'Refused')
+  assert.equal(u.busy, false)
+  refuseSave = false
+  await u.startRecording({ player: { video: 'scout' } })
+  assert.deepEqual(calls.map((c) => c.what), [SAVE, SAVE, START])
+  assert.equal(u.error, '')
+})
+
+test('Record waits for a save that is under way, and does not start when it fails', async () => {
+  for (const fails of [false, true]) {
+    calls = []
+    refuseSave = fails
+    holdSave = true
+    const save = u.saveSettings({ ...stored, player: { video: 'scout' } })
+    const record = u.startRecording()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.deepEqual(calls.map((c) => c.what), [SAVE])
+    release()
+    assert.equal(await save, !fails)
+    await record
+    assert.deepEqual(calls.map((c) => c.what), fails ? [SAVE] : [SAVE, START])
+    assert.equal(u.error, fails ? 'Refused' : '')
+  }
+})
+
+const wait = () => new Promise((r) => setTimeout(r, 20))
+const starts = () => calls.filter((c) => c.what === START).map((c) => c.body?.testId)
+
+test('Record with a new choice does not start when another test is opened during the save', async () => {
+  holdSave = true
+  const record = u.startRecording({ player: { video: 'scout' } })
+  await wait()
+  await u.open('t-2')
+  release()
+  await record
+  assert.equal(u.current?.id, 't-2')
+  assert.deepEqual(u.current?.settings, stored)
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+  assert.equal(u.busy, false)
+})
+
+test('Record on another test starts that test while the first one is still being saved', async () => {
+  holdSave = true
+  const save = u.saveSettings({ player: { video: 'scout' } })
+  await wait()
+  await u.open('t-2')
+  const record = u.startRecording()
+  await wait()
+  release()
+  await Promise.all([save, record])
+  assert.equal(u.current?.id, 't-2')
+  assert.deepEqual(starts(), ['t-2'])
+})
+
+test('Record with a new choice does not start when another test is opened during the list reload', async () => {
+  holdList = true
+  const record = u.startRecording({ player: { video: 'scout' } })
+  await wait()
+  await u.open('t-2')
+  release()
+  await record
+  assert.equal(u.current?.id, 't-2')
+  assert.deepEqual(starts(), [])
+})
+
+test('Re-record does not start when another test is opened during a save, and else takes the step of its own test', async () => {
+  for (const leaves of [true, false]) {
+    u.current = recorded()
+    calls = []
+    holdSave = true
+    const save = u.saveSettings({ player: { video: 'scout' } })
+    const record = u.rerecord('t-1-s')
+    await wait()
+    if (leaves) await u.open('t-2')
+    release()
+    await Promise.all([save, record])
+    assert.deepEqual(calls.filter((c) => c.what === START).map((c) => [c.body?.testId, c.body?.fromStepId]), leaves ? [] : [['t-1', 't-1-s']])
+    assert.equal(u.busy, false)
+  }
+})
+
+test('a finished save of checks or steps leaves the test opened meanwhile', async () => {
+  for (const save of [() => u.saveChecks('t-1-s', []), () => u.deleteStep('t-1-s')]) {
+    u.current = recorded()
+    holdSave = true
+    const saving = save()
+    await wait()
+    await u.open('t-2')
+    release()
+    await saving
+    assert.equal(u.current?.id, 't-2')
+  }
+})
+
+test('a check is added only to the test its panel was opened for', async () => {
+  const check: Check = { id: '', kind: 'playerNoErrors' }
+  assert.equal(await u.addCheckTo('t-1', 'launch', check), true)
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+  // The opening screen has the same id in every test.
+  await u.open('t-2')
+  assert.equal(await u.addCheckTo('t-1', 'launch', check), false)
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+})
+
+test('a second settings save keeps what the one under way changed', async () => {
+  holdSave = true
+  const first = u.saveSettings({ stepTimeout: 9 })
+  const second = u.saveSettings({ player: { video: 'scout' } })
+  await wait()
+  holdSave = false
+  release()
+  assert.deepEqual(await Promise.all([first, second]), [true, true])
+  const want = { ...stored, stepTimeout: 9, player: { video: 'scout' } }
+  assert.deepEqual(calls.at(-1)?.body?.settings, want)
+  assert.deepEqual(u.current?.settings, want)
+})
+
+test('a second settings save still goes to its own test when another one is opened meanwhile', async () => {
+  holdSave = true
+  const first = u.saveSettings({ stepTimeout: 9 })
+  const second = u.saveSettings({ player: { video: 'scout' } })
+  await wait()
+  await u.open('t-2')
+  holdSave = false
+  release()
+  await Promise.all([first, second])
+  assert.deepEqual(calls.map((c) => c.what), [SAVE, SAVE])
+  assert.deepEqual(calls[1].body?.settings, { ...stored, stepTimeout: 9, player: { video: 'scout' } })
+  assert.deepEqual(u.current?.settings, stored)
+})
+
+test('restoring the defaults keeps the video choice', async () => {
+  u.current = { ...recorded(), settings: { ...stored, player: { video: 'scout' } } }
+  await u.saveSettings(null)
+  assert.deepEqual(calls[0].body?.settings, { ...DEFAULT_SETTINGS, player: { video: 'scout' } })
+})
+
+// The recorded screens' players. The timeline asks for them whenever anything it shows changes; `look` is that.
+
+const look = async () => { u.readPlayers(); await wait() }
+const step = (id: string, screen = true) => ({ id, action: { press: 'select' }, screenshot: screen, screen, ts: 1, checks: [] }) as unknown as Step
+const steps = (n: number, prefix = 's') => Array.from({ length: n }, (_, i) => step(`${prefix}${i + 1}`))
+const withSteps = (n: number, over: Partial<UITestCase> = {}): UITestCase => ({ ...recorded(), steps: steps(n), ...over })
+const loaded = (name: string): StepScreen => ({ snapshot: null, focused: null, requests: [], events: [], playerEvents: [{ ts: 1, player: 1, main: true, kind: 'load', name }] })
+const serve = (tests: UITestCase[], runs: Record<string, string[]> = {}) => {
+  host = { tests: Object.fromEntries(tests.map((x) => [x.id, x])), runs, screen: (id) => Response.json(loaded(id)) }
+}
+const rec = (live: Step[], keep = 0): RecordingState => ({ udid: 'SIM', bundleId: 'com.example.app', testId: 't-1', connected: true, steps: live, keep })
+/** Opens it afresh: a test kept open keeps what was read. */
+const reopen = async () => { await u.open('t-0'); reads = []; await u.open('t-1'); await look() }
+
+test('opening a test without runs reads each recorded screen once, and saving a check reads none', async () => {
+  serve([withSteps(20), recorded('t-0')])
+  await reopen()
+  assert.deepEqual(reads, steps(20).map((s) => `t-1/${s.id}`))
+  assert.equal(u.players.s3.playerEvents?.[0].name, 's3')
+  await u.saveChecks('s1', [])
+  await look()
+  await u.addCheckTo('t-1', 's2', { id: '', kind: 'playerNoErrors' })
+  await look()
+  assert.equal(reads.length, 20)
+})
+
+test('only steps with a screen are read, and the opening screen only when it was recorded', async () => {
+  serve([withSteps(0, { steps: [step('a'), step('b', false)] }), recorded('t-0')])
+  await reopen()
+  assert.deepEqual(reads, ['t-1/a'])
+  serve([withSteps(1, { launchScreenshot: true }), recorded('t-0')])
+  await reopen()
+  assert.deepEqual(reads, ['t-1/launch', 't-1/s1'])
+})
+
+test('nothing is read before the runs are known, nor while a run is shown', async () => {
+  for (const runs of [[], ['r-1']]) {
+    serve([withSteps(20), recorded('t-0')], { 't-1': runs })
+    await u.open('t-0')
+    reads = []
+    holdRuns = true
+    const opening = u.open('t-1')
+    await wait()
+    await look()
+    assert.equal(u.current?.id, 't-1')
+    assert.deepEqual(reads, [])
+    holdRuns = false
+    release()
+    await opening
+    await look()
+    assert.equal(reads.length, runs.length ? 0 : 20)
+  }
+})
+
+test('the first run of a test reads nothing between its end and its report', async () => {
+  serve([withSteps(2), recorded('t-0')])
+  await u.open('t-0')
+  await u.open('t-1')
+  reads = []
+  const playing = { queue: ['t-1'], index: 0, phase: 'playing', finished: {}, current: { id: 'r-1', testId: 't-1', steps: [] } } as unknown as RunProgress
+  u.setRun(playing)
+  await look()
+  host!.runs['t-1'] = ['r-1']
+  holdRuns = true
+  u.setRun(null)
+  await look()
+  release()
+  await wait()
+  await look()
+  assert.deepEqual(reads, [])
+})
+
+test('a recording reads each step once, when its screen is written', async () => {
+  serve([withSteps(1), recorded('t-0')])
+  await reopen()
+  reads = []
+  const live: Step[] = []
+  for (let i = 1; i <= 10; i++) {
+    live.push(step(`n${i}`, false))
+    u.setRecording(rec([...live], 1))
+    await look()
+    assert.equal(reads.length, i - 1)
+    live[i - 1] = step(`n${i}`)
+    u.setRecording(rec([...live], 1))
+    await look()
+  }
+  assert.deepEqual(reads, live.map((s) => `t-1/${s.id}`))
+  host!.tests['t-1'] = withSteps(1, { steps: [step('s1'), ...live] })
+  await u.stopRecording()
+  await look()
+  u.setRecording(null)
+  await look()
+  assert.equal(reads.length, 10)
+})
+
+test('after a re-record from step 1 the opening screen is read again, once, whoever hears of the end first', async () => {
+  for (const messageFirst of [false, true]) {
+    serve([withSteps(2, { launchScreenshot: true }), recorded('t-0')])
+    await reopen()
+    reads = []
+    const images = u.images
+    u.setRecording(rec([step('n1')]))
+    await look()
+    assert.deepEqual(reads, ['t-1/n1'])
+    host!.tests['t-1'] = withSteps(0, { launchScreenshot: true, steps: [step('n1')] })
+    host!.screen = (id) => Response.json(loaded(`new ${id}`))
+    if (messageFirst) { u.setRecording(null); await look() }
+    await u.stopRecording()
+    u.setRecording(null)
+    await look()
+    assert.deepEqual(reads, ['t-1/n1', 't-1/launch'])
+    assert.equal(u.players.launch.playerEvents?.[0].name, 'new launch')
+    assert.equal(u.images, images + 1)
+  }
+})
+
+test('a recording from a later step, or without steps, leaves the opening screen as read', async () => {
+  for (const end of [rec([step('n1')], 1), rec([])]) {
+    serve([withSteps(2, { launchScreenshot: true }), recorded('t-0')])
+    await reopen()
+    u.setRecording(end)
+    u.setRecording(null)
+    await wait()
+    await look()
+    assert.equal(reads.filter((x) => x === 't-1/launch').length, 1)
+  }
+})
+
+test('an import over the open test reads its screens again', async () => {
+  serve([withSteps(2), recorded('t-0')])
+  await reopen()
+  host!.screen = (id) => Response.json(loaded(`new ${id}`))
+  await u.imported(withSteps(2))
+  await u.open('t-1')
+  await look()
+  assert.equal(reads.length, 4)
+  assert.equal(u.players.s1.playerEvents?.[0].name, 'new s1')
+})
+
+test('a screen that is not there says nothing, a failed read says so and is tried again on opening', async () => {
+  serve([withSteps(2), recorded('t-0')])
+  host!.screen = (id) => new Response('{"error":{"message":"No"}}', { status: id === 's1' ? 404 : 500 })
+  await reopen()
+  assert.deepEqual(u.players, { s1: {}, s2: { failed: true } })
+  await look()
+  assert.equal(reads.length, 2)
+  host!.screen = (id) => Response.json(loaded(id))
+  await u.open('t-1')
+  await look()
+  assert.deepEqual(reads, ['t-1/s1', 't-1/s2', 't-1/s2'])
+  assert.equal(u.players.s2.playerEvents?.[0].name, 's2')
+})
+
+test('a read that ends after another test was opened is dropped', async () => {
+  serve([withSteps(1), recorded('t-0')])
+  await u.open('t-0')
+  await u.open('t-1')
+  host!.screen = async (id) => { await new Promise<void>((done) => held.push(done)); return Response.json(loaded(id)) }
+  u.readPlayers()
+  await u.open('t-0')
+  release()
+  await wait()
+  assert.deepEqual(reads, ['t-1/s1'])
+  assert.deepEqual(u.players, {})
+})

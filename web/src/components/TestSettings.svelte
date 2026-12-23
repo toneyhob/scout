@@ -2,9 +2,11 @@
   import { t } from '../lib/i18n'
   import type { MessageKey } from '../lib/messages/index'
   import { uitests as u } from '../lib/uitests.svelte'
-  import { DEFAULT_SETTINGS, mergedSettings, restoredSettings } from '../lib/ui'
+  import { DEFAULT_SETTINGS } from '../lib/ui'
   import { EXCLUDE_DEFAULTS } from '../lib/endpoint'
-  import type { TestSettings, UITestCase } from '../lib/types'
+  import { sameVideo, storedVideo, videoReady } from '../lib/player'
+  import type { PlayerSettings, TestSettings, UITestCase } from '../lib/types'
+  import VideoChoice from './VideoChoice.svelte'
 
   let { test, locked, dirty = $bindable(false) }: { test: UITestCase; locked: boolean; dirty?: boolean } = $props()
 
@@ -28,6 +30,7 @@
   let ignore = $state('')
   let exclude = $state('')
   let volatile = $state('')
+  let video = $state.raw<PlayerSettings>({ video: 'app' })
 
   const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 
@@ -38,6 +41,7 @@
     ignore = st.waitIgnore.join('\n')
     exclude = (st.dataExcludeHosts ?? []).join('\n')
     volatile = (st.volatileParams ?? []).join('\n')
+    video = st.player ?? { video: 'app' }
   })
 
   /** Unsaved edits: the popover asks before closing over them. */
@@ -46,13 +50,18 @@
     dirty = NUMBERS.some((n) => draft[n.key] !== stored(st, n.key)) || ignore !== st.waitIgnore.join('\n')
       || exclude !== (st.dataExcludeHosts ?? []).join('\n')
       || volatile !== (st.volatileParams ?? []).join('\n')
+      || !sameVideo(video, st.player)
   })
 
-  const valid = $derived(NUMBERS.every((n) => typeof draft[n.key] === 'number' && (!n.percent || (draft[n.key] as number) >= 0)))
+  const valid = $derived(videoReady(video) && NUMBERS.every((n) => typeof draft[n.key] === 'number' && (!n.percent || (draft[n.key] as number) >= 0)))
 
   function save() {
     const st = Object.fromEntries(NUMBERS.map((n) => [n.key, draft[n.key]])) as Pick<TestSettings, NumberKey>
-    u.saveSettings(mergedSettings(test.settings, { ...st, waitIgnore: lines(ignore), dataExcludeHosts: lines(exclude), volatileParams: lines(volatile) }))
+    u.saveSettings({
+      ...st, waitIgnore: lines(ignore), dataExcludeHosts: lines(exclude), volatileParams: lines(volatile),
+      // Only when changed here: one saved beside Record may still be under way.
+      ...(!sameVideo(video, test.settings?.player) && { player: storedVideo(video) }),
+    })
   }
 </script>
 
@@ -71,6 +80,7 @@
       <textarea class="field mono" rows="3" bind:value={ignore} disabled={locked}></textarea>
     </label>
   </div>
+  <div class="data"><VideoChoice bind:value={video} {locked} /></div>
   <fieldset class="data">
     <legend class="head">{t('uitests.setApiData')}</legend>
     <p class="small muted hint">{t('uitests.setMockHint')}</p>
@@ -96,7 +106,7 @@
   </fieldset>
   <div class="btns">
     <button class="btn sm primary" onclick={save} disabled={locked || !valid}>{t('uitests.save')}</button>
-    <button class="btn sm" onclick={() => u.saveSettings(restoredSettings(test.settings))} disabled={locked}>{t('uitests.setReset')}</button>
+    <button class="btn sm" onclick={() => u.saveSettings(null)} disabled={locked}>{t('uitests.setReset')}</button>
   </div>
 </div>
 
