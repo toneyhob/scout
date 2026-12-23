@@ -2,7 +2,7 @@
 
 All notable changes to SCOUT, newest first.
 
-## Unreleased
+## 0.5.0
 
 - UI Tests: export a test to a `.scout` file and import it on another Mac, as a new test, a copy, or in place of the existing one
 - UI Tests: check the video player after a step or on the opening screen: playing, position, skip, audio, subtitles, picture quality, stream loads and errors. The report shows what the player did after each press. For apps that play with AVPlayer
