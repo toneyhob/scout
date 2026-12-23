@@ -218,12 +218,8 @@ def broken_video():
     check("error page: it is compared and differs", [s for _, s, _ in compared(after)] == ["differs"] * 2, compared(after))
 
 
-def stopped_run():
-    show("layer")
-    test = create("Stopped halfway", {"video": "scout"}, [], [
-        {"focus": "play", "press": "right", "checks": [
-            {"kind": "playerPosition", "compare": "atLeast", "seconds": 50, "within": 60}, {"kind": "playerNoErrors"}]},
-        {"focus": "forward", "press": "right"}])
+def stop(test):
+    """Plays the test, stops it 8 s after the app is open, and returns the run and how long the stop took."""
     start([test])
     end = time.time() + 120
     while time.time() < end and not call("GET", "simulators/%s/status?bundleId=%s" % (UDID, APP))["probeConnected"]:
@@ -232,13 +228,31 @@ def stopped_run():
     asked = time.time()
     call("POST", "run/stop")
     run = runs(test, 1)[0]
-    rows.append(("Stopped halfway", "stopped", run["status"], ""))
+    rows.append((test["name"], "stopped", run["status"], ""))
+    return run, run["finishedAt"] - asked
+
+
+def stopped_run():
+    show("layer")
+    run, took = stop(create("Stopped halfway", {"video": "scout"}, [], [
+        {"focus": "play", "press": "right", "checks": [
+            {"kind": "playerPosition", "compare": "atLeast", "seconds": 50, "within": 60}, {"kind": "playerNoErrors"}]},
+        {"focus": "forward", "press": "right"}]))
     check("stop: the run ends as stopped", run["status"] == "stopped" and not failed_checks(run), seen(run))
-    check("stop: within 3 s", run["finishedAt"] - asked < 3, run["finishedAt"] - asked)
+    check("stop: within 3 s", took < 3, took)
     check("stop: the step was pressed, and its open checks have no result", run["steps"][0]["status"] == "skipped" and
           "pressedAt" in run["steps"][0] and not run["steps"][0]["checks"], run["steps"][0])
     check("stop: the next step was not pressed", run["steps"][1]["status"] == "skipped" and
           "pressedAt" not in run["steps"][1], run["steps"][1])
+    check("stop: the opening screen, without checks, is not unjudged", "unjudged" not in run["launch"], run["launch"])
+
+    run, took = stop(create("Stopped on the opening screen", {"video": "scout"}, [{"kind": "playerNoErrors", "within": 60}],
+                            [{"focus": "play", "press": "right"}]))
+    check("stop on the opening screen: the run ends as stopped within 3 s", run["status"] == "stopped" and took < 3,
+          (seen(run), took))
+    check("stop on the opening screen: its check is stored as left unjudged", run["launch"].get("unjudged") is True and
+          not run["launch"]["checks"], run["launch"])
+    check("stop on the opening screen: nothing was pressed", "pressedAt" not in run["steps"][0], run["steps"][0])
 
 
 class Remote:
