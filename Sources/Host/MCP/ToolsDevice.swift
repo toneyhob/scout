@@ -180,14 +180,22 @@ extension ScoutClient {
             + " — give the udid of one as `simulator`:\n" + found.map(\.line).joined(separator: "\n"))
     }
 
+    func tests(of app: String) async throws -> [TestSummary] {
+        try await get("/api/tests", ["bundleId": app], as: Items<TestSummary>.self).items
+    }
+
     /// The test of `app` with this id or exact name.
     func test(_ wanted: String, of app: String) async throws -> TestSummary {
-        let all = try await get("/api/tests", ["bundleId": app], as: Items<TestSummary>.self).items
+        try await test(wanted, in: tests(of: app), of: app)
+    }
+
+    /// The one of `all` with this id or exact name; `owner` is whose they are.
+    nonisolated func test(_ wanted: String, in all: [TestSummary], of owner: String) throws -> TestSummary {
         let byId = all.filter { $0.id == wanted }, found = byId.isEmpty ? all.filter { $0.name == wanted } : byId
         if found.count == 1 { return found[0] }
-        throw MCPToolError(message: found.isEmpty ? "\(app) has no test “\(wanted)” — list_tests shows them"
+        throw MCPToolError(message: found.isEmpty ? "“\(wanted)” isn't a test of \(owner) — list_tests shows them"
             : "Several tests are called “\(wanted)” — give the id of one:\n"
-                + found.map { "\($0.id), \($0.stepCount) steps" }.joined(separator: "\n"))
+                + found.map { "\($0.id), \($0.stepCount) steps, \($0.bundleId)" }.joined(separator: "\n"))
     }
 
     func installedApps(on sim: Simulator) async throws -> [InstalledApp] {
@@ -200,7 +208,7 @@ extension ScoutClient {
     }
 
     /// Opens a live session and returns once the app is connected.
-    fileprivate func openLive(_ r: LiveStartRequest, poll: Duration) async throws {
+    func openLive(_ r: LiveStartRequest, poll: Duration) async throws {
         var state = try await send("POST", "/api/live/start", body: r, as: LiveState.self)
         while state.status == .starting {
             try await Task.sleep(for: poll)
@@ -223,10 +231,10 @@ func clock(_ ts: Double, _ format: String = "HH:mm:ss") -> String {
 
 // MARK: - The app
 
-private extension ToolContext {
+extension ToolContext {
     var page: String { "http://127.0.0.1:\(scout.port)" }
 
-    func apps(on sim: Simulator) async throws -> String {
+    fileprivate func apps(on sim: Simulator) async throws -> String {
         var parts: [String] = []
         if sim.isRunning {
             let apps = try await scout.installedApps(on: sim)
@@ -243,8 +251,8 @@ private extension ToolContext {
         return shorten(parts.joined(separator: "\n\n"))
     }
 
-    func open(app: String, simulator: String?, build: String?, test wanted: String?, firebaseDebug: Bool?,
-              _ call: MCPCall) async throws -> MCPResult {
+    fileprivate func open(app: String, simulator: String?, build: String?, test wanted: String?, firebaseDebug: Bool?,
+                          _ call: MCPCall) async throws -> MCPResult {
         let deadline = ContinuousClock.now + limit
         let sim = try await scout.simulator(simulator)
         if !sim.isTV, wanted != nil { throw MCPToolError(message: "`test` works on tvOS only, and \(sim.label) isn't") }
@@ -309,7 +317,7 @@ private extension ToolContext {
         }
     }
 
-    func close(app wanted: String?, simulator: String?) async throws -> String {
+    fileprivate func close(app wanted: String?, simulator: String?) async throws -> String {
         let live = try await scout.get("/api/live", as: LiveState.self)
         let sim = try await scout.simulator(simulator ?? (wanted == nil || wanted == live.bundleId ? live.udid : nil))
         let open = live.udid == sim.udid ? live.bundleId : nil
@@ -438,7 +446,7 @@ func screenText(_ s: LiveScreen, isNew: Bool = false) -> String {
 }
 
 /// `> Live = value [button, selected] (tab_live)`
-private func elementText(_ e: ScreenElement) -> String {
+func elementText(_ e: ScreenElement) -> String {
     let kinds = (["text", "other"].contains(e.kind) ? [] : [e.kind]) + (e.selected ? ["selected"] : [])
     let parts = [e.text.isEmpty ? "(no text)" : e.text, e.value.map { "= \($0)" }, kinds.isEmpty ? nil : "[\(kinds.joined(separator: ", "))]",
                  e.identifier.map { "(\($0))" }]

@@ -1,0 +1,622 @@
+import CryptoKit
+import Foundation
+import Shared
+import UITest
+
+extension MCPField {
+    static let test = MCPField(name: "test", type: .string, description: "The test's id or exact name, from list_tests.", required: true)
+    static let ofApp = MCPField(name: "app", type: .string, description: """
+        The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
+        """)
+    static let code = MCPField(name: "code", type: .string, description: "The code of the first call, once the person agreed.")
+}
+
+/// What the settings dialog of the page offers; the video has a tool of its own.
+private let settingNumbers = [
+    ("stepTimeout", "seconds a step may take to settle, 1–120"), ("quiet", "seconds of stillness that count as settled, 0.1–5"),
+    ("stableFor", "seconds the screen must stay unchanged, 0.1–2"), ("idleHorizon", "app timers due within these seconds are waited for, 0.5–5"),
+    ("selectGap", "seconds before select is pressed, 0–5"), ("launchTimeout", "seconds the app may take to open, 5–300"),
+    ("focusRecheck", "seconds to wait for focus to reach the recorded element, 1–120"),
+    ("screenMaxDiffPercent", "percent of a screen that may differ, 0–100"),
+    ("screenMinSpotPercent", "percent of a screen that one changed spot needs to fail it, 0–100"),
+]
+private let settingLists = [
+    ("waitIgnore", "parts of URLs that are not waited for"), ("dataExcludeHosts", "hosts that are never recorded or mocked"),
+    ("volatileParams", "query parameters left out when requests are matched"),
+]
+private let settingFields = settingNumbers.map { MCPField(name: $0.0, type: .number, description: $0.1) }
+    + settingLists.map { MCPField(name: $0.0, type: .strings, description: $0.1) }
+
+extension MCPTool {
+    static func tests(_ c: ToolContext) -> [MCPTool] {
+        let group = "Tests", test = MCPField.test, app = MCPField.ofApp, code = MCPField.code
+        return [
+            MCPTool(name: "list_tests", title: "List tests", group: group, description: """
+                Lists the UI tests of an app with their ids, steps and last result; without `app`, those of the apps that are open \
+                in SCOUT or installed on running Simulators. Then get_test shows one, and start_recording makes a new one.
+                """, input: [MCPField(name: "app", type: .string, description: "Only this app's tests, by its bundle id.")],
+                readOnly: true) { args, _ in
+                MCPResult(text: try await c.listTests(app: try? args.string("app")))
+            },
+            MCPTool(name: "get_test", title: "Read a test", group: group, description: """
+                Answers a test's steps, each with its key, the element that had focus and its checks with their ids, then its \
+                settings. With `step`, answers what that step recorded: texts, requests, events and player. Read it before add_check.
+                """, input: [
+                    test, MCPField(name: "step", type: .integer, description: "Show this step, from 1; 0 is the opening screen."), app,
+                ], readOnly: true) { args, _ in
+                MCPResult(text: try await c.getTest(args))
+            },
+            MCPTool(name: "start_recording", title: "Record a test", group: group, description: """
+                Starts recording a new test (`name`), or an existing one again from one of its steps (`test` and `from_step`), and \
+                opens the app from its start. Then each press becomes a step, until stop_recording. Recording over steps first \
+                answers what would be lost and a code to use once a person agrees. tvOS only.
+                """, input: [
+                    MCPField(name: "name", type: .string, description: "The name of a new test."),
+                    MCPField(name: "test", type: .string, description: "Instead of `name`: id or exact name of the test to record again."),
+                    MCPField(name: "from_step", type: .integer, description: """
+                        With `test`: SCOUT plays the steps before this one, then records in place of it and all after it. 1 records all again.
+                        """),
+                    MCPField(name: "app", type: .string, description: """
+                        The app's bundle id. Can be left out for the app that is open in SCOUT, or when `test` is found without it.
+                        """),
+                    .simulator,
+                    MCPField(name: "keep_mocks", type: .bool,
+                             description: "With `test`: its mocked answers stay and are used while recording. Otherwise they are recorded afresh."),
+                    code,
+                ], asksFirst: true) { args, call in
+                try await c.startRecording(args, call)
+            },
+            MCPTool(name: "stop_recording", title: "Stop recording", group: group, description: """
+                Ends the recording that start_recording began, saves it, and answers the test's steps. Then add_check says what \
+                each step must show.
+                """, input: []) { _, _ in
+                MCPResult(text: try await c.stopRecording())
+            },
+            MCPTool(name: "edit_test", title: "Edit a test", group: group, description: """
+                Renames a test, changes its settings or deletes one step; what isn't given stays. Deleting a step first answers what \
+                would be lost and a code to use once a person agrees. For checks use add_check and remove_check, for the video set_video.
+                """, input: [
+                    test, MCPField(name: "name", type: .string, description: "A new name."),
+                    MCPField(name: "delete_step", type: .integer, description: "Delete this step, from 1. Those after it move up."),
+                    MCPField(name: "settings", type: .any, description: "An object with only the settings to change. Numbers: "
+                        + settingNumbers.map { "\($0.0) (\($0.1))" }.joined(separator: ", ") + ". Lists of strings, each replaced whole: "
+                        + settingLists.map { "\($0.0) (\($0.1))" }.joined(separator: ", ") + "."),
+                    app, code,
+                ], asksFirst: true) { args, _ in
+                MCPResult(text: try await c.editTest(args))
+            },
+            addCheck(c, group),
+            MCPTool(name: "remove_check", title: "Remove a check", group: group, description: """
+                Removes a check from a test. The first call changes nothing: it answers which check it is and a code to use once a \
+                person agrees. get_test shows the ids.
+                """, input: [test, MCPField(name: "check", type: .string, description: "The check's id.", required: true), app, code],
+                asksFirst: true) { args, _ in
+                MCPResult(text: try await c.removeCheck(args))
+            },
+            MCPTool(name: "set_video", title: "Choose the video", group: group, description: """
+                Chooses which video the app plays in a test, and whether loading it fails, to test error screens and retries. What \
+                isn't given stays. It counts from the next time the test plays or open_app opens the app with it.
+                """, input: [
+                    test, MCPField(name: "video", type: .oneOf(["app", "scout", "url"]), description: """
+                        app: the app's own. scout: SCOUT's test video. url: the stream at `url`.
+                        """, required: true),
+                    MCPField(name: "url", type: .string, description: "With video url: an https address, or http on this Mac."),
+                    MCPField(name: "fail_status", type: .integer,
+                             description: "The stream answers with this error: 403, 404, 500 or 503. 0 stops it failing."),
+                    MCPField(name: "fail_loads", type: .integer, description: "Only the first so many loads fail. 0 means every load."),
+                    app,
+                ]) { args, _ in
+                MCPResult(text: try await c.setVideo(args))
+            },
+            MCPTool(name: "duplicate_test", title: "Copy a test", group: group, description: """
+                Makes a copy of a test with its checks, settings and recorded answers, and answers the copy's id. Use it to try a \
+                change without touching the original.
+                """, input: [test, MCPField(name: "name", type: .string, description: "The copy's name. SCOUT makes one if left out."), app]) { args, _ in
+                MCPResult(text: try await c.duplicateTest(args))
+            },
+            MCPTool(name: "delete_test", title: "Delete a test", group: group, description: """
+                Deletes a test with its recordings and runs, for good. The first call changes nothing: it answers what would be lost \
+                and a code to use once a person agrees. export_test can keep a copy.
+                """, input: [test, app, code], asksFirst: true) { args, _ in
+                MCPResult(text: try await c.deleteTest(args))
+            },
+            MCPTool(name: "export_test", title: "Export a test", group: group, description: """
+                Writes a test with its recorded screens and answers to a new .scout file, which import_test or SCOUT's page on \
+                another Mac can read.
+                """, input: [
+                    test, MCPField(name: "file", type: .string, description: "Full path of the new .scout file. A file that exists is never replaced.",
+                                   required: true), app,
+                ]) { args, _ in
+                MCPResult(text: try await c.exportTest(args))
+            },
+            MCPTool(name: "import_test", title: "Import a test", group: group, description: """
+                Adds the test in a .scout file and answers what is inside. If the test exists already, `mode` must say whether to add \
+                a copy or replace it; replacing first answers what would be lost and a code to use once a person agrees.
+                """, input: [
+                    MCPField(name: "file", type: .string, description: "Full path of the .scout file.", required: true),
+                    MCPField(name: "mode", type: .oneOf(["copy", "replace"]), description: "What to do when the test exists already."), code,
+                ], asksFirst: true) { args, _ in
+                MCPResult(text: try await c.importTest(args))
+            },
+        ]
+    }
+}
+
+// MARK: - Tests
+
+/// A test as SCOUT has it. Changes are made to `json`, so that settings this program doesn't know stay.
+struct SavedTest {
+    var test: UITestCase
+    var json: [String: Any]
+
+    var path: String { "/api/tests/\(test.bundleId)/\(test.id)" }
+    var title: String { "“\(test.name)” (\(test.id))" }
+    /// The same text for the same test, for a confirmation.
+    var state: String { canonical(json) }
+
+    /// `Step.id` or the opening screen's, for a number from 0.
+    func stepId(_ n: Int) throws -> String {
+        if n == 0 { return LaunchScreen.id }
+        guard test.steps.indices.contains(n - 1) else {
+            throw MCPToolError(message: "\(title) has \(count(test.steps.count, "step")): `step` must be "
+                + (test.steps.isEmpty ? "" : "1 to \(test.steps.count), or ") + "0 for the opening screen")
+        }
+        return test.steps[n - 1].id
+    }
+
+    func checks(_ step: Int) -> [Check] { step == 0 ? test.launchChecks : test.steps[step - 1].checks }
+
+    mutating func change(checksOf step: Int, _ change: (inout [[String: Any]]) -> Void) {
+        var steps = json["steps"] as? [[String: Any]] ?? []
+        var checks = (step == 0 ? json : steps[step - 1])[step == 0 ? "launchChecks" : "checks"] as? [[String: Any]] ?? []
+        change(&checks)
+        if step == 0 { json["launchChecks"] = checks } else {
+            steps[step - 1]["checks"] = checks
+            json["steps"] = steps
+        }
+    }
+
+    mutating func change(settings change: (inout [String: Any]) throws -> Void) throws {
+        var settings = try json["settings"] as? [String: Any] ?? object(TestSettings())
+        try change(&settings)
+        json["settings"] = settings
+    }
+}
+
+extension MCPArguments {
+    /// Whether any value but null was given.
+    func has(_ name: String) -> Bool {
+        guard let value = try? any(name) else { return false }
+        if case .null = value { return false }
+        return true
+    }
+}
+
+func canonical(_ json: [String: Any]) -> String {
+    (try? JSONSerialization.data(withJSONObject: json, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+}
+
+func object(_ value: some Encodable) throws -> [String: Any] {
+    try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:]
+}
+
+func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+
+func refuseMasked(_ given: [String]) throws {
+    guard !given.contains(where: { $0.contains(Masking.mark) }) else {
+        throw MCPToolError(message: "\(Masking.mark) stands for a hidden value and can't be saved — ask the person for the real one")
+    }
+}
+
+func stepName(_ n: Int) -> String { n == 0 ? "the opening screen" : "step \(n)" }
+
+extension ToolContext {
+    /// The test that `test` and `app` of `args` name.
+    func test(_ args: MCPArguments) async throws -> SavedTest {
+        let wanted = try args.string("test")
+        let found: TestSummary
+        if let app = try? args.string("app") { found = try await scout.test(wanted, of: app) } else {
+            found = try scout.test(wanted, in: await testsOfApps(),
+                                   of: "an app that is open or installed on a running Simulator (for another, give `app`)")
+        }
+        return try await saved(found.bundleId, found.id)
+    }
+
+    func saved(_ app: String, _ id: String) async throws -> SavedTest {
+        let path = "/api/tests/\(app)/\(id)", data = try await scout.data("GET", path)
+        guard let test = try? JSONDecoder().decode(UITestCase.self, from: data),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw MCPToolError(message: "Couldn't read SCOUT's answer from \(path): it may be another version")
+        }
+        return SavedTest(test: test, json: json)
+    }
+
+    func save(_ t: SavedTest) async throws {
+        do { _ = try await scout.data("PUT", t.path, body: try JSONSerialization.data(withJSONObject: t.json)) } catch { throw helped(error) }
+    }
+
+    /// No route has the tests of every app, so: those of the apps that are open or on running Simulators.
+    fileprivate func testsOfApps() async throws -> [TestSummary] {
+        var apps = [try await scout.get("/api/live", as: LiveState.self).bundleId].compactMap { $0 }
+        for sim in try await scout.simulators() where sim.isRunning { apps += try await scout.installedApps(on: sim).map(\.bundleId) }
+        guard !apps.isEmpty else {
+            throw MCPToolError(message: "No app is open and no Simulator is running — give the bundle id of the tests' app as `app`")
+        }
+        var all: [TestSummary] = []
+        for app in Set(apps).sorted() { all += try await scout.tests(of: app) }
+        return all
+    }
+
+    fileprivate func listTests(app: String?) async throws -> String {
+        let tests = if let app { try await scout.tests(of: app) } else { try await testsOfApps() }
+        guard !tests.isEmpty else {
+            return (app.map { "\($0) has no tests" } ?? "The apps that are open or installed on running Simulators have no tests")
+                + ". start_recording makes one."
+        }
+        let apps = Dictionary(grouping: tests, by: \.bundleId).sorted { $0.key < $1.key }
+        return shorten(apps.map { app, tests in "Tests of \(app):\n" + tests.map(line).joined(separator: "\n") }.joined(separator: "\n\n"))
+    }
+
+    private func line(_ t: TestSummary) -> String {
+        guard let run = t.lastRun else { return "\(t.name) (\(t.id)), \(count(t.stepCount, "step")), not played yet" }
+        let parts = [t.name + " (\(t.id))", count(t.stepCount, "step"),
+                     "last run \(run.status.rawValue) \(clock(run.startedAt, "yyyy-MM-dd HH:mm")): \(run.passed) passed, \(run.failed) failed",
+                     run.launchFailed ? "a check on the opening screen failed" : nil,
+                     run.screensDiffer > 0 ? count(run.screensDiffer, "screen") + " differ" : nil]
+        return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+
+    // MARK: Reading
+
+    fileprivate func getTest(_ args: MCPArguments) async throws -> String {
+        let t = try await test(args), test = t.test
+        if let step = try? args.int("step") {
+            let id = try t.stepId(step)
+            do { return try await recorded(t, step, scout.get("\(t.path)/steps/\(id)/screen", as: StepScreen.self)) } catch let e as MCPToolError {
+                guard e.message == noScreenData else { throw e }
+                throw MCPToolError(message: "\(e.message) — start_recording records the test again")
+            }
+        }
+        let s = test.settings ?? TestSettings(), json = try object(s)
+        var settings = settingNumbers.compactMap { name, _ in (json[name] as? NSNumber).map { "\(name) \($0)" } }
+        settings += settingLists.compactMap { name, _ in
+            (json[name] as? [String]).flatMap { $0.isEmpty ? nil : "\(name) \($0.map(Masking.body).joined(separator: " "))" }
+        }
+        var lines = ["\(t.title), \(test.bundleId), recorded on \(test.device), \(test.platform) \(test.osVersion), "
+            + "\(count(test.steps.count, "step")):", "0. opening screen"]
+        lines += test.launchChecks.map(line) + stepLines(test)
+        lines.append("Settings: " + settings.joined(separator: ", "))
+        lines.append("Video: " + describe(s.player))
+        if !s.mockEndpoints.isEmpty { lines.append("Mocked: " + s.mockEndpoints.map(Masking.url).joined(separator: ", ")) }
+        return shorten(lines.joined(separator: "\n"))
+    }
+
+    private func stepLines(_ t: UITestCase, checks: Bool = true) -> [String] {
+        t.steps.indices.flatMap { i in [line(t.steps[i], i + 1)] + (checks ? t.steps[i].checks.map(line) : []) }
+    }
+
+    private func line(_ s: Step, _ n: Int) -> String {
+        guard case .press(let key) = s.action else { return "\(n)." }
+        let id = s.target?.label == nil ? nil : s.target?.identifier
+        return "\(n). \(key.rawValue)" + (s.target.map { " on \($0.describe)" } ?? "") + (id.map { " (\($0))" } ?? "")
+    }
+
+    private func line(_ c: Check) -> String { "   \(c.id): \(masked(c).describe)" }
+
+    private func recorded(_ t: SavedTest, _ step: Int, _ s: StepScreen) -> String {
+        var lines = ["\(t.title), \(stepName(step)). Its recorded screen:"]
+        let (texts, left) = s.snapshot.map { ScreenText.elements($0) } ?? ([], 0)
+        lines += texts.isEmpty ? ["(no texts)"] : texts.map(elementText)
+        if left > 0 { lines.append("\(count(left, "more text")) left out.") }
+        lines.append(s.requests.isEmpty ? "No requests." : "Requests:")
+        lines += s.requests.map(masked).map { r in
+            [r.method ?? "GET", r.path ?? "", r.status.map(String.init), r.op.map { "(\($0))" }, r.error.map { "failed: \($0)" }]
+                .compactMap { $0 }.joined(separator: " ")
+        }
+        lines.append(s.events.isEmpty ? "No events." : "Events:")
+        lines += s.events.map(masked).map { e in
+            ([e.name] + e.params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }).joined(separator: "  ")
+        }
+        if let p = s.player {
+            func names(_ all: [PlayerOption]) -> String { all.isEmpty ? "none" : all.map(\.name).joined(separator: ", ") }
+            lines.append("Player: \(p.status.rawValue) at \(String(format: "%.1f", p.position)) s, audio \(p.audio?.name ?? "unknown") "
+                + "of \(names(p.audioOptions)), subtitles \(p.subtitle?.name ?? "off") of \(names(p.subtitleOptions))"
+                + (p.videoHeight.map { ", \($0) lines" } ?? ""))
+        }
+        return shorten(lines.joined(separator: "\n"))
+    }
+
+    private func describe(_ p: PlayerSettings?) -> String {
+        guard let p else { return "the app's own video" }
+        let video = switch p.video {
+        case .app: "the app's own video"
+        case .scout: "SCOUT's test video"
+        case .url: Masking.url(p.url ?? "")
+        }
+        return video + (p.fail.map { f in
+            ", which fails with \(f.status) on " + (f.loads.map { "the first \(count($0, "load"))" } ?? "every load")
+        } ?? "")
+    }
+
+    // MARK: Editing
+
+    fileprivate func editTest(_ args: MCPArguments) async throws -> String {
+        var changes: [String] = []
+        let name = (try? args.string("name"))?.trimmingCharacters(in: .whitespacesAndNewlines), step = try? args.int("delete_step")
+        if name == "" { throw MCPToolError(message: "`name` can't be empty") }
+        var given: MCPArguments?
+        if args.has("settings"), let value = try? args.any("settings") {
+            guard case .object(let o) = value else { throw MCPToolError(message: "`settings` must be an object") }
+            if !o.isEmpty { given = try MCPArguments(o, for: settingFields, at: "settings.") }
+        }
+        guard name != nil || step != nil || given != nil else {
+            throw MCPToolError(message: "Nothing to change — give `name`, `settings` or `delete_step`")
+        }
+        try refuseMasked([name].compactMap { $0 } + settingLists.flatMap { (try? given?.strings($0.0)) ?? [] })
+
+        var t = try await test(args)
+        let old = t
+        if let name { t.json["name"] = name; changes.append("name to “\(name)”") }
+        if let given {
+            try t.change { s in
+                for (key, _) in settingNumbers {
+                    guard let n = try? given.number(key) else { continue }
+                    changes.append("\(key) from \(s[key] ?? "its default") to \(NSNumber(value: n))")
+                    s[key] = n
+                }
+                for (key, _) in settingLists {
+                    guard let lines = try? given.strings(key) else { continue }
+                    let kept = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    changes.append("\(key) to " + (kept.isEmpty ? "nothing" : kept.map(Masking.body).joined(separator: " ")))
+                    s[key] = kept
+                }
+            }
+        }
+        if let step {
+            guard old.test.steps.indices.contains(step - 1) else {
+                throw MCPToolError(message: old.test.steps.isEmpty ? "\(old.title) has no steps to delete"
+                    : "`delete_step` must be 1 to \(old.test.steps.count)")
+            }
+            var steps = t.json["steps"] as? [Any] ?? []
+            steps.remove(at: step - 1)
+            t.json["steps"] = steps
+            let gone = old.test.steps[step - 1]
+            let what = ([line(gone, step)] + gone.checks.map(line)).joined(separator: "\n")
+            let also = changes.isEmpty ? "" : "\nIt also changes " + changes.joined(separator: ", ") + "."
+            // The whole test as it is and as it would be.
+            if let ask = await confirmations.check(tool: "edit_test", target: old.state + t.state, impact: """
+                This deletes this step of \(old.title), with its screen and checks:
+                \(what)
+                The steps after it then play without it.\(also)
+                """, code: try? args.string("code")) { return ask }
+            changes.append("deleted step \(what)")
+        }
+        try await save(t)
+        return "Changed \(old.title): " + changes.joined(separator: ", ") + "."
+    }
+
+    fileprivate func setVideo(_ args: MCPArguments) async throws -> String {
+        let video = try args.string("video"), url = (try? args.string("url"))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let status = try? args.int("fail_status"), loads = try? args.int("fail_loads")
+        if url != nil, video != "url" { throw MCPToolError(message: "`url` goes with video url only") }
+        try refuseMasked([url].compactMap { $0 })
+        var t = try await test(args)
+        var player: [String: Any] = [:]
+        try t.change { s in
+            player = s["player"] as? [String: Any] ?? [:]
+            player["video"] = video
+            if video != "url" { player["url"] = nil } else if let url { player["url"] = url }
+            if video == "url", player["url"] == nil { throw MCPToolError(message: "Give the address of the video as `url`") }
+            var fail = player["fail"] as? [String: Any]
+            if let status { fail = status == 0 ? nil : (fail ?? [:]).merging(["status": status]) { $1 } }
+            if let loads {
+                guard fail != nil else { throw MCPToolError(message: "`fail_loads` needs `fail_status`, the error that those loads get") }
+                fail?["loads"] = loads == 0 ? nil : loads
+            }
+            player["fail"] = fail
+            // As the page saves a test without a video of its own.
+            s["player"] = video == "app" && fail == nil ? nil : player
+        }
+        try await save(t)
+        let now = try JSONDecoder().decode(PlayerSettings.self, from: JSONSerialization.data(withJSONObject: player))
+        return "\(t.title) now plays \(describe(now)). open_app with `test` shows it."
+    }
+
+    fileprivate func removeCheck(_ args: MCPArguments) async throws -> String {
+        let id = try args.string("check")
+        var t = try await test(args)
+        guard let step = (0...t.test.steps.count).first(where: { t.checks($0).contains { $0.id == id } }),
+              let check = t.checks(step).first(where: { $0.id == id }) else {
+            throw MCPToolError(message: "\(t.title) has no check \(id) — get_test shows them")
+        }
+        let what = "“\(masked(check).describe)” (\(id)) from \(stepName(step)) of \(t.title)"
+        if let ask = await confirmations.check(tool: "remove_check", target: id + t.state, impact: "This removes the check \(what).",
+                                               code: try? args.string("code")) { return ask }
+        t.change(checksOf: step) { $0.removeAll { $0["id"] as? String == id } }
+        try await save(t)
+        return "Removed the check \(what)."
+    }
+
+    fileprivate func duplicateTest(_ args: MCPArguments) async throws -> String {
+        let name = (try? args.string("name"))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name == "" { throw MCPToolError(message: "`name` can't be empty") }
+        let t = try await test(args)
+        let made = try await scout.send("POST", t.path + "/duplicate", body: nil, as: UITestCase.self)
+        var copy = try await saved(made.bundleId, made.id)
+        if let name {
+            copy.json["name"] = name
+            try await save(copy)
+        }
+        return "Copied \(t.title) to “\(name ?? made.name)” (\(made.id)), \(count(made.steps.count, "step"))."
+    }
+
+    fileprivate func deleteTest(_ args: MCPArguments) async throws -> String {
+        let t = try await test(args), checks = (0...t.test.steps.count).reduce(0) { $0 + t.checks($1).count }
+        if let ask = await confirmations.check(tool: "delete_test", target: t.path + t.state, impact: """
+            This deletes \(t.title) of \(t.test.bundleId) for good: \(count(t.test.steps.count, "step")), \(count(checks, "check")), \
+            its recorded screens and answers, and its runs.
+            """, code: try? args.string("code")) { return ask }
+        do { _ = try await scout.data("DELETE", t.path) } catch { throw helped(error) }
+        return "Deleted \(t.title)."
+    }
+
+    // MARK: Files
+
+    private func fullPath(_ path: String) throws -> String {
+        let file = (path as NSString).expandingTildeInPath
+        guard file.hasPrefix("/") else { throw MCPToolError(message: "`file` must be a full path, like /Users/me/Desktop/home.scout") }
+        return file
+    }
+
+    fileprivate func exportTest(_ args: MCPArguments) async throws -> String {
+        let file = try fullPath(args.string("file"))
+        let taken = MCPToolError(message: "\(file) already exists — give another name")
+        guard !FileManager.default.fileExists(atPath: file) else { throw taken }
+        let t = try await test(args), data = try await scout.data("GET", t.path + "/export")
+        do { try data.write(to: URL(fileURLWithPath: file), options: .withoutOverwriting) } catch CocoaError.fileWriteFileExists { throw taken } catch {
+            throw MCPToolError(message: "Couldn't write \(file): \(error.localizedDescription)")
+        }
+        return "Wrote \(t.title) to \(file)."
+    }
+
+    fileprivate func importTest(_ args: MCPArguments) async throws -> String {
+        let file = try fullPath(args.string("file")), mode = try? args.string("mode")
+        let upload = try await scout.upload("/api/tests/import", file: URL(fileURLWithPath: file))
+        guard let p = try? JSONDecoder().decode(ImportPreview.self, from: upload) else {
+            throw MCPToolError(message: "Couldn't read SCOUT's answer about \(file): it may be another version")
+        }
+        let held = "/api/tests/import/\(p.token)"
+        do {
+            let inside = "“\(p.name)” (\(p.testId)) of \(p.bundleId), \(count(p.stepCount, "step")), \(count(p.responseCount, "recorded answer")), "
+                + "from \(p.device), \(p.platform) \(p.osVersion)" + (p.player.map { ", with \(describe($0))" } ?? "")
+                + (p.newerVersion.map { ". It was made by the newer SCOUT \($0), so something may be missing here" } ?? "")
+            if let existing = p.existing {
+                guard let mode else {
+                    throw MCPToolError(message: "\(file) holds \(inside). That test exists already, as “\(existing.name)” — call import_test "
+                        + "again with mode copy to add it next to that one, or replace to put it in its place")
+                }
+                if mode == "replace" {
+                    let old = try await saved(p.bundleId, p.testId)
+                    let content = SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: file))).description
+                    if let ask = await confirmations.check(tool: "import_test", target: content + old.path + old.state, impact: """
+                        This replaces \(old.title), \(count(old.test.steps.count, "step")), with its recorded screens and answers, by what \
+                        \(file) holds: \(inside).
+                        """, code: try? args.string("code")) {
+                        _ = try? await scout.data("DELETE", held)
+                        return ask
+                    }
+                }
+            }
+            let made = try await scout.send("POST", held, body: ["mode": p.existing == nil ? "new" : mode], as: UITestCase.self)
+            let done = p.existing != nil && mode == "replace" ? "Replaced the test by" : "Imported"
+            return "\(done) \(inside). It is “\(made.name)” (\(made.id)) now; get_test shows it."
+        } catch {
+            _ = try? await scout.data("DELETE", held)
+            throw helped(error)
+        }
+    }
+
+    // MARK: Recording
+
+    fileprivate func startRecording(_ args: MCPArguments, _ call: MCPCall) async throws -> MCPResult {
+        let deadline = ContinuousClock.now + limit
+        let name = (try? args.string("name"))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let from = try? args.int("from_step"), keepMocks = (try? args.bool("keep_mocks")) ?? false
+        guard (name == nil) != ((try? args.string("test")) == nil), name != "" else {
+            throw MCPToolError(message: "Give either `name`, for a new test, or `test`, to record one again")
+        }
+        if name != nil, from != nil || keepMocks { throw MCPToolError(message: "`from_step` and `keep_mocks` go with `test`, not with `name`") }
+        let old = name == nil ? try await test(args) : nil
+        let sim = try await scout.simulator(try? args.string("simulator"))
+        guard sim.isTV else { throw MCPToolError(message: "Recording works on tvOS only, and \(sim.label) isn't") }
+        var app = old?.test.bundleId ?? (try? args.string("app"))
+        if app == nil { app = try await scout.get("/api/live", as: LiveState.self).bundleId }
+        guard let app else { throw MCPToolError(message: "No app is open — give the app's bundle id as `app`; list_apps shows them") }
+
+        if let old, !old.test.steps.isEmpty {
+            let steps = old.test.steps
+            // Without it SCOUT would open the app from its start and add steps after the last, which only fit there by luck.
+            guard let from, steps.indices.contains(from - 1) else {
+                throw MCPToolError(message: "\(old.title) has \(count(steps.count, "step")): give `from_step`, 1 to \(steps.count), "
+                    + "the first one to record again. For another test give `name`.")
+            }
+            let lost = (from...steps.count).flatMap { [line(steps[$0 - 1], $0)] + steps[$0 - 1].checks.map(line) }
+            if let ask = await confirmations.check(tool: "start_recording", target: "\(sim.udid) \(from) \(keepMocks) " + old.state, impact: """
+                This records \(old.title) again from step \(from). What is pressed then replaces these steps, their screens and checks:
+                \(shorten(lost.joined(separator: "\n"), limit: 5_000))
+                \(keepMocks ? "Its mocked answers stay." : "Their recorded answers go too, also mocked and edited ones; keep_mocks keeps those.")
+                """, code: try? args.string("code")) { return MCPResult(text: ask) }
+        } else if from != nil, let old {
+            throw MCPToolError(message: "\(old.title) has no steps yet — leave out `from_step`")
+        }
+        let fromStep = from.flatMap { old?.test.steps[$0 - 1].id }
+        let title = old?.test.name ?? name!
+        try await opening.begin(app, "\(app) on \(sim.label) to record “\(title)”") { [self] in
+            do {
+                let live = try await scout.get("/api/live", as: LiveState.self)
+                // The recording opens the app again by itself, but only an open session can press.
+                if !(live.status == .ready && live.udid == sim.udid && live.bundleId == app) {
+                    try await scout.openLive(LiveStartRequest(udid: sim.udid, bundleId: app), poll: poll)
+                }
+                var made: UITestCase?
+                if let name {
+                    made = try await scout.send("POST", "/api/tests", body: ["name": name, "bundleId": app, "udid": sim.udid], as: UITestCase.self)
+                }
+                let id = made?.id ?? old!.test.id
+                let notes: String
+                do { notes = try await record(app, sim, id, from: from, fromStep: fromStep, keepMocks: keepMocks) } catch {
+                    if made != nil {
+                        // In a task of its own, as this one may be cancelled.
+                        await Task { [scout] in _ = try? await scout.data("DELETE", "/api/tests/\(app)/\(id)") }.value
+                    }
+                    throw error
+                }
+                return .init(text: "Recording “\(title)” (\(id)) of \(app) on \(sim.label)\(notes) Every press is a step now: call press, "
+                    + "then stop_recording at the end. A person can watch at \(page).", hasScreen: true)
+            } catch { throw helped(error) }
+        }
+        return try await screen(until: deadline, call)
+    }
+
+    /// Starts SCOUT's recording and returns how it began.
+    private func record(_ app: String, _ sim: Simulator, _ id: String, from: Int?, fromStep: String?, keepMocks: Bool) async throws -> String {
+        struct Start: Encodable { var udid, bundleId, testId: String; var fromStepId: String?; var keepMocks: Bool }
+        struct LeadFailed: Decodable { var leadFailed: String; var from: Int }
+        let start = Start(udid: sim.udid, bundleId: app, testId: id, fromStepId: fromStep, keepMocks: keepMocks)
+        let answer = try await scout.data("POST", "/api/record/start", body: try JSONEncoder().encode(start))
+        guard let from else { return ", from the app's start." }
+        if let failed = try? JSONDecoder().decode(LeadFailed.self, from: answer) {
+            return ". The steps before step \(from) couldn't all be played: \(Masking.body(failed.leadFailed)). So what is pressed now replaces "
+                + "the saved steps from step \(failed.from) on"
+                + (failed.from < from ? ", more than the person agreed to: ask again before the first press. " : ". ")
+                + "To keep the test as it was, call stop_recording before any press."
+        }
+        // SCOUT answers the same when a person stopped it while it played the steps before.
+        if let s = try? await scout.get("/api/live/screen", as: LiveScreen.self), s.recordedSteps == nil {
+            throw MCPToolError(message: "It was stopped before it recorded anything, and the test is as it was — call start_recording to try again")
+        }
+        return ", from step \(from) on."
+    }
+
+    fileprivate func stopRecording() async throws -> String {
+        let t: UITestCase
+        do { t = try await scout.send("POST", "/api/record/stop", body: nil, as: UITestCase.self) } catch { throw helped(error) }
+        guard !t.steps.isEmpty else {
+            return "Stopped. “\(t.name)” (\(t.id)) has no steps, as nothing was pressed. "
+                + "Record it with start_recording and `test`, or call delete_test."
+        }
+        return shorten("Stopped. “\(t.name)” (\(t.id)) has \(count(t.steps.count, "step")):\n" + stepLines(t).joined(separator: "\n")
+            + "\nNow call add_check for what each step must show.")
+    }
+
+    /// An error of the Host with the tool that helps, where it names none.
+    func helped(_ error: Error) -> Error {
+        guard let message = (error as? MCPToolError)?.message else { return error }
+        switch message {
+        case "A test is playing — stop it first": return MCPToolError(message: "A test is playing — wait for it or call stop_run")
+        case "Already recording": return MCPToolError(message: "Already recording — call stop_recording first")
+        case "Not recording": return MCPToolError(message: "Not recording — start_recording starts one")
+        default: return error
+        }
+    }
+}

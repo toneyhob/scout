@@ -262,7 +262,7 @@ actor MCPServer {
 extension MCPTool {
     /// Every tool, in the order an AI client lists them.
     static func all(_ c: ToolContext) -> [MCPTool] {
-        (device(c) + logs(c)).map { $0.telling(noticesOf: c.scout) }
+        (device(c) + logs(c) + tests(c)).map { $0.telling(noticesOf: c.scout) }
     }
 
     /// The same tool; before its next answer it says, once, that a SCOUT of another version is running.

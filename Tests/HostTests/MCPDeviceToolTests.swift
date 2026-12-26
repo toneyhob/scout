@@ -5,7 +5,7 @@ import XCTest
 @testable import Host
 
 /// What a stand-in for SCOUT answers, by "METHOD path"; the last answer to a question repeats.
-private actor Script {
+actor Script {
     struct Answer {
         var status = HTTPResponse.Status.ok, data = Data(), delay = 0.0
         static func json(_ value: any Encodable, delay: Double = 0) -> Answer { Answer(data: try! JSONEncoder().encode(value), delay: delay) }
@@ -573,7 +573,7 @@ final class MCPDeviceToolTests: XCTestCase {
         XCTAssertEqual(sent.set, ["volume": "7", "accessToken": "other"])
         XCTAssertEqual(sent.delete, ["blob"])
         assert(try await text("write_storage", change), has: "Ask the person")
-        XCTAssertEqual(MCPTool.all(context).filter(\.asksFirst).map(\.name), ["write_storage"])
+        XCTAssertEqual(MCPTool.logs(context).filter(\.asksFirst).map(\.name), ["write_storage"])
     }
 
     func testWriteStorageWhenNothingRuns() async throws {
@@ -597,6 +597,8 @@ final class MCPDeviceToolTests: XCTestCase {
         XCTAssertEqual(MCPTool.all(context).map(\.name), [
             "list_simulators", "list_apps", "open_app", "close_app", "get_screen", "screenshot", "press",
             "list_requests", "get_request", "export_har", "list_events", "clear_log", "read_storage", "write_storage",
+            "list_tests", "get_test", "start_recording", "stop_recording", "edit_test", "add_check", "remove_check", "set_video",
+            "duplicate_test", "delete_test", "export_test", "import_test",
         ])
     }
 }
