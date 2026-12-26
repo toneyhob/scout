@@ -146,6 +146,8 @@ actor LiveSession: DriverFactory {
             if t == token {
                 launch = beginLaunch(udid)
                 defer { inFlight[udid]! -= 1 }
+                // What launches did before this one is past; what they do from here on stays in the state.
+                opened(testId: testId)
                 try await launcher.relaunch(udid: udid, bundleId: bundleId, firebaseDebug: firebaseDebug, dataFile: dataFile,
                                             recordBodies: false, player: player, readPlayer: true)
             }
@@ -163,8 +165,7 @@ actor LiveSession: DriverFactory {
             return
         }
         driver = remote
-        state.needsOpen = launch != launches[udid]
-        if !state.needsOpen { state.testId = testId }
+        state.needsOpen = state.needsOpen || launch != launches[udid]
         state.status = .ready
         onChange(state)
         restartIdle()

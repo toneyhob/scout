@@ -536,6 +536,47 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: test.id, needsOpen: true))
     }
 
+    /// They may have opened the app without the test's mocks, or another app, after the session did.
+    func testLaunchThatEndsDuringTheSessionsOwnOpen() async throws {
+        let live = makeLive(), gate = Busy(false), launcher = launcher!, test = try makeTest()
+        launcher.set(onRelaunch: { while gate.ask() { try? await Task.sleep(for: .milliseconds(1)) } })
+        for (app, opened) in [(bundle, true), ("com.example.other", false)] {
+            // Another app's launch has to begin before the session, which it would end.
+            if app == bundle { try await open(live) } else { await live.close()?.value }
+            let launch = try await live.willLaunch(udid: udid, bundleId: app)
+            let calls = launcher.calls
+            gate.set(true)
+            try await live.open(udid: udid, bundleId: bundle, test: test, firebaseDebug: false)
+            try await wait("app opens") { launcher.calls == calls + 1 }
+            await live.launchEnded(launch, opened: opened)
+            gate.set(false)
+            try await wait(live, .ready)
+            var state = await live.state
+            XCTAssertTrue(state.needsOpen, app)
+            await expect(.needsOpen) { try await live.press(.down) }
+            // The next open is the only launch.
+            try await open(live, test: test)
+            state = await live.state
+            XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: test.id))
+        }
+    }
+
+    /// The session opens its app after it, whatever became of it.
+    func testLaunchThatEndsBeforeTheSessionsOwnOpen() async throws {
+        let live = makeLive(), remotes = remotes!, test = try makeTest()
+        for opened in [true, false] {
+            await live.close()?.value
+            remotes.held = true
+            try await live.open(udid: udid, bundleId: bundle, test: test, firebaseDebug: false)
+            let launch = try await live.willLaunch(udid: udid, bundleId: bundle)
+            await live.launchEnded(launch, opened: opened)
+            remotes.held = false
+            try await wait(live, .ready)
+            let state = await live.state
+            XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: test.id))
+        }
+    }
+
     /// The next session opens its app after it, so what it opened doesn't matter.
     func testOpenEndedWhileItOpensLeavesNothing() async throws {
         let live = makeLive(), gate = Busy(true), launcher = launcher!
