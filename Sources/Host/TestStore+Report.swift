@@ -54,10 +54,24 @@ extension TestStore {
         }
     }
 
-    func clearChanges(bundleId: String, testId: String) throws {
+    /// Removes the changes a recording from step 1 undoes. Those of the settings and the opening screen's checks, which
+    /// it leaves as they are, stay in force; so do those of recorded answers with `keepAnswers`.
+    func removeUndoneChanges(bundleId: String, testId: String, keepAnswers: Bool) throws {
         try Self.editLock.withLock {
+            let left = loadChanges(bundleId: bundleId, testId: testId).filter { c in
+                switch c.kind {
+                case .settingChanged, .videoChanged, .mockOn, .mockOff, .ignoreAdded, .ignoreRemoved: return true
+                case .checkAdded, .checkChanged, .checkRemoved: return c.step == 0
+                case .answerEdited, .answerRemoved: return keepAnswers
+                case .stepDeleted, .rerecorded, .screenAccepted: return false
+                }
+            }
             let file = try changesURL(bundleId, testId)
-            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            if !left.isEmpty {
+                try JSONEncoder().encode(left).write(to: file, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
         }
     }
 

@@ -366,7 +366,7 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: try store.baselineURL(bundleId: bundle, testId: t.id, key: key(), stepId: "s2").path))
         do {
-            _ = try await pass().accept(run: out, stepId: "s2")
+            _ = try await pass().accept(run: out, stepId: "s2", by: .page)
             XCTFail("expected noFrame")
         } catch ScreenPassError.noFrame {}
     }
@@ -439,7 +439,7 @@ final class ScreenPassTests: XCTestCase {
         let first = await p.compare(run)
         XCTAssertEqual(first.steps[0].screen?.status, .differs)
 
-        let out = try await p.accept(run: run, stepId: "s1").run
+        let out = try await p.accept(run: run, stepId: "s1", by: .page)
         let r = try XCTUnwrap(out.steps[0].screen)
         XCTAssertEqual(r.status, .match)
         XCTAssertEqual(r.baseline, run.id)
@@ -511,7 +511,7 @@ final class ScreenPassTests: XCTestCase {
         let p = pass()
         let out = await p.compare(run)
         XCTAssertEqual(out.steps[0].screen?.skip, .video)
-        _ = try await p.acceptAll(run: out)
+        _ = try await p.acceptAll(run: out, by: .page)
         XCTAssertEqual(try Data(contentsOf: url), image)
         XCTAssertEqual(store.baselineIndex(bundleId: bundle, testId: t.id, key: key()), index)
     }
@@ -533,12 +533,12 @@ final class ScreenPassTests: XCTestCase {
         let out = await pass().compare(next)
         XCTAssertEqual(out.steps[0].screen?.status, .match)
 
-        _ = try await pass().accept(run: next, stepId: "s1")
+        _ = try await pass().accept(run: next, stepId: "s1", by: .page)
         XCTAssertEqual(baselineRect(t, "s1"), new)
 
         let without = makeRun(t, steps: [played("s1")])
         try play(without, "s1")
-        _ = try await pass().accept(run: without, stepId: "s1")
+        _ = try await pass().accept(run: without, stepId: "s1", by: .page)
         XCTAssertNil(baselineRect(t, "s1"))
     }
 
@@ -579,7 +579,7 @@ final class ScreenPassTests: XCTestCase {
             XCTAssertEqual(loading.steps[0].screen?.status, want, name)
 
             let failed = try await compared(.failed)
-            let accepted = try await pass().accept(run: failed, stepId: "s1").run
+            let accepted = try await pass().accept(run: failed, stepId: "s1", by: .page)
             XCTAssertEqual(accepted.steps[0].screen?.status, .match, name)
             XCTAssertNil(baselineRect(t, "s1"), name)
             let next = try await compared(.failed)
@@ -600,7 +600,7 @@ final class ScreenPassTests: XCTestCase {
         for id in [LaunchScreen.id, "s1", "s2"] { try play(run, id, squares: [square]) }
         for id in [LaunchScreen.id, "s1"] {
             do {
-                _ = try await pass().accept(run: run, stepId: id)
+                _ = try await pass().accept(run: run, stepId: id, by: .page)
                 XCTFail("expected videoFillsScreen for \(id)")
             } catch ScreenPassError.videoFillsScreen {}
         }
@@ -611,7 +611,7 @@ final class ScreenPassTests: XCTestCase {
         // Accept all passes over such a step, whatever result the run holds for it, and takes the others.
         run.steps[0].screen = ScreenResult(status: .differs)
         run.steps[1].screen = ScreenResult(status: .noBaseline)
-        let out = try await pass().acceptAll(run: run).run
+        let out = try await pass().acceptAll(run: run, by: .page)
         XCTAssertEqual(out.steps.map { $0.screen?.status }, [.skipped, .match])
         XCTAssertEqual(try Data(contentsOf: url), image)
     }
@@ -659,15 +659,15 @@ final class ScreenPassTests: XCTestCase {
         try play(run, "s1")
         let p = pass()
         do {
-            _ = try await p.accept(run: run, stepId: "s9")
+            _ = try await p.accept(run: run, stepId: "s9", by: .page)
             XCTFail("expected unknownStep")
         } catch ScreenPassError.unknownStep {}
         do {
-            _ = try await p.accept(run: run, stepId: "s2")
+            _ = try await p.accept(run: run, stepId: "s2", by: .page)
             XCTFail("expected noFrame")
         } catch ScreenPassError.noFrame {}
         do {
-            _ = try await p.accept(run: run, stepId: LaunchScreen.id)
+            _ = try await p.accept(run: run, stepId: LaunchScreen.id, by: .page)
             XCTFail("expected noFrame")
         } catch ScreenPassError.noFrame {}
     }
@@ -684,7 +684,7 @@ final class ScreenPassTests: XCTestCase {
         let compared = await p.compare(run)
         XCTAssertEqual(compared.steps.map { $0.screen?.status }, [.differs, .match, .noBaseline])
 
-        let out = try await p.acceptAll(run: compared).run
+        let out = try await p.acceptAll(run: compared, by: .page)
         XCTAssertEqual(out.steps.map { $0.screen?.status }, [.match, .match, .match])
         XCTAssertEqual(out.steps.map { $0.screen?.baseline }, [run.id, "recording", run.id])
     }
@@ -700,7 +700,7 @@ final class ScreenPassTests: XCTestCase {
         // A step deleted from the test after the run kept its differing result.
         compared.steps[1].screen = ScreenResult(status: .differs)
 
-        let out = try await pass().acceptAll(run: compared).run
+        let out = try await pass().acceptAll(run: compared, by: .page)
         XCTAssertEqual(out.steps[0].screen?.status, .match)
         XCTAssertEqual(out.steps[0].screen?.baseline, run.id)
     }

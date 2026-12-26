@@ -70,18 +70,17 @@ struct ScreenPass: Sendable {
     }
 
     /// Makes the played frame of `stepId` the baseline for the run's device and OS, then compares the run again.
-    /// `accepted` names the screens that became baselines.
-    func accept(run: TestRun, stepId: String) async throws -> (run: TestRun, accepted: [String]) {
+    func accept(run: TestRun, stepId: String, by: ChangeAuthor) async throws -> TestRun {
         let key = comparing.enter(run)
         defer { comparing.leave(key) }
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
-        try copyIn(run, test, stepId: stepId)
-        return (await compare(run), [stepId])
+        try acceptOne(run, test, stepId: stepId, by: by)
+        return await compare(run)
     }
 
     /// Accepts every screen that differs or has no baseline, then compares once. Steps deleted from the test since
     /// the run are left out, and so are screens a video fills.
-    func acceptAll(run: TestRun) async throws -> (run: TestRun, accepted: [String]) {
+    func acceptAll(run: TestRun, by: ChangeAuthor) async throws -> TestRun {
         let key = comparing.enter(run)
         defer { comparing.leave(key) }
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
@@ -90,14 +89,20 @@ struct ScreenPass: Sendable {
         var ids = run.steps.filter { inTest.contains($0.stepId) && ($0.screen.map { wanted.contains($0.status) } ?? false) }
             .map(\.stepId)
         if let s = run.launch?.screen, wanted.contains(s.status) { ids.insert(LaunchScreen.id, at: 0) }
-        var accepted: [String] = []
         for id in ids {
-            do {
-                try copyIn(run, test, stepId: id)
-                accepted.append(id)
-            } catch ScreenPassError.videoFillsScreen {}
+            do { try acceptOne(run, test, stepId: id, by: by) } catch ScreenPassError.videoFillsScreen {}
         }
-        return (await compare(run), accepted)
+        return await compare(run)
+    }
+
+    /// Logs the screen as soon as it is the baseline: comparing takes seconds, and a run started meanwhile keeps the
+    /// list it finds.
+    private func acceptOne(_ run: TestRun, _ test: UITestCase, stepId: String, by: ChangeAuthor) throws {
+        try copyIn(run, test, stepId: stepId)
+        let i = test.steps.firstIndex { $0.id == stepId }
+        let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .screenAccepted, step: i.map { $0 + 1 } ?? 0,
+                                element: i.flatMap { test.steps[$0].target?.label }, run: run.id, weakens: true)
+        try store.addChanges([change], bundleId: run.bundleId, testId: run.testId)
     }
 
     /// Whether the test has a run whose screens are still to be compared, or being compared or accepted now.

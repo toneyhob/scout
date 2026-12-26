@@ -323,7 +323,8 @@ actor Recorder {
             // Failing to log must not lose the recording.
             if !final.steps.isEmpty {
                 if final.keep == 0 {
-                    try? store.clearChanges(bundleId: final.bundleId, testId: final.testId)
+                    // A take-over keeps the launch's recorded answers, edited ones too (`recordedData`).
+                    try? store.removeUndoneChanges(bundleId: final.bundleId, testId: final.testId, keepAnswers: tookOver)
                 } else {
                     let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .rerecorded, step: final.keep + 1,
                                             weakens: replaced.contains { !$0.checks.isEmpty })

@@ -182,6 +182,47 @@ final class ChangeLogTests: XCTestCase {
         XCTAssertEqual(changes(t).map(\.step), [2])
     }
 
+    func testAcceptAllLogsWhatItAcceptedBeforeItFailed() async throws {
+        let t = try makeTest(steps: ["s1", "s2"])
+        let run = await pass().compare(try makeRun(t, ["s1": 0, "s2": 0]))
+        try FileManager.default.removeItem(at: store.runImageURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: "s2"))
+        do {
+            _ = try await acceptScreens(store: store, pass: pass(), queued: false, bundleId: bundle, testId: t.id,
+                                        runId: run.id, stepId: nil, by: .page)
+            XCTFail("expected notFound")
+        } catch let e as HTTPError { XCTAssertEqual(e.status, .notFound) }
+        XCTAssertEqual(changes(t).map(\.step), [1])
+    }
+
+    /// A run may start while the screens are still being compared, and keeps the list it finds.
+    func testAcceptIsLoggedBeforeTheComparisonEnds() async throws {
+        let t = try makeTest()
+        let run = await pass().compare(try makeRun(t, ["s1": 0]))
+        let seen = Seen(), store = store!, bundle = bundle
+        let watching = ScreenPass(store: store, onRun: { _ in
+            await seen.add(store.loadChanges(bundleId: bundle, testId: t.id).map(\.kind))
+        })
+        for stepId in ["s1", nil] {
+            try store.saveRun(run)   // still differs, for accept all
+            _ = try await acceptScreens(store: store, pass: watching, queued: false, bundleId: bundle, testId: t.id,
+                                        runId: run.id, stepId: stepId, by: .page)
+        }
+        let kinds = await seen.kinds
+        XCTAssertEqual(kinds, [[.screenAccepted], [.screenAccepted, .screenAccepted]])
+    }
+
+    func testAcceptOfTheOpeningScreenIsStepZero() async throws {
+        let t = try makeTest()
+        var run = try makeRun(t, [:])
+        run.launch = RunLaunch(screenshot: true, settled: true)
+        try png(store.runImageURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: LaunchScreen.id), 0)
+        try store.saveRun(run)
+        _ = try await acceptScreens(store: store, pass: pass(), queued: false, bundleId: bundle, testId: t.id,
+                                    runId: run.id, stepId: LaunchScreen.id, by: .page)
+        XCTAssertEqual(changes(t).map(\.step), [0])
+        XCTAssertNil(changes(t).first?.element)
+    }
+
     func testFirstBaselineIsNotLogged() async throws {
         let t = try makeTest()
         let run = try makeRun(t, ["s1": 0])
@@ -205,14 +246,6 @@ final class ChangeLogTests: XCTestCase {
     func testNothingToAddWritesNoFile() throws {
         let t = try makeTest()
         try saveTest(t, store: store, by: .page)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file(t).path))
-    }
-
-    func testClear() throws {
-        let t = try makeTest()
-        try store.clearChanges(bundleId: bundle, testId: t.id)
-        try store.addChanges([change("a")], bundleId: bundle, testId: t.id)
-        try store.clearChanges(bundleId: bundle, testId: t.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file(t).path))
     }
 
@@ -322,4 +355,9 @@ final class ChangeLogTests: XCTestCase {
         XCTAssertEqual(try author("MCP2"), .page)
         XCTAssertEqual(try author(nil), .page)
     }
+}
+
+private actor Seen {
+    var kinds: [[TestChange.Kind]] = []
+    func add(_ k: [TestChange.Kind]) { kinds.append(k) }
 }

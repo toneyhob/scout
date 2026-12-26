@@ -293,20 +293,8 @@ func acceptScreens(store: TestStore, pass: ScreenPass, queued: Bool, bundleId: S
     let run = try await storedRun(store, bundleId, testId, runId)
     do {
         return try await mapTestError {
-            let out: (run: TestRun, accepted: [String])
-            if let stepId {
-                out = try await pass.accept(run: run, stepId: stepId)
-            } else {
-                out = try await pass.acceptAll(run: run)
-            }
-            let steps = try store.load(bundleId: bundleId, id: testId).steps
-            let at = Date().timeIntervalSince1970
-            try store.addChanges(out.accepted.map { id in
-                let i = steps.firstIndex { $0.id == id }
-                return TestChange(at: at, by: by, kind: .screenAccepted, step: id == LaunchScreen.id ? 0 : i.map { $0 + 1 },
-                                  element: i.flatMap { steps[$0].target?.label }, run: runId, weakens: true)
-            }, bundleId: bundleId, testId: testId)
-            return out.run
+            if let stepId { return try await pass.accept(run: run, stepId: stepId, by: by) }
+            return try await pass.acceptAll(run: run, by: by)
         }
     } catch ScreenPassError.unknownStep {
         throw HTTPError(.notFound, message: "This step is no longer in the test")

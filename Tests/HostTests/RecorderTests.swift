@@ -942,25 +942,82 @@ final class RecorderTests: XCTestCase {
         return c
     }
 
+    private var changesFile: URL { store.root.appendingPathComponent("tests/\(bundle)/\(test.id)/changes.json") }
+
+    private func change(_ kind: TestChange.Kind, step: Int? = nil, subject: String? = nil) -> TestChange {
+        TestChange(at: 1, by: .page, kind: kind, step: step, subject: subject, weakens: true)
+    }
+
+    /// Changes of what a full recording replaces.
+    private var undone: [TestChange] {
+        [change(.checkAdded, step: 1), change(.checkChanged, step: 2), change(.checkRemoved, step: 1), change(.stepDeleted, step: 2),
+         change(.rerecorded, step: 2), change(.screenAccepted, step: 0), change(.screenAccepted, step: 1)]
+    }
+
     func testFullRecordingClears() async throws {
-        let old = try addChange()
+        let old = undone + [change(.answerEdited), change(.answerRemoved)]
+        try store.addChanges(old, bundleId: bundle, testId: test.id)
         try await startRecording()
         _ = try await recorder.stop()
-        XCTAssertEqual(logged, [old])   // recorded nothing
+        XCTAssertEqual(logged, old)   // recorded nothing
 
         try await startRecording()
         await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
         _ = try await recorder.stop()
         XCTAssertEqual(logged, [])
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: store.root.appendingPathComponent("tests/\(bundle)/\(test.id)/changes.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: changesFile.path))
+    }
+
+    /// The settings and the opening screen's checks survive a full recording, so their changes stay in force.
+    func testFullRecordingKeepsWhatIsStillInForce() async throws {
+        let inForce = [change(.settingChanged, subject: "screenMaxDiffPercent"), change(.videoChanged), change(.mockOn), change(.mockOff),
+                       change(.ignoreAdded), change(.ignoreRemoved), change(.checkAdded, step: 0), change(.checkChanged, step: 0),
+                       change(.checkRemoved, step: 0)]
+        try store.addChanges(zip(inForce, undone).flatMap { [$0, $1] } + inForce.dropFirst(undone.count),
+                             bundleId: bundle, testId: test.id)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        _ = try await recorder.stop()
+        XCTAssertEqual(logged, inForce)
+    }
+
+    /// A re-record from step 1 keeps the opening screen's recorded answers, and so their edits.
+    func testRerecordFromStepOneKeepsAnswerChanges() async throws {
+        try saveSteps(1)
+        let edited = RecordedEntry(id: "d-0000000a", step: nil, method: "GET", url: "https://api.example.com/a", op: nil, vars: nil,
+                                   status: 500, headers: [:], body: "{}", edited: true)
+        try store.saveData(RecordedData(entries: [edited]), bundleId: bundle, testId: test.id)
+        let answers = [change(.answerEdited), change(.answerRemoved)]
+        try store.addChanges(answers + undone, bundleId: bundle, testId: test.id)
+        try await takeOver(keep: 0)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries, [edited])
+        XCTAssertEqual(logged, answers)
+    }
+
+    func testAListThatCannotBeWrittenKeepsTheRecording() async throws {
+        let fm = FileManager.default
+        for keep in [0, 2] {
+            try saveSteps(3)
+            try store.addChanges([change(.mockOn), change(.stepDeleted)], bundleId: bundle, testId: test.id)
+            try fm.setAttributes([.immutable: true], ofItemAtPath: changesFile.path)
+            defer { try? fm.setAttributes([.immutable: false], ofItemAtPath: changesFile.path) }
+            let before = logged
+            try await takeOver(keep: keep)
+            await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+            let saved = try await recorder.stop()
+            XCTAssertEqual(saved.steps.count, keep + 1)
+            XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps, saved.steps)
+            XCTAssertEqual(logged, before)   // the write did fail
+        }
     }
 
     func testRerecordLogs() async throws {
         let check = Check(id: "c-00000001", kind: .noApiErrors)
         // Checks on: a replaced step, then only a kept one.
         for (checked, weakens) in [(3, true), (1, false)] {
-            try store.clearChanges(bundleId: bundle, testId: test.id)
+            try? FileManager.default.removeItem(at: changesFile)
             try saveSteps(4)
             var t = try store.load(bundleId: bundle, id: test.id)
             t.steps[checked].checks = [check]
