@@ -638,7 +638,11 @@ def shows(screen, focus, text=None):
             text in (None, text_of(screen)))
 
 
-def read_screen(focus, text):
+def read_screen(name, focus, text):
+    """For right after the app was opened: the first answer may be early, but then it must not say `settled`."""
+    first = ask("GET", "live/screen")[1]
+    check(name + ": the first screen is `settled` only with its text", isinstance(first, dict) and
+          (not first["settled"] or shows(first, focus, text())), first)
     return wait_for(lambda: ask("GET", "live/screen")[1], lambda s: shows(s, focus, text()), 20)
 
 
@@ -683,7 +687,7 @@ def live_control():
     took["open, with a new driver"] = open_live("live, first open")
     mine = driver()
     check("live: one driver runs", len(mine) == 1, mine)
-    screen = read_screen("again", last_message)
+    screen = read_screen("live, first open", "again", last_message)
     check("live: the screen has the served text, and the focus on `again`", shows(screen, "again", "Message 1"), screen)
     status, data = send("GET", "live/screenshot")
     size = jpeg_size(data)
@@ -707,7 +711,7 @@ def live_control():
     check("live, after a launch from the page: a press is refused", (status, answer) == (409, NEEDS_OPEN) and
           call("GET", "live")["needsOpen"], (status, answer, call("GET", "live")))
     open_live("live, open after the page")
-    screen = read_screen("again", last_message)
+    screen = read_screen("live, open after the page", "again", last_message)
     check("live, open after the page: a press works, with the same driver",
           shows(screen, "again", last_message()) and shows(press("right"), "play") and driver() == mine, (screen, driver()))
 
@@ -715,7 +719,7 @@ def live_control():
     test = create("Recorded live", {"video": "app"})
     status, answer = ask("POST", "record/start", {"udid": UDID, "bundleId": APP, "testId": test["id"]})
     check("live, recording: it starts", status == 204, (status, answer))
-    read_screen("again", last_message)
+    read_screen("live, recording", "again", last_message)
     keys = ["select", "right", "left", "select"]
     screens = [press(key) for key in keys]
     check("live, recording: each press answers the settled screen and the steps so far",
@@ -743,7 +747,7 @@ def live_control():
     recorded = save(recorded)
     asked = Messages.asked
     took["open again, with the open driver"] = open_live("live, mocked", recorded)
-    screen = read_screen("again", lambda: "Error 500")
+    screen = read_screen("live, mocked", "again", lambda: "Error 500")
     check("live, mocked: the screen shows the edited answer", shows(screen, "again", "Error 500"), screen)
     at = time.time()
     status, answer = ask("POST", "record/start", {"udid": UDID, "bundleId": APP, "testId": test["id"],
@@ -787,7 +791,7 @@ def live_control():
     check("live, after a replay: a press is refused", (status, answer) == (409, NEEDS_OPEN) and
           call("GET", "live")["needsOpen"], (status, answer, call("GET", "live")))
     open_live("live, open again")
-    screen = read_screen("again", last_message)
+    screen = read_screen("live, open again", "again", last_message)
     check("live, open again: the app is on the server's answers", shows(screen, "again", "Message %d" % (asked + 1)), screen)
     screen = press("right")
     check("live, open again: a press works, with the same driver", shows(screen, "play") and driver() == mine, (screen, driver()))
