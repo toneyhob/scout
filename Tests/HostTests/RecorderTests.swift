@@ -1428,17 +1428,39 @@ extension RecorderTests {
         await capture("/s", ts: 1.5)
         let path = testFile("data.json").path
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
-        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch {}
+        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch TestStoreError.dataUnreadable {}
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
         XCTAssertNotEqual(try store.load(bundleId: bundle, id: test.id).steps.map(\.id), ["old0"])
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+
+    /// The first recording of a test keeps nothing of its data.
+    func testFirstRecordingReplacesDataItCannotRead() async throws {
+        try Data("{".utf8).write(to: testFile("data.json"))
+        try await startRecording()
+        await capture("/launch", ts: 0.5)
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/s", ts: 1.5)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), ["/launch", "/s"])
+    }
+
+    /// A re-record from step 1 keeps the launch's answers, so it needs the old data.
+    func testReRecordFromStepOneLeavesDataItCannotRead() async throws {
+        try saveSteps(1)
+        let broken = Data("{".utf8)
+        try broken.write(to: testFile("data.json"))
+        try await takeOver(keep: 0)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch TestStoreError.dataUnreadable {}
+        XCTAssertEqual(try Data(contentsOf: testFile("data.json")), broken)
     }
 
     func testKeepMocksLeavesUnreadableAnswersAlone() async throws {
         _ = try await reRecordMockedStep()
         let broken = Data("{".utf8)
         try broken.write(to: testFile("data.json"))
-        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch is DecodingError {}
+        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch TestStoreError.dataUnreadable {}
         XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps.map(\.id), ["old0"])
         XCTAssertEqual(try Data(contentsOf: testFile("data.json")), broken)
     }

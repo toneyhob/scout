@@ -387,7 +387,9 @@ actor Recorder {
             // Without kept mocks the data follows the steps: saved only once the test is, and untouched when nothing
             // was recorded.
             if !final.steps.isEmpty, before == nil {
-                let old = try store.loadData(bundleId: final.bundleId, testId: final.testId)
+                // The first recording of a test keeps nothing of the old data, so it needn't be readable.
+                let old = final.keep == 0 && !tookOver ? RecordedData()
+                    : try store.loadData(bundleId: final.bundleId, testId: final.testId)
                 try store.saveData(recordedData(old: old, test: test, session: final),
                                    bundleId: final.bundleId, testId: final.testId)
             }

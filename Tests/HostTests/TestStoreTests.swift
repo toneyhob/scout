@@ -171,7 +171,9 @@ final class TestStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(bundleId: bundle, id: t.id).name, "Renamed")
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id), data)
-        // The next save removes the answers of the deleted step.
+        // Not served meanwhile; the next save removes them.
+        let served = try JSONDecoder().decode(ServedData.self, from: Data(contentsOf: XCTUnwrap(store.writeServed(t))))
+        XCTAssertEqual(served.entries.count, 1)
         try store.save(t)
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id).entries.map(\.id), ["d-00000001"])
     }

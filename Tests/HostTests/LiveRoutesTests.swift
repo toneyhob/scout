@@ -470,6 +470,9 @@ final class LiveRoutesTests: XCTestCase {
         await expect(.conflict, "No recorded data for the mocked endpoints — record the test again or set them to Real") {
             try keptMocks(test, store: store)
         }
+        try Data("{".utf8).write(to: store.testDir(bundle, test.id).appendingPathComponent("data.json"))
+        await expect(.internalServerError, "Couldn't read the recorded data (data.json)") { try keptMocks(test, store: store) }
+        await expect(.internalServerError, "Couldn't read the recorded data (data.json)") { try await start(makeLive(), testId: test.id) }
         try saveAnswer(test)
         let file = try XCTUnwrap(try keptMocks(test, store: store))
         let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: test.id, keepMocks: true)

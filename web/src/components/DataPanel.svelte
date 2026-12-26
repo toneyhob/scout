@@ -25,9 +25,12 @@
   let entries = $state<DataEntrySummary[]>([])
   /** Endpoints the Host treats as background before the test's overrides. */
   let autoBg = $state<string[]>([])
+  /** The data is in; stays false when it couldn't be loaded. */
   let loaded = $state(false)
   let error = $state('')
   let chosen = $state<RecordedEntry | null>(null)
+  /** The entry picked last: an answer that comes in for another one is late. */
+  let picked = ''
   let status = $state<number | null>(null)
   let body = $state('')
   let saving = $state(false)
@@ -66,10 +69,9 @@
       test = tc
       entries = items
       autoBg = auto
+      loaded = true
     } catch (e) {
       error = message(e)
-    } finally {
-      loaded = true
     }
   }
 
@@ -92,15 +94,17 @@
   const mock = (keys: string[], on: boolean) => saveSettings({ mockEndpoints: setMocked(mocked, keys, on) })
   const setBackground = (key: string, choice: BgChoice) => saveSettings({ backgroundOverrides: setBgChoice(overrides, key, choice) })
 
-  async function choose(e: DataEntrySummary) {
+  async function choose(id: string) {
+    picked = id
     error = ''
     try {
-      const full = await api.tests.dataEntry(bundleId, testId, e.id)
+      const full = await api.tests.dataEntry(bundleId, testId, id)
+      if (picked !== id) return
       chosen = full
       status = full.status
       body = prettyJson(full.body).text
-    } catch (err) {
-      error = message(err)
+    } catch (e) {
+      if (picked === id) error = message(e)
     }
   }
 
@@ -124,16 +128,17 @@
   }
 
   async function restore() {
-    if (!chosen) return
+    if (!chosen || !window.confirm(t('uitests.dataConfirmRestore'))) return
     saving = true
     error = ''
     try {
       const id = chosen.id
+      picked = id
       await api.tests.restoreEntry(bundleId, testId, id)
+      // The old edit must not stay in the editor, whatever fails next. Another entry picked meanwhile stays open.
+      if (chosen?.id === id) chosen = null
+      if (picked === id) await choose(id)
       entries = await api.tests.data(bundleId, testId)
-      const e = entries.find((e) => e.id === id)
-      if (e) await choose(e)
-      else chosen = null
       onchange()
     } catch (e) {
       error = message(e)
@@ -188,7 +193,7 @@
                   {@const bgKey = keyOf(e)}
                   <li class="item">
                     <button class="row" class:selected={chosen?.id === e.id} aria-current={chosen?.id === e.id ? 'true' : undefined}
-                            onclick={() => choose(e)}>
+                            onclick={() => choose(e.id)}>
                       <span class="pill mono {methodTone(e.method)}">{e.method}</span>
                       <span class="name mono" title={e.host + e.path}>{entryTitle(e)}</span>
                       <span class="pill mono {statusTone(e.status)}">{e.status}</span>

@@ -1029,6 +1029,12 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(run.status, .error)
         XCTAssertEqual(run.error, "No recorded data for the mocked endpoints — record the test again or set them to Real")
         XCTAssertEqual(launcher.calls, 0)
+
+        try Data("{".utf8).write(to: store.testDir(test.bundleId, test.id).appendingPathComponent("data.json"))
+        let unreadable = await play(test, driver: FakeDriver(), launcher: launcher)
+        XCTAssertEqual(unreadable.status, .error)
+        XCTAssertEqual(unreadable.error, "Couldn't read the recorded data (data.json)")
+        XCTAssertEqual(launcher.calls, 0)
     }
 
     func testDataMissesOnlyForMockedEndpoints() async throws {

@@ -1,7 +1,11 @@
 import Foundation
 import UITest
 
-enum TestStoreError: Error { case notFound, invalidId }
+enum TestStoreError: Error {
+    case notFound, invalidId
+    /// The test has a `data.json`, but it can't be read.
+    case dataUnreadable
+}
 
 /// Where a baseline screen came from: "recording" or the id of the run that was accepted.
 struct BaselineInfo: Codable, Equatable {
@@ -115,13 +119,17 @@ struct TestStore: Sendable {
         if data.entries.count != before { try saveData(data, bundleId: t.bundleId, testId: t.id) }
     }
 
-    /// The test's recorded responses; none when it has no `data.json`. Throws when there is one that can't be read: taken
-    /// for empty, the next write would replace it.
+    /// The test's recorded responses; none when it has no `data.json`. Throws `.dataUnreadable` when there is one that can't
+    /// be read: taken for empty, the next write would replace it.
     func loadData(bundleId: String, testId: String) throws -> RecordedData {
         let file = try testDir(bundleId, testId).appendingPathComponent("data.json")
-        let data: Data
-        do { data = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return RecordedData() }
-        return try JSONDecoder().decode(RecordedData.self, from: data)
+        do {
+            return try JSONDecoder().decode(RecordedData.self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return RecordedData()
+        } catch {
+            throw TestStoreError.dataUnreadable
+        }
     }
 
     func saveData(_ d: RecordedData, bundleId: String, testId: String) throws {
@@ -131,8 +139,12 @@ struct TestStore: Sendable {
     }
 
     /// Writes what the probe answers from in a launch with mocked endpoints; nil (and no file) when none of them has data.
+    /// `t` is the whole test, also when only some of its steps are played.
     func writeServed(_ t: UITestCase) throws -> URL? {
-        let data = try loadData(bundleId: t.bundleId, testId: t.id)
+        var data = try loadData(bundleId: t.bundleId, testId: t.id)
+        // `save` leaves the answers of deleted steps in data it can't read at the time.
+        let steps = Set(t.steps.map(\.id))
+        data.entries.removeAll { e in e.step.map { !steps.contains($0) } ?? false }
         let s = t.settings ?? TestSettings()
         let served = ServedData.make(from: data, excludeHosts: s.dataExcludeHosts, volatileParams: s.volatileParams,
                                      mocked: Set(s.mockEndpoints))

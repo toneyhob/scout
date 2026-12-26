@@ -208,6 +208,8 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
         throw HTTPError(.notFound, message: "Couldn't find this test")
     } catch TestStoreError.invalidId {
         throw HTTPError(.badRequest, message: "Invalid id")
+    } catch TestStoreError.dataUnreadable {
+        throw HTTPError(.internalServerError, message: Runner.dataNotRead)
     } catch RecorderError.alreadyRecording {
         throw HTTPError(.conflict, message: "Already recording")
     } catch RecorderError.appDidNotConnect {
@@ -281,6 +283,7 @@ func restoreEntry(store: TestStore, bundleId: String, testId: String, entryId: S
                   checkIdle: (String, String) async throws -> Void) async throws {
     try await checkIdle(bundleId, testId)
     try changeAnswer(store: store, bundleId: bundleId, testId: testId, entryId: entryId, by: by) { e in
+        guard e.edited else { throw HTTPError(.conflict, message: "This answer is the recorded one already") }
         guard let original = e.original else {
             throw HTTPError(.conflict, message: "This answer was changed before SCOUT kept originals")
         }

@@ -36,7 +36,7 @@ func startLive(_ r: LiveStartRequest, live: LiveSession, store: TestStore, runti
         do {
             try await live.open(udid: r.udid, bundleId: r.bundleId, test: test, firebaseDebug: r.firebaseDebug ?? false)
         } catch where !(error is LiveError) {
-            throw HTTPError(.internalServerError, message: Runner.dataNotWritten)
+            throw HTTPError(.internalServerError, message: Runner.servedMessage(error))
         }
         return await live.state
     }
@@ -123,7 +123,7 @@ func keptMocks(_ test: UITestCase, store: TestStore) throws -> URL? {
     guard test.settings?.mockEndpoints.isEmpty == false else { return nil }
     let file: URL?
     do { file = try store.writeServed(test) } catch {
-        throw HTTPError(.internalServerError, message: Runner.dataNotWritten)
+        throw HTTPError(.internalServerError, message: Runner.servedMessage(error))
     }
     guard let file else { throw HTTPError(.conflict, message: Runner.noMockData) }
     return file

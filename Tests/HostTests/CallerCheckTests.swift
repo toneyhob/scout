@@ -225,7 +225,22 @@ final class CallerCheckTests: XCTestCase {
         let again = try await call("POST", "\(data)/d-00000001/restore")
         XCTAssertEqual(again.status, 409)
         XCTAssertEqual((again.json?["error"] as? [String: Any])?["message"] as? String,
-                       "This answer was changed before SCOUT kept originals")
+                       "This answer is the recorded one already")
+    }
+
+    func testDataThatCannotBeReadSaysSo() async throws {
+        let store = TestStore(root: root.appendingPathComponent("tests")), bundle = "com.example.app"
+        let test = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        try Data("{".utf8).write(to: store.testDir(bundle, test.id).appendingPathComponent("data.json"))
+        let data = "tests/\(bundle)/\(test.id)/data"
+        for (method, path, body) in [("GET", data, nil), ("GET", "\(data)/d-00000001", nil), ("DELETE", "\(data)/d-00000001", nil),
+                                     ("PUT", "\(data)/d-00000001", #"{"status":500,"body":"new"}"#),
+                                     ("POST", "\(data)/d-00000001/restore", nil)] {
+            let answer = try await call(method, path, body)
+            XCTAssertEqual(answer.status, 500, "\(method) \(path)")
+            XCTAssertEqual((answer.json?["error"] as? [String: Any])?["message"] as? String,
+                           "Couldn't read the recorded data (data.json)", "\(method) \(path)")
+        }
     }
 
     /// A refused upgrade is answered 400: the WebSocket library drops the status SCOUT refused it with.

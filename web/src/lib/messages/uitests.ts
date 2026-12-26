@@ -162,6 +162,7 @@ export const uitests = {
   'uitests.setReset': { en: 'Restore defaults', th: 'คืนค่าเริ่มต้น' },
   'uitests.dataInvalidJson': { en: "The body isn't valid JSON — save anyway?", th: 'body ไม่ใช่ JSON ที่ถูกต้อง — บันทึกต่อไหม' },
   'uitests.dataConfirmRemove': { en: 'Delete this entry? The request will call the real API instead', th: 'ลบรายการนี้? คำขอนี้จะไปเรียก API จริงแทน' },
+  'uitests.dataConfirmRestore': { en: 'Restore the recorded answer? Your edited answer is lost.', th: 'คืนค่าที่อัดไว้ไหม คำตอบที่แก้ไว้จะหายไป' },
   'uitests.dataPanelLabel': { en: 'API data of {name}', th: 'ข้อมูล API ของ {name}' },
   'uitests.dataPanelTitle': { en: 'API data · {name}', th: 'ข้อมูล API · {name}' },
   'uitests.dataEmpty': { en: 'No recorded data yet — record the test to capture API data', th: 'ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test เพื่อเก็บข้อมูล API' },

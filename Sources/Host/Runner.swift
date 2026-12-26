@@ -331,7 +331,7 @@ actor Runner {
             do {
                 dataFile = try store.writeServed(test)
             } catch {
-                return finish(&run, .error, error: Self.dataNotWritten, save: save, onUpdate: onUpdate)
+                return finish(&run, .error, error: Self.servedMessage(error), save: save, onUpdate: onUpdate)
             }
             // Playing on the real API while endpoints are set to mock would hide that the data is gone.
             guard dataFile != nil else {
@@ -917,8 +917,14 @@ actor Runner {
         return run
     }
 
-    static let dataNotWritten = "Couldn't write the recorded data"
+    static let dataNotRead = "Couldn't read the recorded data (data.json)"
     static let noMockData = "No recorded data for the mocked endpoints — record the test again or set them to Real"
+
+    /// Why `writeServed` failed.
+    static func servedMessage(_ error: Error) -> String {
+        if case TestStoreError.dataUnreadable = error { return dataNotRead }
+        return "Couldn't write the recorded data"
+    }
 
     static func launchMessage(_ error: Error) -> String {
         switch error {

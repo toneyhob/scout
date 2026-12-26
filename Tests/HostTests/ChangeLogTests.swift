@@ -211,7 +211,7 @@ final class ChangeLogTests: XCTestCase {
         let refused = "This answer was changed before SCOUT kept originals"
         let t = try makeTest()
         try addEntry(t)
-        try await assertRestoreRefused(t, refused)
+        try await assertRestoreRefused(t, "This answer is the recorded one already")
         var data = try store.loadData(bundleId: bundle, testId: t.id)
         data.entries[0].edited = true
         try store.saveData(data, bundleId: bundle, testId: t.id)
