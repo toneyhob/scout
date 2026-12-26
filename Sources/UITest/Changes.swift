@@ -16,6 +16,8 @@ public struct TestChange: Codable, Sendable, Equatable {
     public var kind: Kind
     /// 1-based at the time of the change; 0 = opening screen.
     public var step: Int?
+    /// screenAccepted: the step's id, which stays when its number changes.
+    public var stepId: String?
     /// Label of the step's element.
     public var element: String?
     /// Endpoint, ignored address, or a `TestSettings` key such as "stepTimeout".
@@ -28,11 +30,19 @@ public struct TestChange: Codable, Sendable, Equatable {
     /// Whether the change can hide a failure.
     public var weakens: Bool
 
-    public init(at: Double, by: ChangeAuthor, kind: Kind, step: Int? = nil, element: String? = nil,
+    public init(at: Double, by: ChangeAuthor, kind: Kind, step: Int? = nil, stepId: String? = nil, element: String? = nil,
                 subject: String? = nil, from: String? = nil, to: String? = nil, run: String? = nil, weakens: Bool) {
-        self.at = at; self.by = by; self.kind = kind; self.step = step; self.element = element
+        self.at = at; self.by = by; self.kind = kind; self.step = step; self.stepId = stepId; self.element = element
         self.subject = subject; self.from = from; self.to = to; self.run = run; self.weakens = weakens
     }
+}
+
+/// An entry of a stored list of changes.
+public struct StoredChange: Decodable, Sendable {
+    /// Nil when this version can't read it: a newer SCOUT wrote it.
+    public var change: TestChange?
+
+    public init(from decoder: Decoder) throws { change = try? TestChange(from: decoder) }
 }
 
 public enum TestChanges {

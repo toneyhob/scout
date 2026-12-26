@@ -23,10 +23,13 @@ struct ScreenPass: Sendable {
     }
 
     /// Sets `screen` on the launch and each step that has a played frame, clears `screensPending`, saves and reports the run.
+    /// A step no longer in the test keeps the result it has, or none: its baseline is gone.
     func compare(_ run: TestRun) async -> TestRun {
         let key = comparing.enter(run)
         defer { comparing.leave(key) }
         var run = run
+        // Read before the screens too: a recording that ends meanwhile takes accepted screens off the list.
+        var listed = store.loadChanges(bundleId: run.bundleId, testId: run.testId)
         if let test = try? store.load(bundleId: run.bundleId, id: run.testId) {
             let ctx = context(run, test)
             if var launch = run.launch {
@@ -40,15 +43,9 @@ struct ScreenPass: Sendable {
             let order = test.steps.map(\.id)
             for i in run.steps.indices {
                 let s = run.steps[i]
-                let before: [Check]
-                let previousId: String?
-                if let at = order.firstIndex(of: s.stepId) {
-                    before = at == 0 ? test.launchChecks : test.steps[at - 1].checks
-                    previousId = at == 0 ? LaunchScreen.id : order[at - 1]
-                } else {
-                    before = []
-                    previousId = nil
-                }
+                guard let at = order.firstIndex(of: s.stepId) else { continue }
+                let before = at == 0 ? test.launchChecks : test.steps[at - 1].checks
+                let previousId = at == 0 ? LaunchScreen.id : order[at - 1]
                 run.steps[i].screen = screen(s.stepId, run: run, ctx: ctx, frame: s.screenshot, copied: s.frameCopied,
                                              videoRect: s.videoRect, player: s.player?.status,
                                              settled: s.frameSettled ?? s.settled, requests: s.requests,
@@ -56,9 +53,23 @@ struct ScreenPass: Sendable {
             }
         }
         run.screensPending = false
+        listed += store.loadChanges(bundleId: run.bundleId, testId: run.testId)
+        keepAcceptances(run, listed)
         try? store.saveRun(run)
         await onRun(run)
         return run
+    }
+
+    /// Keeps in the run's played test the accepted screens its results rest on: a re-record or a replacing import
+    /// takes them off the test's list, `listed`.
+    private func keepAcceptances(_ run: TestRun, _ listed: [TestChange]) {
+        TestStore.editLock.withLock {
+            guard let played = store.loadPlayed(bundleId: run.bundleId, testId: run.testId, runId: run.id) else { return }
+            let kept = played.changes + played.accepted
+            let new = run.screenResults.compactMap { ReportModel.acceptance(of: $0, in: kept + listed) }
+                .filter { !kept.contains($0) }
+            try? store.addAccepted(new, bundleId: run.bundleId, testId: run.testId, runId: run.id)
+        }
     }
 
     /// Compares every stored run left with `screensPending`, except those `skip` names. Returns the compared runs.
@@ -101,13 +112,10 @@ struct ScreenPass: Sendable {
         try copyIn(run, test, stepId: stepId)
         let i = test.steps.firstIndex { $0.id == stepId }
         let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .screenAccepted, step: i.map { $0 + 1 } ?? 0,
-                                element: i.flatMap { test.steps[$0].target?.label }, run: run.id, weakens: true)
+                                stepId: stepId, element: i.flatMap { test.steps[$0].target?.label }, run: run.id, weakens: true)
         try TestStore.editLock.withLock {
             try store.addChanges([change], bundleId: run.bundleId, testId: run.testId)
-            if var played = store.loadPlayed(bundleId: run.bundleId, testId: run.testId, runId: run.id) {
-                played.changes.append(change)
-                try? store.savePlayed(played, runId: run.id)
-            }
+            try? store.addAccepted([change], bundleId: run.bundleId, testId: run.testId, runId: run.id)
         }
     }
 

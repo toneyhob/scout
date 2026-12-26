@@ -243,6 +243,24 @@ final class ChangeLogTests: XCTestCase {
         XCTAssertEqual(changes(t).map(\.kind), [.checkRemoved])
     }
 
+    /// A newer SCOUT may log what this one can't read. That entry is skipped, and still there after an edit.
+    func testUnreadableEntryIsSkippedAndKept() throws {
+        let t = try makeTest()
+        let one = change("one"), two = change("two")
+        let known = try JSONEncoder().encode(one)
+        let later = #"{"at":2.5,"by":"page","kind":"later","weakens":true,"extra":{"a":[1,null,false]}}"#
+        try Data("[\(later),\(String(decoding: known, as: UTF8.self)),null,7]".utf8).write(to: file(t))
+        XCTAssertEqual(changes(t), [one])
+
+        try store.addChanges([two], bundleId: bundle, testId: t.id)
+        XCTAssertEqual(changes(t), [one, two])
+        try store.removeUndoneChanges(bundleId: bundle, testId: t.id, keepAnswers: false)
+        XCTAssertEqual(changes(t), [one, two])
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file(t))) as? [Any])
+        XCTAssertEqual(stored.count, 5)
+        XCTAssertEqual(stored[0] as? NSDictionary, try JSONSerialization.jsonObject(with: Data(later.utf8)) as? NSDictionary)
+    }
+
     func testNothingToAddWritesNoFile() throws {
         let t = try makeTest()
         try saveTest(t, store: store, by: .page)

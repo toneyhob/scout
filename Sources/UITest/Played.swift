@@ -18,9 +18,13 @@ public struct PlayedTest: Codable, Sendable, Equatable {
     public var appVersion: String?
     /// What changed in the test, oldest first.
     public var changes: [TestChange]
+    /// Screens accepted since, on this run or on another one whose screens this run was then compared with.
+    public var accepted: [TestChange]
 
-    public init(test: UITestCase, mocked: [MockedAnswer], appVersion: String?, changes: [TestChange] = []) {
+    public init(test: UITestCase, mocked: [MockedAnswer], appVersion: String?, changes: [TestChange] = [],
+                accepted: [TestChange] = []) {
         self.test = test; self.mocked = mocked; self.appVersion = appVersion; self.changes = changes
+        self.accepted = accepted
     }
 
     public init(from decoder: Decoder) throws {
@@ -28,6 +32,7 @@ public struct PlayedTest: Codable, Sendable, Equatable {
         test = try c.decode(UITestCase.self, forKey: .test)
         mocked = try c.decode([MockedAnswer].self, forKey: .mocked)
         appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion)
-        changes = try c.decodeIfPresent([TestChange].self, forKey: .changes) ?? []
+        changes = (try c.decodeIfPresent([StoredChange].self, forKey: .changes) ?? []).compactMap(\.change)
+        accepted = (try c.decodeIfPresent([StoredChange].self, forKey: .accepted) ?? []).compactMap(\.change)
     }
 }

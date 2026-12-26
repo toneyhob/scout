@@ -421,4 +421,15 @@ final class ChangesTests: XCTestCase {
                                 changes: [change(.stepDeleted, weakens: true, step: 1)])
         XCTAssertEqual(try JSONDecoder().decode(PlayedTest.self, from: JSONEncoder().encode(played)), played)
     }
+
+    /// A newer SCOUT may have written the run.
+    func testPlayedTestSkipsAChangeItCannotRead() throws {
+        let known = change(.stepDeleted, weakens: true, step: 1)
+        let played = PlayedTest(test: test(), mocked: [], appVersion: nil, changes: [known])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(played)) as? [String: Any])
+        let list = try XCTUnwrap(object["changes"] as? [Any])
+        object["changes"] = [["at": 1, "by": "page", "kind": "later", "weakens": true] as [String: Any]] + list
+        let stored = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertEqual(try JSONDecoder().decode(PlayedTest.self, from: stored), played)
+    }
 }

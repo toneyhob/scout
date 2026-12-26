@@ -50,6 +50,10 @@ final class ReportModelTests: XCTestCase {
         TestChange(at: 1, by: .page, kind: kind, subject: subject, run: run, weakens: weakens)
     }
 
+    private func accepted(_ stepId: String, step: Int, run: String) -> TestChange {
+        TestChange(at: 1, by: .page, kind: .screenAccepted, step: step, stepId: stepId, run: run, weakens: true)
+    }
+
     private func log(_ changes: [TestChange], _ t: UITestCase) throws {
         try store.addChanges(changes, bundleId: bundle, testId: t.id)
     }
@@ -99,17 +103,18 @@ final class ReportModelTests: XCTestCase {
 
     func testChangesOfThisRunAreAdded() throws {
         let t = try makeTest()
-        let run = makeRun(t)
+        let result = { (id: String) in RunStep(stepId: id, screen: ScreenResult(status: .match, baseline: "r-00000001")) }
+        let run = makeRun(t, steps: [result("a"), result("b")])
         let before = change("before")
         // Already in the played list, and of this run.
-        let listed = change("listed", .screenAccepted, run: run.id, weakens: true)
+        let listed = accepted("a", step: 1, run: run.id)
         try log([before, listed], t)
         try play(t, run)
-        let accepted = change("accepted", .screenAccepted, run: run.id, weakens: true)
-        try log([change("other run", .screenAccepted, run: "r-00000002", weakens: true), accepted, change("later")], t)
+        let later = accepted("b", step: 2, run: run.id)
+        try log([accepted("b", step: 2, run: "r-00000002"), later, change("later")], t)
 
         let r = try report(run)
-        XCTAssertEqual(r.changes, [before, listed, accepted])
+        XCTAssertEqual(r.changes, [before, listed, later])
         XCTAssertEqual(r.weakened, 2)
     }
 

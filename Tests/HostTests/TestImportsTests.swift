@@ -239,6 +239,16 @@ final class TestImportsTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: dir(b, copy.id).appendingPathComponent("changes.json").path))
     }
 
+    func testOneUnreadableChangeDoesNotLoseTheListInAnExport() async throws {
+        let t = try make()
+        try a.addChanges([change("theirs")], bundleId: bundle, testId: t.id)
+        let file = dir(a, t.id).appendingPathComponent("changes.json")
+        let list = try String(contentsOf: file, encoding: .utf8)
+        try write(a, t.id, "changes.json", #"[{"at":1,"by":"page","kind":"later","weakens":true},"# + list.dropFirst())
+        let copy = try imports.confirm(token: try await upload(try await export(t)).token, mode: .copy)
+        XCTAssertEqual(b.loadChanges(bundleId: bundle, testId: copy.id), [change("theirs")])
+    }
+
     func testReplaceWithoutALocalTestInstallsIt() async throws {
         let t = try make()
         let out = try imports.confirm(token: try await upload(try await export(t)).token, mode: .replace)

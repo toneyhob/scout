@@ -77,7 +77,7 @@ struct TestArchive: Sendable {
                 guard attributes[.type] as? FileAttributeType == .typeRegular else { continue }
                 // The test works without a list it can't read, but an import would refuse it.
                 if entry == "changes.json",
-                   (try? JSONDecoder().decode([TestChange].self, from: Data(contentsOf: from))) == nil { continue }
+                   (try? JSONDecoder().decode([StoredChange].self, from: Data(contentsOf: from))) == nil { continue }
                 try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
                 // Clones on APFS and keeps the modification date.
                 try fm.copyItem(at: from, to: to)
@@ -252,7 +252,7 @@ struct TestArchive: Sendable {
                 if entry == "launch.json" || entry.hasPrefix("steps/") {
                     _ = try decode(StepScreen.self, entry)
                 } else if entry == "changes.json" {
-                    _ = try decode([TestChange].self, entry)
+                    _ = try decode([StoredChange].self, entry)
                 } else if entry.hasPrefix("baselines/") {
                     if name == "baselines.json" {
                         _ = try decode([String: BaselineInfo].self, entry)

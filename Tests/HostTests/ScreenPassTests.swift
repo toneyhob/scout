@@ -739,6 +739,140 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
+    /// A stored run of `t` with its played test and a square on each screen.
+    private func storeRun(_ t: UITestCase, squares: [String: CGRect]) throws -> TestRun {
+        let run = makeRun(t, steps: t.steps.map { played($0.id) })
+        for (id, square) in squares { try play(run, id, squares: [square]) }
+        try store.saveRun(run)
+        try store.savePlayed(store.played(t, appVersion: nil), runId: run.id)
+        return run
+    }
+
+    private func report(_ run: TestRun) throws -> ReportTest { try ReportModel.test(store: store, run: run) }
+
+    /// Accepting a screen on one run makes another run's screen match, so that run's report must say so.
+    func testReportListsAScreenAcceptedOnAnotherRun() async throws {
+        let t = try makeTest(steps: ["s1", "s2"])
+        for id in ["s1", "s2"] { try record(t, id, settled: true) }
+        let p = pass()
+        var a = await p.compare(try storeRun(t, squares: ["s1": square, "s2": square]))
+        var b = await p.compare(try storeRun(t, squares: ["s1": square, "s2": square]))
+        XCTAssertEqual(a.steps.map(\.screen?.status), [.differs, .differs])
+        b = try await p.accept(run: b, stepId: "s1", by: .ai)
+        XCTAssertEqual(try report(a).changes, [], "a was not compared with it yet")
+
+        a = try await p.accept(run: a, stepId: "s2", by: .page)
+        XCTAssertEqual(a.steps.map(\.screen?.status), [.match, .match])
+        let listed = store.loadChanges(bundleId: bundle, testId: t.id)
+        XCTAssertEqual(try report(a).changes, listed)
+        XCTAssertEqual(try report(a).changes.map(\.run), [b.id, a.id])
+        XCTAssertEqual(try report(a).weakened, 2)
+        XCTAssertEqual(try report(b).changes.map(\.run), [b.id])
+
+        a = await p.compare(await p.compare(a))
+        XCTAssertEqual(try report(a).changes, listed)
+        try store.removeUndoneChanges(bundleId: bundle, testId: t.id, keepAnswers: false)
+        XCTAssertEqual(try report(a).changes, listed)
+        a = await p.compare(a)
+        XCTAssertEqual(try report(a).changes, listed)
+    }
+
+    func testReportLeavesOutAnAcceptanceItsResultsDoNotRestOn() async throws {
+        let t = try makeTest(steps: ["s1", "s2"])
+        for id in ["s1", "s2"] { try record(t, id, settled: true) }
+        let p = pass(), other = CGRect(x: 300, y: 200, width: 20, height: 20)
+        var a = try await p.accept(run: try storeRun(t, squares: ["s1": square, "s2": square]), stepId: "s1", by: .page)
+        XCTAssertEqual(try report(a).changes.map(\.run), [a.id])
+
+        // The baseline of step 1 comes from b now, and that of step 2 from b only after a was compared.
+        let b = try await p.accept(run: try storeRun(t, squares: ["s1": other, "s2": square]), stepId: "s1", by: .page)
+        a = await p.compare(a)
+        _ = try await p.accept(run: b, stepId: "s2", by: .page)
+        XCTAssertEqual(a.steps.map(\.screen?.status), [.differs, .differs])
+        XCTAssertEqual(try report(a).changes.map(\.run), [b.id])
+        XCTAssertEqual(try report(a).changes.map(\.step), [1])
+    }
+
+    /// The step has another number by the time it is accepted; the report counts the steps that were played.
+    func testReportFindsAnAcceptanceAfterAnEarlierStepWasDeleted() async throws {
+        var t = try makeTest(steps: ["s1", "s2", "s3"])
+        for id in ["s1", "s2", "s3"] { try record(t, id, settled: true) }
+        let p = pass()
+        let squares = ["s1": square, "s2": square, "s3": square]
+        var a = await p.compare(try storeRun(t, squares: squares))
+        let b = await p.compare(try storeRun(t, squares: squares))
+        t.steps.removeFirst()
+        try store.save(t)
+        _ = try await p.accept(run: b, stepId: "s2", by: .page)
+        XCTAssertEqual(store.loadChanges(bundleId: bundle, testId: t.id).map(\.step), [1])
+
+        a = await p.compare(a)
+        XCTAssertEqual(a.steps.map(\.screen?.status), [.differs, .match, .differs])
+        XCTAssertEqual(try report(a).changes.map(\.step), [2])
+    }
+
+    func testReportOfAnOldRunListsAScreenAcceptedOnAnotherRun() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        let a = makeRun(t, steps: [played("s1")])
+        try play(a, "s1", squares: [square])
+        try store.saveRun(a)
+        let b = try await pass().accept(run: try storeRun(t, squares: ["s1": square]), stepId: "s1", by: .page)
+        let out = await pass().compare(a)
+        XCTAssertEqual(out.steps[0].screen?.status, .match)
+        XCTAssertTrue(try report(out).mayHaveChanged)
+        XCTAssertEqual(try report(out).changes.map(\.run), [b.id])
+    }
+
+    /// A newer SCOUT may have written the run.
+    func testAcceptKeepsWhatItCannotReadInThePlayedTest() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        let run = try storeRun(t, squares: ["s1": square])
+        let file = try store.runDir(bundle, t.id, run.id).appendingPathComponent("test.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        object["changes"] = [["at": 1, "by": "page", "kind": "later", "weakens": true]]
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
+
+        let out = try await pass().accept(run: run, stepId: "s1", by: .page)
+        XCTAssertFalse(try report(out).mayHaveChanged)
+        XCTAssertEqual(try report(out).changes.map(\.kind), [.screenAccepted])
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("\"later\""))
+    }
+
+    // MARK: - Steps deleted since the run
+
+    func testStepDeletedSinceTheRunKeepsItsResult() async throws {
+        var t = try makeTest(steps: ["s1", "s2"])
+        for id in ["s1", "s2"] { try record(t, id, settled: true) }
+        let run = await pass().compare(try storeRun(t, squares: ["s1": square, "s2": square]))
+        let before = try XCTUnwrap(run.steps[1].screen)
+        XCTAssertEqual(before.status, .differs)
+        t.steps.removeLast()
+        try store.save(t)
+
+        let out = try await pass().accept(run: run, stepId: "s1", by: .page)
+        XCTAssertEqual(out.steps[0].screen?.status, .match)
+        XCTAssertEqual(out.steps[1].screen, before)
+        let overlay = try store.runOverlayURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: "s2")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: overlay.path))
+        XCTAssertEqual(try report(out).screensDiffer, 1)
+    }
+
+    /// Its baseline is gone with it, so nothing can be said of the screen.
+    func testStepDeletedBeforeTheFirstComparisonGetsNoResult() async throws {
+        var t = try makeTest(steps: ["s1", "s2"])
+        for id in ["s1", "s2"] { try record(t, id, settled: true) }
+        let run = try storeRun(t, squares: ["s1": square, "s2": square])
+        t.steps.removeLast()
+        try store.save(t)
+
+        let out = await pass().compare(run)
+        XCTAssertFalse(out.screensPending)
+        XCTAssertEqual(out.steps.map(\.screen?.status), [.differs, nil])
+        XCTAssertEqual(try report(out).screensDiffer, 1)
+    }
+
     func testBusyWhilePendingOrComparing() async throws {
         let t = try makeTest(steps: ["s1"])
         let other = try makeTest(steps: ["s1"])
