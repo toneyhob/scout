@@ -59,7 +59,7 @@ case "run", "serve":
     opt.exitWithStdin = args.contains("--exit-with-stdin")
     try await Server.run(opt)
 case "mcp":
-    await MCPServer.serve(version: version)
+    await MCPServer.serve(port: Int(option("--port") ?? "") ?? 7420, version: version)
 case "snapcheck" where args.count >= 2:
     try Snapshot.check(udid: args[1], runs: Int(option("--runs") ?? "") ?? 3, outDir: option("--out") ?? "build/snap")
 case "diff" where args.count >= 3:

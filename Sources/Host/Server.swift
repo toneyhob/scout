@@ -36,7 +36,7 @@ struct ServerOptions {
     }
 }
 
-struct Items<T: Codable & Sendable>: ResponseEncodable {
+struct Items<T: Codable & Sendable>: Codable, ResponseEncodable {
     var items: [T]
 }
 
@@ -47,7 +47,7 @@ struct VersionInfo: Codable, Sendable, ResponseEncodable {
 }
 
 /// The running queue; `run` is written as null when nothing is playing.
-struct RunNow: Encodable, ResponseEncodable {
+struct RunNow: Codable, ResponseEncodable {
     var run: RunProgress?
 
     private enum CodingKeys: String, CodingKey { case run }
@@ -58,7 +58,7 @@ struct RunNow: Encodable, ResponseEncodable {
     }
 }
 
-struct LaunchRequest: Decodable {
+struct LaunchRequest: Codable {
     var udid: String
     var bundleId: String?
     var appPath: String?
@@ -90,7 +90,7 @@ struct LaunchResult: ResponseEncodable {
     var pid: Int?
 }
 
-struct AppStatus: ResponseEncodable {
+struct AppStatus: Codable, ResponseEncodable {
     var booted: Bool
     var running: Bool
     var pid: Int?
@@ -98,8 +98,8 @@ struct AppStatus: ResponseEncodable {
 }
 
 struct ProbeCommandRequest: Decodable { var udid: String; var bundleId: String; var type: String? }
-struct ClearRequest: Decodable { var udid: String? }
-struct HARRequest: Decodable { var ids: [Int]; var mask: Bool? }
+struct ClearRequest: Codable { var udid: String? }
+struct HARRequest: Codable { var ids: [Int]; var mask: Bool? }
 
 struct CreateTestRequest: Decodable { var name: String; var bundleId: String; var udid: String }
 struct RecordStartRequest: Decodable {

@@ -259,18 +259,48 @@ actor MCPServer {
     }
 }
 
+extension MCPTool {
+    /// Every tool, in the order an AI client lists them.
+    static func all(_ c: ToolContext) -> [MCPTool] {
+        (device(c) + logs(c)).map { $0.telling(noticesOf: c.scout) }
+    }
+
+    /// The same tool; before its next answer it says, once, that a SCOUT of another version is running.
+    private func telling(noticesOf scout: ScoutClient) -> MCPTool {
+        var tool = self
+        tool.run = { [run] arguments, call in
+            @Sendable func told(_ text: String) async -> String {
+                // Nobody reads the answer of a cancelled call.
+                guard !Task.isCancelled, let notice = await scout.takeNotice() else { return text }
+                return notice + "\n\n" + text
+            }
+            do {
+                var result = try await run(arguments, call)
+                result.text = await told(result.text)
+                return result
+            } catch let error as MCPToolError {
+                throw MCPToolError(message: await told(error.message))
+            }
+        }
+        return tool
+    }
+}
+
 extension MCPServer {
-    /// `scout mcp`: serves the process's own stdin and stdout until the client closes them.
-    static func serve(version: String) async {
+    /// `scout mcp`: serves the process's own stdin and stdout until the client closes them, with the SCOUT on `port`.
+    static func serve(port: Int, version: String) async {
         // Only this server gets the real stdout; a stray print goes to stderr instead of between the messages.
         let out = FileHandle(fileDescriptor: dup(STDOUT_FILENO))
         dup2(STDERR_FILENO, STDOUT_FILENO)
         _ = fcntl(out.fileDescriptor, F_SETNOSIGPIPE, 1)
-        let server = MCPServer(tools: [], instructions: "SCOUT inspects and tests tvOS and iOS apps in the Simulator.",
+        let scout = ScoutClient(port: port, version: version)
+        let server = MCPServer(tools: MCPTool.all(ToolContext(scout: scout)),
+                               instructions: "SCOUT inspects and tests tvOS and iOS apps in the Simulator.",
                                version: version) { line in
             // The client is gone, so there is nobody left to work for.
             do { try out.write(contentsOf: line) } catch { exit(0) }
         }
         await server.run(input: .standardInput)
+        await scout.shutdown()
     }
 }

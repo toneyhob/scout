@@ -5,8 +5,8 @@ import UITest
 
 /// The HTTP side of `LiveSession`.
 
-struct LiveStartRequest: Decodable { var udid: String; var bundleId: String; var testId: String?; var firebaseDebug: Bool? }
-struct LivePressRequest: Decodable { var key: String }
+struct LiveStartRequest: Codable { var udid: String; var bundleId: String; var testId: String?; var firebaseDebug: Bool? }
+struct LivePressRequest: Codable { var key: String }
 
 /// Maps the session's errors to HTTP answers.
 func mapLiveError<T>(_ body: () async throws -> T) async throws -> T {

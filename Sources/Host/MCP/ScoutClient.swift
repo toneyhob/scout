@@ -11,7 +11,7 @@ actor ScoutClient {
     private let requestTimeout: Double
     private static let startTimeout = Duration.seconds(20)
 
-    private let port: Int
+    nonisolated let port: Int
     private let version: String
     private let launch: @Sendable (Int) throws -> ScoutProcess
     private let log: URL
