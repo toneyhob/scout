@@ -157,11 +157,14 @@ struct DataEntrySummary: Codable, Sendable {
     var status: Int
     var edited: Bool
     var size: Int
+    /// The recorded answer behind the edit was kept.
+    var canRestore: Bool
 
     init(_ e: RecordedEntry) {
         let c = URLComponents(string: e.url)
         id = e.id; step = e.step; method = e.method; host = c?.host ?? ""; path = c?.path ?? ""
         op = e.op; status = e.status; edited = e.edited; size = e.body.utf8.count
+        canRestore = e.original != nil
     }
 }
 struct EntryEditRequest: Decodable { var status: Int; var body: String }
@@ -261,21 +264,47 @@ private func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
     return i
 }
 
-/// Saves an edited answer. The log names its endpoint and statuses, never its body.
+/// Saves an edited answer, and keeps the recorded one behind the first edit.
 func editEntry(store: TestStore, bundleId: String, testId: String, entryId: String, edit: EntryEditRequest,
                by: ChangeAuthor) throws {
+    try changeAnswer(store: store, bundleId: bundleId, testId: testId, entryId: entryId, by: by) { e in
+        // What an entry edited before SCOUT kept originals holds is not the recorded answer.
+        if !e.edited { e.original = .init(status: e.status, body: e.body) }
+        e.status = edit.status
+        e.body = edit.body
+        e.edited = true
+    }
+}
+
+/// Puts the recorded answer back.
+func restoreEntry(store: TestStore, bundleId: String, testId: String, entryId: String, by: ChangeAuthor,
+                  checkIdle: (String, String) async throws -> Void) async throws {
+    try await checkIdle(bundleId, testId)
+    try changeAnswer(store: store, bundleId: bundleId, testId: testId, entryId: entryId, by: by) { e in
+        guard let original = e.original else {
+            throw HTTPError(.conflict, message: "This answer was changed before SCOUT kept originals")
+        }
+        e.status = original.status
+        e.body = original.body
+        e.edited = false
+        e.original = nil
+    }
+}
+
+/// The log names the answer's endpoint and statuses, never its body.
+private func changeAnswer(store: TestStore, bundleId: String, testId: String, entryId: String, by: ChangeAuthor,
+                          _ apply: (inout RecordedEntry) throws -> Void) throws {
     try TestStore.editLock.withLock {
         var data = try store.loadData(bundleId: bundleId, testId: testId)
         let i = try entryIndex(data, entryId)
         let old = data.entries[i]
-        data.entries[i].status = edit.status
-        data.entries[i].body = edit.body
-        data.entries[i].edited = true
+        try apply(&data.entries[i])
+        let new = data.entries[i]
         try store.saveData(data, bundleId: bundleId, testId: testId)
-        guard old.status != edit.status || old.body != edit.body else { return }
+        guard old.status != new.status || old.body != new.body else { return }
         let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .answerEdited,
                                 subject: Endpoint.key(method: old.method, url: old.url, op: old.op),
-                                from: String(old.status), to: String(edit.status), weakens: false)
+                                from: String(old.status), to: String(new.status), weakens: false)
         try store.addChanges([change], bundleId: bundleId, testId: testId)
     }
 }
@@ -715,6 +744,15 @@ enum Server {
             let entryId = try ctx.parameters.require("entryId")
             try await mapTestError {
                 try editEntry(store: store, bundleId: bundleId, testId: id, entryId: entryId, edit: edit, by: changeAuthor(req))
+            }
+            return HTTPResponse.Status.noContent
+        }
+        api.post("tests/:bundleId/:id/data/:entryId/restore") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let entryId = try ctx.parameters.require("entryId")
+            try await mapTestError {
+                try await restoreEntry(store: store, bundleId: bundleId, testId: id, entryId: entryId, by: changeAuthor(req),
+                                       checkIdle: checkDataIdle)
             }
             return HTTPResponse.Status.noContent
         }

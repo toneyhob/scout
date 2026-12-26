@@ -4,7 +4,7 @@ import { endpointKey, endpointsOf, isExcludedHost, setMocked } from '../src/lib/
 import type { DataEntrySummary } from '../src/lib/types.ts'
 
 const entry = (id: string, path: string, op: string | null = null): DataEntrySummary => ({
-  id, step: null, method: op ? 'POST' : 'GET', host: 'api.example.com', path, op, status: 200, edited: false, size: 0,
+  id, step: null, method: op ? 'POST' : 'GET', host: 'api.example.com', path, op, status: 200, edited: false, size: 0, canRestore: false,
 })
 
 test('endpointKey', () => {

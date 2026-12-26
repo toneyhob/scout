@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
-  import { bgChoice, entryTitle, groupEntries, isBackground, methodTone, prettyJson, setBgChoice, statusTone, type BgChoice } from '../lib/ui'
+  import { bgChoice, canRestore, entryTitle, groupEntries, isBackground, methodTone, prettyJson, setBgChoice, statusTone, type BgChoice } from '../lib/ui'
   import { endpointKey, endpointsOf, isExcludedHost, setMocked } from '../lib/endpoint'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { DataEntrySummary, RecordedEntry, TestSettings, UITestCase } from '../lib/types'
@@ -123,6 +123,25 @@
     }
   }
 
+  async function restore() {
+    if (!chosen) return
+    saving = true
+    error = ''
+    try {
+      const id = chosen.id
+      await api.tests.restoreEntry(bundleId, testId, id)
+      entries = await api.tests.data(bundleId, testId)
+      const e = entries.find((e) => e.id === id)
+      if (e) await choose(e)
+      else chosen = null
+      onchange()
+    } catch (e) {
+      error = message(e)
+    } finally {
+      saving = false
+    }
+  }
+
   async function remove() {
     if (!chosen || !window.confirm(t('uitests.dataConfirmRemove'))) return
     saving = true
@@ -218,6 +237,9 @@
             </label>
             <div class="btns">
               <button class="btn sm primary" onclick={save} disabled={locked || saving || !validStatus}>{t('uitests.dataSave')}</button>
+              {#if canRestore(entries, chosen.id)}
+                <button class="btn sm" onclick={restore} disabled={locked || saving}>{t('uitests.dataRestore')}</button>
+              {/if}
               <button class="btn sm" onclick={remove} disabled={locked || saving}>{t('uitests.dataDelete')}</button>
             </div>
           {:else}

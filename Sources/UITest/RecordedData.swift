@@ -2,6 +2,14 @@ import Foundation
 
 /// One API response recorded with a test (`data.json`). `step == nil` means the app's launch.
 public struct RecordedEntry: Codable, Sendable, Equatable {
+    /// The answer as it was recorded.
+    public struct Original: Codable, Sendable, Equatable {
+        public var status: Int
+        public var body: String
+
+        public init(status: Int, body: String) { self.status = status; self.body = body }
+    }
+
     public var id: String
     public var step: String?
     public var method: String
@@ -13,6 +21,8 @@ public struct RecordedEntry: Codable, Sendable, Equatable {
     public var headers: [String: String]
     public var body: String
     public var edited: Bool
+    /// Kept by the first edit; nil when not edited, or edited before SCOUT kept it. Only `status` and `body` are served.
+    public var original: Original?
 
     public init(id: String, step: String?, method: String, url: String, op: String?, vars: String?,
                 status: Int, headers: [String: String], body: String, edited: Bool) {

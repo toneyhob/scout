@@ -323,6 +323,8 @@ export interface DataEntrySummary {
   edited: boolean
   /** Body length in bytes. */
   size: number
+  /** The recorded answer behind the edit was kept. */
+  canRestore: boolean
 }
 
 export interface RecordedEntry {

@@ -167,6 +167,7 @@ export const uitests = {
   'uitests.dataEmpty': { en: 'No recorded data yet — record the test to capture API data', th: 'ยังไม่มีข้อมูลที่บันทึกไว้ — อัด test เพื่อเก็บข้อมูล API' },
   'uitests.dataEdited': { en: 'Edited', th: 'แก้แล้ว' },
   'uitests.dataSave': { en: 'Save', th: 'บันทึก' },
+  'uitests.dataRestore': { en: 'Restore recorded answer', th: 'คืนค่าที่อัดไว้' },
   'uitests.dataPick': { en: 'Select an entry on the left to view or edit its response', th: 'เลือกรายการทางซ้ายเพื่อดูหรือแก้ response' },
   'uitests.dataDelete': { en: 'Delete this response', th: 'ลบ response นี้' },
   'uitests.mockSwitchFor': { en: 'Mock {key}', th: 'Mock {key}' },

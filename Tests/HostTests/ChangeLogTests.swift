@@ -144,6 +144,92 @@ final class ChangeLogTests: XCTestCase {
         for secret in ["body", "secret", "header"] { XCTAssertFalse(text.contains(secret), secret) }
     }
 
+    // MARK: - The recorded answer behind an edit
+
+    private func entry(_ t: UITestCase) throws -> RecordedEntry {
+        try XCTUnwrap(store.loadData(bundleId: bundle, testId: t.id).entries.first)
+    }
+
+    private func restore(_ t: UITestCase, checkIdle: (String, String) async throws -> Void = { _, _ in }) async throws {
+        try await restoreEntry(store: store, bundleId: bundle, testId: t.id, entryId: "d-0000000a", by: .ai, checkIdle: checkIdle)
+    }
+
+    private func assertRestoreRefused(_ t: UITestCase, _ message: String, line: UInt = #line,
+                                      checkIdle: (String, String) async throws -> Void = { _, _ in }) async throws {
+        let before = try entry(t), logged = changes(t)
+        do {
+            try await restore(t, checkIdle: checkIdle)
+            XCTFail("expected a conflict", line: line)
+        } catch let e as HTTPError {
+            XCTAssertEqual(e.status, .conflict, line: line)
+            XCTAssertEqual(e.body, message, line: line)
+        }
+        XCTAssertEqual(try entry(t), before, line: line)
+        XCTAssertEqual(changes(t), logged, line: line)
+    }
+
+    func testFirstEditKeepsOriginal() throws {
+        let t = try makeTest()
+        try addEntry(t)
+        XCTAssertNil(try entry(t).original)
+        XCTAssertFalse(DataEntrySummary(try entry(t)).canRestore)
+        try edit(t, 500, "new")
+        XCTAssertEqual(try entry(t).original, .init(status: 200, body: "old"))
+        XCTAssertTrue(DataEntrySummary(try entry(t)).canRestore)
+    }
+
+    func testSecondEditKeepsFirstOriginal() throws {
+        let t = try makeTest()
+        try addEntry(t)
+        try edit(t, 500, "new")
+        try edit(t, 404, "newer")
+        XCTAssertEqual(try entry(t).status, 404)
+        XCTAssertEqual(try entry(t).original, .init(status: 200, body: "old"))
+    }
+
+    func testRestore() async throws {
+        let t = try makeTest()
+        try addEntry(t)
+        let recorded = try entry(t)
+        try edit(t, 500, "new")
+        try edit(t, 404, "newer")
+        try await restore(t)
+        XCTAssertEqual(try entry(t), recorded)
+        let logged = changes(t)
+        XCTAssertEqual(logged.map(\.kind), [.answerEdited, .answerEdited, .answerEdited])
+        XCTAssertEqual(logged.last?.subject, "GET api.example.com/home")
+        XCTAssertEqual(logged.last?.from, "404")
+        XCTAssertEqual(logged.last?.to, "200")
+        XCTAssertEqual(logged.last?.by, .ai)
+        // Edited again, it can be put back again.
+        try edit(t, 500, "new")
+        XCTAssertEqual(try entry(t).original, .init(status: 200, body: "old"))
+    }
+
+    /// Also after another edit: that one would keep an edited answer as the recorded one.
+    func testRestoreWithoutOriginal() async throws {
+        let refused = "This answer was changed before SCOUT kept originals"
+        let t = try makeTest()
+        try addEntry(t)
+        try await assertRestoreRefused(t, refused)
+        var data = try store.loadData(bundleId: bundle, testId: t.id)
+        data.entries[0].edited = true
+        try store.saveData(data, bundleId: bundle, testId: t.id)
+        try await assertRestoreRefused(t, refused)
+        try edit(t, 500, "new")
+        XCTAssertFalse(DataEntrySummary(try entry(t)).canRestore)
+        try await assertRestoreRefused(t, refused)
+    }
+
+    func testRestoreRefusedWhileQueued() async throws {
+        let t = try makeTest(), playing = "A test is playing — stop it first", bundle = bundle
+        try addEntry(t)
+        try edit(t, 500, "new")
+        try await assertRestoreRefused(t, playing) {
+            if $0 == bundle, $1 == t.id { throw HTTPError(.conflict, message: playing) }
+        }
+    }
+
     func testEntryErrorsLogNothing() throws {
         let t = try makeTest()
         try addEntry(t)

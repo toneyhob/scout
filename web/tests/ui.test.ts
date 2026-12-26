@@ -18,6 +18,7 @@ import {
   NODE_GROUPS,
   groupEntries,
   entryTitle,
+  canRestore,
   prettyJson,
   restoredSettings,
   mergedSettings,
@@ -224,7 +225,7 @@ test('nodeGroup', () => {
 })
 
 const entry = (id: string, step: string | null, op: string | null = null): DataEntrySummary => ({
-  id, step, method: 'GET', host: 'a.com', path: '/x', op, status: 200, edited: false, size: 0,
+  id, step, method: 'GET', host: 'a.com', path: '/x', op, status: 200, edited: false, size: 0, canRestore: false,
 })
 
 test('groupEntries', () => {
@@ -238,6 +239,12 @@ test('entryTitle', () => {
   assert.equal(entryTitle(entry('1', null, 'Home')), 'Home')
   assert.equal(entryTitle(entry('1', null)), 'a.com/x')
   assert.equal(entryTitle(entry('1', null, '')), 'a.com/x')
+})
+
+test('canRestore: only a chosen entry whose recorded answer was kept', () => {
+  const kept = { ...entry('2', null), edited: true, canRestore: true }
+  const entries = [entry('1', null), kept, { ...entry('3', null), edited: true }]
+  assert.deepEqual(['1', '2', '3', '4', undefined].map((id) => canRestore(entries, id)), [false, true, false, false, false])
 })
 
 test('prettyJson', () => {

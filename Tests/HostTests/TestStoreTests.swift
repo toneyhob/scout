@@ -181,7 +181,9 @@ final class TestStoreTests: XCTestCase {
         let img = try store.stepImageURL(bundleId: bundle, testId: t.id, stepId: "s1")
         try FileManager.default.createDirectory(at: img.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([1]).write(to: img)
-        try store.saveData(RecordedData(entries: [entry("d-00000001", step: "s1")]), bundleId: bundle, testId: t.id)
+        var data = RecordedData(entries: [entry("d-00000001", step: "s1")])
+        data.entries[0].original = .init(status: 404, body: "recorded")
+        try store.saveData(data, bundleId: bundle, testId: t.id)
         try store.saveRun(TestRun(id: store.newRunId(), testId: t.id, bundleId: bundle, udid: "U", device: "d", osVersion: "1",
                                   startedAt: 1, status: .passed, steps: []))
         let copy = try store.duplicate(bundleId: bundle, id: t.id)
@@ -189,7 +191,7 @@ final class TestStoreTests: XCTestCase {
         XCTAssertEqual(copy.name, "Home (copy)")
         XCTAssertEqual(copy.steps.map(\.id), ["s1"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: try store.stepImageURL(bundleId: bundle, testId: copy.id, stepId: "s1").path))
-        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: copy.id).entries.count, 1)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: copy.id), data)
         XCTAssertTrue(try store.listRuns(bundleId: bundle, testId: copy.id).isEmpty)
         XCTAssertEqual(try store.duplicate(bundleId: bundle, id: t.id).name, "Home (copy 2)")
     }

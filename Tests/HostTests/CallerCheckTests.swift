@@ -203,6 +203,31 @@ final class CallerCheckTests: XCTestCase {
         }
     }
 
+    func testRestoreAnswer() async throws {
+        let store = TestStore(root: root.appendingPathComponent("tests")), bundle = "com.example.app"
+        let test = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        let entry = RecordedEntry(id: "d-00000001", step: nil, method: "GET", url: "https://example.com/x", op: nil, vars: nil,
+                                  status: 200, headers: [:], body: "old", edited: false)
+        try store.saveData(RecordedData(entries: [entry]), bundleId: bundle, testId: test.id)
+        let data = "tests/\(bundle)/\(test.id)/data"
+        func canRestore() async throws -> Bool? {
+            (try await call("GET", data).json?["items"] as? [[String: Any]])?.first?["canRestore"] as? Bool
+        }
+        let saved = try await call("PUT", "\(data)/d-00000001", #"{"status":500,"body":"new"}"#)
+        XCTAssertEqual(saved.status, 204)
+        var restorable = try await canRestore()
+        XCTAssertEqual(restorable, true)
+        let restored = try await call("POST", "\(data)/d-00000001/restore")
+        XCTAssertEqual(restored.status, 204)
+        restorable = try await canRestore()
+        XCTAssertEqual(restorable, false)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries, [entry])
+        let again = try await call("POST", "\(data)/d-00000001/restore")
+        XCTAssertEqual(again.status, 409)
+        XCTAssertEqual((again.json?["error"] as? [String: Any])?["message"] as? String,
+                       "This answer was changed before SCOUT kept originals")
+    }
+
     /// A refused upgrade is answered 400: the WebSocket library drops the status SCOUT refused it with.
     func testWebSockets() throws {
         let own = "127.0.0.1:\(port)"

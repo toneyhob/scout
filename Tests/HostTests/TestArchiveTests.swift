@@ -90,6 +90,22 @@ final class TestArchiveTests: XCTestCase {
         XCTAssertEqual(m.exportedAt, Date().timeIntervalSince1970, accuracy: 60)
     }
 
+    /// The format stays 1: an older SCOUT skips the field.
+    func testExportKeepsOriginal() async throws {
+        let t = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
+        var entry = RecordedEntry(id: "d-00000001", step: nil, method: "GET", url: "https://api.example.com/a", op: nil, vars: nil,
+                                  status: 500, headers: [:], body: "new", edited: true)
+        entry.original = .init(status: 200, body: "old")
+        let data = RecordedData(entries: [entry])
+        try store.saveData(data, bundleId: bundle, testId: t.id)
+        let file = try await store.export(bundleId: bundle, id: t.id, scoutVersion: "0.4.2")
+        let content = root.appendingPathComponent("in/test")
+        let unpacked = try await TestArchive.unpack(file, into: content, scoutVersion: "0.4.2")
+        XCTAssertEqual(unpacked.manifest.format, 1)
+        let copy = try store.install(content, mode: .copy)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: copy.id), data)
+    }
+
     private func setModified(_ url: URL, _ at: Double) throws {
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: at)], ofItemAtPath: url.path)
     }

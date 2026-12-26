@@ -142,6 +142,27 @@ final class RecordedDataTests: XCTestCase {
         XCTAssertEqual(served.entries.count, 3)
     }
 
+    // MARK: The recorded answer behind an edit
+
+    private let oldFile = #"{"schema":1,"entries":[{"id":"d-1","method":"GET","url":"https://api.example.com/a","status":500,"headers":{},"body":"x","edited":true}]}"#
+
+    func testOldDataFileLoads() throws {
+        let data = try JSONDecoder().decode(RecordedData.self, from: Data(oldFile.utf8))
+        XCTAssertEqual(data.entries.map(\.edited), [true])
+        XCTAssertNil(data.entries[0].original)
+        // Nor is it written, so the file stays as an older SCOUT knows it.
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(data), as: UTF8.self).contains("original"))
+    }
+
+    func testOriginalIsNeverServed() throws {
+        var e = entry("d-1", step: nil, url: "https://api.example.com/a", status: 500)
+        e.original = .init(status: 200, body: "recorded")
+        let served = ServedData.make(from: RecordedData(entries: [e]), excludeHosts: [], volatileParams: [], mocked: ["GET api.example.com/a"])
+        XCTAssertEqual(served.entries.map(\.status), [500])
+        let text = String(decoding: try JSONEncoder().encode(served), as: UTF8.self)
+        XCTAssertFalse(text.contains("recorded") || text.contains("original"), text)
+    }
+
     // MARK: Merge with mocks on
 
     private let page = "https://api.example.com/page"
@@ -162,6 +183,7 @@ final class RecordedDataTests: XCTestCase {
     func testMockedEntriesSurviveReplacedSteps() {
         var old = edited("d-1", step: "s2", status: 500)
         old.url += "?t=1"
+        old.original = .init(status: 200, body: "recorded")
         let data = mergeMocked([old], served: ["GET " + page: "s9"])
         old.step = "s9"
         XCTAssertEqual(data.entries, [old])

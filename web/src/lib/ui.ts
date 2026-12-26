@@ -210,6 +210,11 @@ export function entryTitle(e: DataEntrySummary): string {
   return e.op || e.host + e.path
 }
 
+/** Whether the entry `id` was edited and its recorded answer kept. */
+export function canRestore(entries: DataEntrySummary[], id: string | undefined): boolean {
+  return entries.some((e) => e.id === id && e.canRestore)
+}
+
 /** Two-space JSON when the text parses, otherwise the text as it is; `ok` says whether it is valid JSON. Only whitespace
  *  outside strings changes: values are never parsed and re-written, so 64-bit ids, `1.0` and escapes stay as recorded. */
 export function prettyJson(text: string): { text: string; ok: boolean } {

@@ -94,6 +94,9 @@ export const api = {
       request<{ auto: string[] }>(`${testPath(bundleId, id)}/background`).then((r) => r.auto),
     saveEntry: (bundleId: string, id: string, entryId: string, edit: { status: number; body: string }) =>
       request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { ...post(edit), method: 'PUT' }),
+    /** Puts the recorded answer back. */
+    restoreEntry: (bundleId: string, id: string, entryId: string) =>
+      request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}/restore`, { method: 'POST' }),
     /** The request goes to the real API from then on. */
     removeEntry: (bundleId: string, id: string, entryId: string) =>
       request<void>(`${testPath(bundleId, id)}/data/${enc(entryId)}`, { method: 'DELETE' }),
