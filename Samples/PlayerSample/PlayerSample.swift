@@ -13,7 +13,8 @@ import UIKit
 /// `header` and `cookie` play a stream that needs one: `Authorization: Bearer sample`, or the cookie `sample=yes`.
 /// `feed` plays nothing until `play` is pressed: it shows the text of the server's answer, `{"text": "…"}`.
 /// A stored `authToken` gives `feed` something to hide: it goes with each question to the server, and an analytics event
-/// tells of each answer. None of it is shown.
+/// tells of each answer. None of it is shown. An answer with `"next": "/…"` makes it ask for that too, and show its text
+/// above the first.
 /// `loader` gives its asset a scheme of its own and loads the playlists itself, as some player SDKs do. It also retries.
 /// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
 @main
@@ -113,6 +114,8 @@ final class PlayerScreen: UIViewController {
         case retryAsset = "retry-asset", retryItem = "retry-item", retryPlayer = "retry-player"
     }
 
+    private struct Message: Decodable { var text: String; var next: String? }
+
     private static let maxRetries = 3
     private static let retryDelay = 1.0
 
@@ -129,6 +132,7 @@ final class PlayerScreen: UIViewController {
     private var retries = 0
     private let errorLabel = UILabel()
     private let messageLabel = UILabel()
+    private let nextLabel = UILabel()
     /// Not `URLSession.shared`: SCOUT doesn't see its requests.
     private let session = URLSession(configuration: .default)
 
@@ -236,16 +240,17 @@ final class PlayerScreen: UIViewController {
     // MARK: Asking
 
     private func openFeed() {
-        messageLabel.accessibilityIdentifier = "message"
-        messageLabel.font = .preferredFont(forTextStyle: .headline)
-        messageLabel.textAlignment = .center
-        messageLabel.frame = CGRect(x: 160, y: 855, width: 1600, height: 60)
+        for (label, id, y) in [(messageLabel, "message", 855.0), (nextLabel, "next", 795.0)] {
+            label.accessibilityIdentifier = id
+            label.font = .preferredFont(forTextStyle: .headline)
+            label.textAlignment = .center
+            label.frame = CGRect(x: 160, y: y, width: 1600, height: 60)
+        }
         view.addSubview(messageLabel)
         ask()
     }
 
     private func ask() {
-        struct Message: Decodable { var text: String }
         let token = UserDefaults.standard.string(forKey: "authToken")
         guard let api = UserDefaults.standard.string(forKey: "api"),
               let url = URL(string: api + "/message" + (token.map { "?api_key=\($0)-query" } ?? "")) else { return }
@@ -257,8 +262,20 @@ final class PlayerScreen: UIViewController {
             let text = status >= 400 ? "Error \(status)" : message?.text ?? error?.localizedDescription ?? "No text"
             DispatchQueue.main.async {
                 self?.messageLabel.text = text
+                if let next = message?.next.flatMap({ URL(string: api + $0) }) { self?.askNext(next) }
                 guard let token else { return }
                 Analytics.logEvent("message_shown", parameters: ["status": status, "user_token": token + "-event"])
+            }
+        }.resume()
+    }
+
+    private func askNext(_ url: URL) {
+        session.dataTask(with: url) { [weak self] data, _, _ in
+            let message = data.flatMap { try? JSONDecoder().decode(Message.self, from: $0) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.nextLabel.text = message?.text ?? "No text"
+                self.view.addSubview(self.nextLabel)
             }
         }.resume()
     }

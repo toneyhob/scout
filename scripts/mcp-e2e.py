@@ -5,7 +5,7 @@ one in `tools/list` that never did fails the script. Started by player-sample.sh
 usage: mcp-e2e.py <udid> <port of that SCOUT> <its --test-root> <folder with the clip> <the scout program> <the sample app>
                   [part]...
 
-The parts, each of which can run alone: start app logs answers checks story again edit runs
+The parts, each of which can run alone: start app logs answers entries background debug checks story again edit runs
 """
 import base64
 import functools
@@ -245,16 +245,25 @@ def places(run):
 
 
 class Web(http.server.SimpleHTTPRequestHandler):
-    """The clip, and the API of the app: /message, and /broken/message, which fails."""
+    """The clip, and the API of the app: /message, and /broken/message, which fails. `next` is what an answer of /message
+    makes the app ask for too: the second part of /message, or /extra."""
     text = "Hello from the server"
+    next_text = "The second part"
+    next = None
     asked = []  # (path, session header)
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if not path.endswith("/message"):
+        is_next = self.path in ["/message?part=2", "/extra"]
+        if not is_next and not path.endswith("/message"):
             return super().do_GET()
         Web.asked.append((self.path, self.headers["X-Session-Id"]))
-        body = json.dumps({"text": Web.text, "accessToken": SECRET + "-json", "list": [{"title": "First"}]}).encode()
+        body = {"text": Web.text, "accessToken": SECRET + "-json", "list": [{"title": "First"}]}
+        if is_next:
+            body = {"text": Web.next_text}
+        elif Web.next:
+            body["next"] = Web.next
+        body = json.dumps(body).encode()
         self.send_response(500 if path.startswith("/broken") else 200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
@@ -624,6 +633,186 @@ def answers_part():
     check("mock_response: recorded turns it on", not answer.failed and saved(test)["settings"]["mockEndpoints"] != [], answer)
 
 
+def entries(test):
+    """The recorded answers in the order that SCOUT gives them."""
+    return api("tests/%s/%s/data" % (APP, test))["items"]
+
+
+def asked_since(count):
+    return [path.split("api_key")[0] for path, _ in Web.asked[count:]]
+
+
+@functools.lru_cache(None)
+def extra_test():
+    """Asks for /message and /extra on its opening screen, and for /message alone in step 1."""
+    feed()
+    Web.text, Web.next_text, Web.next = "Main", "Extra", "/extra"
+    began = opened(call("start_recording", name="Extra", app=APP, simulator=UDID))
+    Web.next = None
+    press("select")
+    call("stop_recording")
+    test = test_id(began)
+    recorded = [(e["path"], not e.get("step")) for e in entries(test)]
+    check("record Extra: /extra belongs to the opening screen only", sorted(recorded) == [("/extra", True), ("/message", False),
+          ("/message", True)], recorded)
+    return test
+
+
+def entries_part():
+    """One answer of several, and deleting them."""
+    feed()
+    Web.text, Web.next_text, Web.next = "The first part", "The second part", "/message?part=2"
+    test = record("Two parts", "select")
+    Web.next = None
+    of_test = {"test": test, "app": APP}
+    first, second = [e["id"] for e in entries(test) if e.get("step")]
+    listed = call("list_responses", **of_test).text.splitlines()
+    lines = [next((l for l in listed if id in l), "") for id in [first, second]]
+    check("list_responses: tells two answers of one step apart by their queries", "part=2" in lines[1] and "part=2" not in lines[0] and
+          "step 1 " in lines[0] and "step 1 " in lines[1], listed)
+    before = {e["id"]: api("tests/%s/%s/data/%s" % (APP, test, e["id"])) for e in entries(test)}
+    change = functools.partial(call, "mock_response", endpoint="/message", action="change", **of_test)
+
+    def now():
+        return {e["id"]: api("tests/%s/%s/data/%s" % (APP, test, e["id"])) for e in entries(test)}
+    refused("mock_response with an entry and a step", change(entry=second, step=0, set={"text": "x"}), "entry", "step")
+    refused("mock_response of an unknown entry", change(entry="d-00000000", set={"text": "x"}), "d-00000000", second)
+    check("mock_response: neither changed anything", now() == before, now())
+    answer = change(entry=second, set={"text": "Changed second"})
+    changed = now()
+    check("mock_response with an entry: only that answer is changed", not answer.failed and second in answer.text and
+          [id for id in before if changed[id] != before[id]] == [second], (answer, changed))
+    feed()
+    asked = len(Web.asked)
+    open_app(test=test)
+    screen = press("select")
+    check("mock_response with an entry: the app shows the changed answer and the unchanged one", "The first part (message)" in screen.text and
+          "Changed second (next)" in screen.text and len(Web.asked) == asked, (asked_since(asked), screen))
+    change(entry=first, set={"text": "Changed first"})
+    answer = call("mock_response", endpoint="/message", action="restore", entry=second, **of_test)
+    check("mock_response: restore of an entry leaves the other edited", not answer.failed and
+          {k: v["edited"] for k, v in now().items() if v["edited"]} == {first: True}, (answer, now()))
+    open_app(test=test)
+    screen = press("select")
+    check("mock_response: the app shows the restored answer, and the other as changed", "Changed first (message)" in screen.text and
+          "The second part (next)" in screen.text and len(Web.asked) == asked, (asked_since(asked), screen))
+
+    # Deleting: /message and /extra are mocked, and /extra has one answer.
+    test = copy(extra_test(), "To delete from")
+    of_test = {"test": test, "app": APP}
+    extra = next(e["id"] for e in entries(test) if e["path"] == "/extra")
+    for endpoint in ["/message", "/extra"]:
+        call("mock_response", endpoint=endpoint, action="recorded", **of_test)
+    call("mock_response", endpoint="/extra", action="change", set={"text": "Edited extra"}, status=203, **of_test)
+    feed()
+    asked = len(Web.asked)
+    screen = open_app(test=test)
+    check("delete_response, before it: the app gets the answer without the server", "Edited extra (next)" in screen.text and
+          len(Web.asked) == asked, (asked_since(asked), screen))
+    refused("delete_response of an unknown answer", call("delete_response", entry="d-00000000", **of_test), "d-00000000", "list_responses")
+    first = call("delete_response", entry=extra, **of_test)
+    check("delete_response: the question names what is lost", all(w in first.text for w in [extra, "/extra", "opening screen", "203",
+          "edited", "last answer"]), first)
+    old = re.search(r'code "([0-9a-f]{8})"', first.text)
+    call("mock_response", endpoint="/extra", action="change", set={"text": "Edited again"}, **of_test)
+    third = call("delete_response", entry=extra, code=old and old[1], **of_test)
+    check("delete_response: the code is refused after a change in between", old and old[1] not in third.text and "code" in third.text and
+          extra in [e["id"] for e in entries(test)], third)
+    ask_first("delete_response", lambda: entries(test), lambda: [e["path"] for e in entries(test)] == ["/message", "/message"],
+              entry=extra, **of_test)
+    listed = call("list_responses", **of_test)
+    check("delete_response: list_responses doesn't have it", extra not in listed.text and "/extra" not in listed.text, listed)
+    Web.next_text = "Extra from the server"
+    asked = len(Web.asked)
+    screen = open_app(test=test)
+    check("delete_response: the app asks the server for it again, and only for it", "Extra from the server (next)" in screen.text and
+          asked_since(asked) == ["/extra"], (asked_since(asked), screen))
+
+    test = copy(feed_test(), "Without answers")
+    of_test = {"test": test, "app": APP}
+    call("mock_response", endpoint="/message", action="recorded", **of_test)
+    for left in [1, 0]:
+        id = entries(test)[0]["id"]
+        first = call("delete_response", entry=id, **of_test)
+        check("delete_response, %d left: the question says whether the test will play" % left,
+              ("won't play" in first.text) == (left == 0) and id in first.text, first)
+        code = re.search(r'code "([0-9a-f]{8})"', first.text)
+        answer = call("delete_response", entry=id, code=code and code[1], **of_test)
+        check("delete_response, %d left: it is gone" % left, not answer.failed and len(entries(test)) == left, answer)
+    asked = len(Web.asked)
+    answer = play(test)
+    check("a test whose mocked endpoint has no answers doesn't play, and says so", runs(test)[-1]["status"] == "error" and
+          "No recorded data" in answer.text and len(Web.asked) == asked, answer)
+    answer = call("mock_response", endpoint="/message", action="real", **of_test)
+    play(test)
+    check("mock_response: real lets it play again", not answer.failed and runs(test)[-1]["status"] == "passed" and
+          len(Web.asked) > asked, (answer, runs(test)[-1]))
+
+
+def background_part():
+    """In this run the app calls /extra in step 1 too, which it didn't while the test was recorded."""
+    test = copy(extra_test(), "Background")
+    of_test = {"test": test, "app": APP}
+    id = add(test, 1, "apiMatchesRecording")
+    feed()
+    Web.next = "/extra"
+
+    def background():
+        return saved(test)["settings"].get("backgroundOverrides", {})
+
+    def listed():
+        return next((l for l in call("list_responses", **of_test).text.splitlines() if "/extra" in l), "")
+
+    answer = play(test)
+    judge("background, automatic", test, [], [id])
+    check("background: the failed check names the extra call", "/extra" in answer.text and "not background (automatic)" in listed(),
+          (answer, listed()))
+    answer = call("edit_test", settings={"background": {"/extra": True}}, **of_test)
+    check("edit_test: /extra is background by choice", not answer.failed and list(background().values()) == [True] and
+          "background (chosen)" in listed() and "not background" not in listed(), (answer, background(), listed()))
+    play(test)
+    judge("background, chosen", test, [id], [])
+    answer = call("edit_test", settings={"background": {"/extra": None}}, **of_test)
+    check("edit_test: null goes back to the automatic rule", not answer.failed and background() == {} and
+          "not background (automatic)" in listed(), (answer, background(), listed()))
+    play(test)
+    judge("background, automatic again", test, [], [id])
+    refused("edit_test with background of an unknown endpoint", call("edit_test", settings={"background": {"/nowhere": True}}, **of_test),
+            "/nowhere", "/extra")
+    Web.next = None
+
+
+def debug():
+    """`firebase_debug`, by the arguments that the app was started with."""
+    def arguments():
+        started = [subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout for pid in app()]
+        return [command.split()[1:] for command in started if command]
+    on, off = [["-FIRAnalyticsDebugEnabled"]], [["-FIRDebugDisabled"]]
+    feed()
+    began = opened(call("start_recording", name="Debug", app=APP, simulator=UDID, firebase_debug=True))
+    test, started = test_id(began), arguments()
+    press("select")
+    press("right")
+    call("stop_recording")
+    check("start_recording with firebase_debug: the app was started with it", started == on and len(saved(test)["steps"]) == 2,
+          (started, began))
+    again = {"test": test, "app": APP, "simulator": UDID, "from_step": 2}
+    for wanted, more in [(off, {}), (on, {"firebase_debug": True})]:
+        code = re.search(r'code "([0-9a-f]{8})"', call("start_recording", **again, **more).text)
+        answer = opened(call("start_recording", code=code and code[1], **again, **more))
+        started, steps = arguments(), recording_now()
+        call("stop_recording")
+        check("start_recording from step 2 %s firebase_debug: so was the app" % ("with" if more else "without"),
+              started == wanted and steps == 0, (started, steps, answer))
+    for wanted, more in [(off, {}), (on, {"firebase_debug": True})]:
+        call("close_app", app=APP, simulator=UDID)
+        begun = begin("run_tests", tests=[test], app=APP, simulator=UDID, **more)
+        started = wait_for(arguments, bool, 45)
+        answer = played(finish(begun))
+        check("run_tests %s firebase_debug: so was the app" % ("with" if more else "without"),
+              started == wanted and runs(test)[-1]["status"] == "passed", (started, answer))
+
+
 def checks():
     """Each kind of check, passing once and failing once."""
     good = copy(feed_test(), "Feed, right")
@@ -858,10 +1047,30 @@ def runs_part():
           api("run")["run"] is None and runs(test)[-1]["status"] == "stopped" and len(runs(broken)) == count, (stopped, answer), "stop_run")
     refused("stop_run when nothing plays", call("stop_run"), "get_run")
 
+    # Stopped before the first test has a run: one queue of this client, and one that a person starts on the page. Without an
+    # open app each builds its remote first.
+    numbers = [len(runs(t)) for t in [test, broken]]
+    call("close_app", app=APP, simulator=UDID)
+    call("run_tests", tests=[test, broken], app=APP, simulator=UDID, wait=False)
+    call("stop_run")
+    answer = played(call("get_run", wait=True))
+    check("get_run: a queue stopped before its first test played nothing", not answer.failed and answer.text.count("not played") == 2 and
+          "stopped" in answer.text and [len(runs(t)) for t in [test, broken]] == numbers, (numbers, answer))
+    call("close_app", app=APP, simulator=UDID)
+    api("run/start", "POST", {"udid": UDID, "bundleId": APP, "testIds": [test]})
+    seen = call("get_run")
+    api("run/stop", "POST")
+    wait_for(lambda: api("run")["run"], lambda r: r is None, 60)
+    for name, more in [("", {}), (" of the test", {"test": test, "app": APP})]:
+        answer = call("get_run", **more)
+        check("get_run%s: so did one that was started on the page" % name, "Playing" in seen.text and not answer.failed and
+              "played no test" in answer.text and len(runs(test)) == numbers[0], (seen, answer))
+
 
 # MARK: Playing the parts
 
-PARTS = {"start": start, "app": app_part, "logs": logs, "answers": answers_part, "checks": checks, "story": story, "again": again,
+PARTS = {"start": start, "app": app_part, "logs": logs, "answers": answers_part, "entries": entries_part,
+         "background": background_part, "debug": debug, "checks": checks, "story": story, "again": again,
          "edit": edit, "runs": runs_part}
 wanted = sys.argv[7:] or list(PARTS)
 if not set(wanted) <= set(PARTS):
