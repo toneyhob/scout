@@ -1363,6 +1363,51 @@ extension RecorderTests {
         XCTAssertEqual(logged, [answer])
     }
 
+    /// A re-record of the only step, whose answer QA edited, that is ready to stop.
+    private func reRecordMockedStep() async throws -> RecordedData {
+        try saveSteps(1)
+        try mock("GET a.com/page")
+        let old = RecordedData(entries: [editedEntry("d-00000001", step: "old0", path: "/page")])
+        try store.saveData(old, bundleId: bundle, testId: test.id)
+        try await takeOver(keep: 0, keepMocks: true)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        await capture("/page", ts: 10.5, status: 500, served: true)
+        return old
+    }
+
+    private func testFile(_ name: String) -> URL { root.appendingPathComponent("tests/\(bundle)/\(test.id)/\(name)") }
+
+    /// Stops with a file of the test that can't be replaced.
+    private func stopFails(locked name: String, line: UInt = #line) async throws {
+        let path = testFile(name).path
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path) }
+        do { _ = try await recorder.stop(); XCTFail("expected an error", line: line) } catch {}
+    }
+
+    func testKeepMocksSurvivesDataThatCannotBeWritten() async throws {
+        let old = try await reRecordMockedStep()
+        try await stopFails(locked: "data.json")
+        XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps.map(\.id), ["old0"])
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+
+    func testKeepMocksPutsAnswersBackWhenTheTestCannotBeWritten() async throws {
+        let old = try await reRecordMockedStep()
+        try await stopFails(locked: "test.json")
+        XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps.map(\.id), ["old0"])
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+
+    func testKeepMocksLeavesUnreadableAnswersAlone() async throws {
+        _ = try await reRecordMockedStep()
+        let broken = Data("{".utf8)
+        try broken.write(to: testFile("data.json"))
+        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch is DecodingError {}
+        XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps.map(\.id), ["old0"])
+        XCTAssertEqual(try Data(contentsOf: testFile("data.json")), broken)
+    }
+
     /// The Hub passes on that an answer came from the test's data.
     func testHubTellsServedAnswers() async throws {
         let hub = Hub(logPath: nil)

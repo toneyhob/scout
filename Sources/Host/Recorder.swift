@@ -356,9 +356,17 @@ actor Recorder {
                 try store.saveLaunchScreen(launchScreen, bundleId: final.bundleId, testId: final.testId)
                 test.launchScreenshot = launchShot
             }
-            // Saving the test drops the answers of replaced steps; the mocked ones are to stay.
-            let before = keepMocks ? try? store.loadData(bundleId: final.bundleId, testId: final.testId) : nil
-            try store.save(test)
+            // Saving the test drops the answers of replaced steps, and the mocked ones are to stay: they move to the
+            // new steps first, so that no failure in between loses an edited one.
+            let before = keepMocks && !final.steps.isEmpty ? try store.loadData(bundleId: final.bundleId, testId: final.testId) : nil
+            if let before {
+                try store.saveData(recordedData(old: before, test: test, session: final),
+                                   bundleId: final.bundleId, testId: final.testId)
+            }
+            do { try store.save(test) } catch {
+                if let before { try? store.saveData(before, bundleId: final.bundleId, testId: final.testId) }
+                throw error
+            }
             // Failing to log must not lose the recording.
             if !final.steps.isEmpty {
                 if final.keep == 0 {
@@ -371,9 +379,10 @@ actor Recorder {
                     try? store.addChanges([change], bundleId: final.bundleId, testId: final.testId)
                 }
             }
-            // The data follows the steps: saved only once the test is, and untouched when nothing was recorded.
-            if !final.steps.isEmpty {
-                let old = try before ?? store.loadData(bundleId: final.bundleId, testId: final.testId)
+            // Without kept mocks the data follows the steps: saved only once the test is, and untouched when nothing
+            // was recorded.
+            if !final.steps.isEmpty, before == nil {
+                let old = try store.loadData(bundleId: final.bundleId, testId: final.testId)
                 try store.saveData(recordedData(old: old, test: test, session: final),
                                    bundleId: final.bundleId, testId: final.testId)
             }
