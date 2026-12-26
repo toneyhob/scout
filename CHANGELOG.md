@@ -11,7 +11,7 @@ All notable changes to SCOUT, newest first.
 - While an app is open this way, playing and recording its tests start sooner: they use the remote that is already connected
 - `scout mcp` lets an AI app such as Claude Code or Codex use SCOUT: open an app, read the screen, press the remote, read requests, events and storage, record, edit and play tests, and make reports. It starts SCOUT if it isn't running. [MCP.md](MCP.md) says how to connect it and lists its 34 tools
 - What an AI reads through `scout mcp` goes to its provider. Values whose name contains token, password, secret, session, auth, cookie, otp or api key are shown as `[masked]`; secrets under other names, in running text or on the screen can still show
-- Before an AI deletes or replaces work in a test, a baseline or stored values, `scout mcp` first answers what would be lost and tells it to ask you
+- `scout mcp` tells an AI to ask you before it deletes a test, a step or a check, records over steps or over the answers from the app's start, replaces a test by an import, accepts screens, or changes stored values. Other changes, such as edited answers and a test's settings, name and video, happen at once
 
 ## 0.5.0
 

@@ -103,14 +103,14 @@ extension MCPTool {
 
 // MARK: - Lists
 
-/// Whole items up to 20 KB, and how to get the rest.
+/// Whole items up to `textLimit`, and how to get the rest.
 private func list(_ items: [(id: Int, text: String)], more: Bool, _ what: String, on sim: Simulator) -> String {
     guard let first = items.first else {
         return "No \(what) on \(sim.label) match. SCOUT sees only apps opened through it, with open_app."
     }
     var text = "\(what.prefix(1).uppercased() + what.dropFirst()) on \(sim.label), newest first:\n" + shorten(first.text), last = first.id
     for item in items.dropFirst() {
-        guard text.utf8.count + item.text.utf8.count < 20_000 else { break }
+        guard text.utf8.count + item.text.utf8.count < textLimit else { break }
         text += "\n" + item.text
         last = item.id
     }

@@ -68,7 +68,8 @@ enum RouteTable {
             .none("The marks over a changed picture, for the page; get_run says in words what changed and where."),
         "GET /api/tests/:bundleId/:id/baselines":
             .none("Tells the page which screens have a baseline; get_run says which played screens have none."),
-        "GET /api/tests/:bundleId/:id/baselines/:key/:stepId": .tools(["accept_screens"]),
+        "GET /api/tests/:bundleId/:id/baselines/:key/:stepId":
+            .none("The picture of a baseline, for the page; accept_screens only reads it to notice that it changed."),
         "POST /api/tests/:bundleId/:id/runs/:runId/accept": .tools(["accept_screens"]),
         "POST /api/tests/:bundleId/:id/runs/:runId/compare": .tools(["compare_screens"]),
         "POST /api/reports": .tools(["make_report"]),

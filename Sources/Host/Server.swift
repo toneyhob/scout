@@ -5,7 +5,8 @@ import Shared
 import UITest
 
 struct ServerOptions {
-    var port: Int = 7420
+    static let defaultPort = 7420
+    var port = defaultPort
     /// Given by main.swift, whose globals exist only when it runs: never in a test.
     var version = "0"
     var webDir: String = "web/dist"

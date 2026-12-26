@@ -41,7 +41,7 @@ case "run", "serve":
     var opt = ServerOptions()
     opt.version = version
     let share = installedShare()
-    opt.port = Int(option("--port") ?? "") ?? 7420
+    opt.port = Int(option("--port") ?? "") ?? opt.port
     opt.webDir = option("--web") ?? share?.appendingPathComponent("web").path ?? opt.webDir
     opt.probeDir = option("--probe-dir") ?? share?.appendingPathComponent("probes").path ?? opt.probeDir
     opt.driverDir = option("--driver-dir") ?? share?.appendingPathComponent("driver").path ?? opt.driverDir
@@ -60,9 +60,9 @@ case "run", "serve":
     try await Server.run(opt)
 case "mcp" where args.contains("--print-docs"):
     // Not in the usage text: writes the repository's MCP.md.
-    print(MCPDocs.markdown(MCPTool.all(ToolContext(scout: ScoutClient(port: 7420, version: version)))), terminator: "")
+    print(MCPDocs.markdown(MCPTool.all(ToolContext(scout: ScoutClient(port: ServerOptions.defaultPort, version: version)))), terminator: "")
 case "mcp":
-    await MCPServer.serve(port: Int(option("--port") ?? "") ?? 7420, version: version)
+    await MCPServer.serve(port: Int(option("--port") ?? "") ?? ServerOptions.defaultPort, version: version)
 case "snapcheck" where args.count >= 2:
     try Snapshot.check(udid: args[1], runs: Int(option("--runs") ?? "") ?? 3, outDir: option("--out") ?? "build/snap")
 case "diff" where args.count >= 3:

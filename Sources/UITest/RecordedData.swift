@@ -91,10 +91,8 @@ public enum DataRules {
 }
 
 public enum Scrub {
-    private static let droppedHeaders: Set<String> = [
-        "authorization", "cookie", "set-cookie", "proxy-authorization",
-        "content-length", "content-encoding", "transfer-encoding",
-    ]
+    public static let credentialHeaders: Set<String> = ["authorization", "cookie", "set-cookie", "proxy-authorization"]
+    private static let droppedHeaders = credentialHeaders.union(["content-length", "content-encoding", "transfer-encoding"])
 
     /// Replaces the values of secret query parameters; any other URL comes back unchanged.
     public static func url(_ url: String) -> String {

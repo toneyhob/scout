@@ -130,7 +130,7 @@ codex mcp add scout -- scout mcp
 
 - Everything the AI reads goes to the company that provides it, screenshots too. Use test accounts
 - In requests, recorded answers, events and storage, values whose name contains token, password, secret, session, auth, cookie, otp or api key are shown to it as `[masked]`. Some secrets can still show: those under other names (such as `pwd` or `jwt`), in the path of a URL, in running text or on the screen
-- Before it deletes or replaces your work, the AI is told what would be lost and to ask you first
+- It is told to ask you before it deletes a test, a step or a check, records over steps or over the answers from the app's start, replaces a test by an import, accepts screens, or changes stored values. Other changes happen at once: edited answers (also ones you edited), a test's settings, name and video, and a cleared log
 
 [MCP.md](MCP.md) has the setup for other apps, example requests, all tools and the limits.
 

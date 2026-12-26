@@ -4,8 +4,9 @@ import Foundation
 /// to turn it off. Text that isn't masked keeps its bytes. In doubt it masks more.
 extension Masking {
     static let mark = "[masked]"
+    static let secretWords = ["token", "password", "secret", "session", "auth", "cookie", "api key", "otp"]
     private static let otp = Array("otp".utf8)
-    private static let words = ["token", "password", "secret", "session", "auth", "cookie", "apikey"].map { Array($0.utf8) } + [otp]
+    private static let words = secretWords.map { Array($0.replacingOccurrences(of: " ", with: "").utf8) }
 
     static func hides(_ name: String) -> Bool {
         var plain: [UInt8] = [], startsWord: [Bool] = [], last: Unicode.Scalar?

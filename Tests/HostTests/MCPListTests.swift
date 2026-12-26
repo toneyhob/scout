@@ -73,32 +73,48 @@ final class MCPListTests: XCTestCase {
         }
     }
 
-    /// Every `/api` route of the sources, like `GET /api/net/:id`. Fails on a route it can't read, so that none is missed.
+    func testNoRouteIsMissed() {
+        let start = "let api = router.group(\"api\")\n"
+        XCTAssertEqual(read(start + "api.get(\"net\") { }").routes, ["GET /api/net"])
+        XCTAssertEqual(read(start + "api.get(\"net\") { }").unread, [])
+        for hidden in ["api.get(\"net\") { }.get(\"har\") { }", "api.get(\"net\") { }\n    .post(\"har\") { }", "api\n    .delete(\"har\") { }",
+                       "router.group(\"api\").get(\"har\") { }", "api.get(path) { }", "api.on(\"har\", method: .get) { }", "other.put(\"har\") { }"] {
+            XCTAssertFalse(read(start + hidden).unread.isEmpty, hidden)
+        }
+    }
+
+    /// Every `/api` route of the sources.
     private func registeredRoutes() throws -> Set<String> {
         let folder = checkout.appendingPathComponent("Sources/Host")
         // The tools' own calls look the same.
         let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".swift") && !$0.hasPrefix("MCP/") }
-        let source = try files.map { try String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
+        let found = read(try files.map { try String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n"))
+        XCTAssertEqual(found.unread, [], "these look like routes, but this test can't read them")
+        return found.routes
+    }
 
-        var prefixes = ["router": ""]
+    /// The `/api` routes in `source`, like `GET /api/net/:id`, and what looks like a route but can't be read.
+    private func read(_ source: String) -> (routes: Set<String>, unread: [String]) {
+        var prefixes = ["router": ""], routes: Set<String> = [], unread: [String] = []
         let groups = source.matches(of: #/let (\w+) = (\w+)\.group\("([^"]*)"\)/#)
         for _ in groups {
             for g in groups { if let parent = prefixes[String(g.2)] { prefixes[String(g.1)] = "\(parent)/\(g.3)" } }
         }
-        XCTAssertEqual(groups.count, source.matches(of: #/\.group\(/#).count, "a group of routes is made in a way this test can't read")
-        XCTAssertEqual(prefixes.count, groups.count + 1, "two groups have the same name, or one's parent is unknown")
+        if groups.count != source.matches(of: #/\.group\(/#).count { unread.append("a group made in another way") }
+        if prefixes.count != groups.count + 1 { unread.append("two groups with one name, or one of an unknown parent") }
 
-        var routes: Set<String> = []
+        // One on the answer of another call, as in `}.get("…")`, has no name in front of it.
+        unread += source.matches(of: #/\W\s*\.(get|put|post|delete|patch|head|on|ws)\(/#).map { String($0.0) }
         for call in source.matches(of: #/(\w+)\.(get|put|post|delete|patch|head|on|ws)\b(?:\("([^"]*)")?/#) {
             guard let prefix = prefixes[String(call.1)] else {
-                XCTAssertTrue(call.3 == nil || call.1 == "queryParameters", "is \(call.0) a route?")
+                if call.3 != nil, call.1 != "queryParameters" { unread.append(String(call.0)) }
                 continue
             }
-            guard let path = call.3, call.2 != "on" else { XCTFail("this test can't read the route \(call.0)"); continue }
+            guard let path = call.3, call.2 != "on" else { unread.append(String(call.0)); continue }
             let whole = path.hasPrefix("/") ? prefix + path : "\(prefix)/\(path)"
             if whole.hasPrefix("/api/") { routes.insert("\(call.2.uppercased()) \(whole)") }
         }
-        return routes
+        return (routes, unread)
     }
 
     func testDocsMatch() throws {
