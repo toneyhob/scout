@@ -68,7 +68,7 @@ The AI is told to ask you before it:
 - accepts screens as the new baseline
 - changes or deletes stored values
 
-The tools for this are marked **Asks first** below. The first call changes nothing. It answers what would be lost or changed, and a code for the AI to use once you agree. The code works once, for 10 minutes, and only for that change.
+The tools for this are marked **Asks first** below. For the changes above, the first call changes nothing. It answers what would be lost or changed, and a code for the AI to use once you agree. The code works once, for 10 minutes, and only for that change.
 
 This is a reminder for the AI, not a lock. An AI app that is set to allow everything can use the code without asking you.
 
@@ -109,7 +109,7 @@ These can still show:
 Files can hold more than the AI reads. Look at what is inside before you share one:
 
 - **HAR file** (`export_har`): secrets are hidden by the same rule, so the same ones can still show. A HAR file saved from SCOUT's page hides only the headers `Authorization`, `Cookie`, `Proxy-Authorization`, `Set-Cookie`, `X-Access-Token`, `X-Api-Key` and `X-Auth-Token`, and nothing at all after "Show tokens" was pressed there.
-- **Test file** (`export_test`): it is not masked this way. It holds real screenshots, texts, events and recorded answers. While recording, SCOUT takes out the values of JSON fields and URL parameters that are named exactly `access_token`, `id_token`, `otp`, `password` or `refresh_token`. It leaves out the headers `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`. Other names stay in the file, such as the field `accessToken` and the headers `X-Access-Token`, `X-Api-Key` and `X-Auth-Token`.
+- **Test file** (`export_test`): it is not masked this way. It holds real screenshots, texts, events and recorded answers. In recorded answers SCOUT takes out the values of JSON fields and URL parameters that are named exactly `access_token`, `id_token`, `otp`, `password` or `refresh_token`, also in the variables of a GraphQL request, and it leaves out the headers `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`. Other names stay in the file, such as the field `accessToken` and the headers `X-Access-Token`, `X-Api-Key` and `X-Auth-Token`. Nothing else is cleaned: event parameters, the address of the test's own video, and answers that aren't JSON stay as they are.
 - **Edited answers in a test file:** the file keeps the recorded answer behind each edit. If you edit an answer to remove private data, that data is still in the file.
 - **Report** (`make_report`): it holds real screenshots, the hosts and paths of requests, error texts, the names of Firebase events, what checks expected and found, and the values of Firebase events that a check looks at. It has no query strings, headers or bodies of requests.
 
@@ -433,6 +433,7 @@ Inputs:
 - `set`: With change: an object of new JSON values by path, like {"data.items[0].title": "Hello"}. The rest of the body stays.
 - `body`: With change, instead of `set`: the whole new body.
 - `step`: With change or restore: only the answers recorded in this step, from 1; 0 is the opening screen. All if left out.
+- `entry`: With change or restore, instead of `step`: only the answer with this id, from list_responses.
 - `app`: The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
 
 ### Runs and reports

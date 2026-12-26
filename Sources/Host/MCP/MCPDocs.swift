@@ -115,7 +115,7 @@ enum MCPDocs {
         - accepts screens as the new baseline
         - changes or deletes stored values
 
-        The tools for this are marked **Asks first** below. The first call changes nothing. It answers what would be lost or \
+        The tools for this are marked **Asks first** below. For the changes above, the first call changes nothing. It answers what would be lost or \
         changed, and a code for the AI to use once you agree. The code works once, for \(Confirmations.minutes) minutes, and only for that change.
 
         This is a reminder for the AI, not a lock. An AI app that is set to allow everything can use the code without asking you.
@@ -172,10 +172,12 @@ enum MCPDocs {
         - **HAR file** (`export_har`): secrets are hidden by the same rule, so the same ones can still show. A HAR file saved from \
         SCOUT's page hides only the headers \(list(headers(Masking.sensitive), "and")), and nothing \
         at all after "Show tokens" was pressed there.
-        - **Test file** (`export_test`): it is not masked this way. It holds real screenshots, texts, events and recorded answers. While \
-        recording, SCOUT takes out the values of JSON fields and URL parameters that are named exactly \(list(DataRules.secretNames.sorted())). \
-        It leaves out the headers \(list(headers(Scrub.credentialHeaders), "and")). Other names stay in the file, such as the field \
-        `accessToken` and the headers \(list(headers(Masking.sensitive.subtracting(Scrub.credentialHeaders)), "and")).
+        - **Test file** (`export_test`): it is not masked this way. It holds real screenshots, texts, events and recorded answers. In \
+        recorded answers SCOUT takes out the values of JSON fields and URL parameters that are named exactly \
+        \(list(DataRules.secretNames.sorted())), also in the variables of a GraphQL request, and it leaves out the headers \
+        \(list(headers(Scrub.credentialHeaders), "and")). Other names stay in the file, such as the field `accessToken` and the headers \
+        \(list(headers(Masking.sensitive.subtracting(Scrub.credentialHeaders)), "and")). Nothing else is cleaned: event parameters, the \
+        address of the test's own video, and answers that aren't JSON stay as they are.
         - **Edited answers in a test file:** the file keeps the recorded answer behind each edit. If you edit an answer to remove private \
         data, that data is still in the file.
         - **Report** (`make_report`): it holds real screenshots, the hosts and paths of requests, error texts, the names of Firebase events, what \
