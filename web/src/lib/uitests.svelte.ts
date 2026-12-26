@@ -63,6 +63,8 @@ class UITests {
   private runsOf = $state<string | null>(null)
   /** The last edit or read under way of each test, by test id: the test as saved or read, or null when it failed. */
   private saves = new Map<string, Promise<UITestCase | null>>()
+  /** The test to show: the one asked for last, as an earlier one may be read later. */
+  private wanted = ''
   private bundleId = ''
   private udid = ''
 
@@ -99,9 +101,11 @@ class UITests {
     const bundleId = this.bundleId
     if (!bundleId) return
     this.error = ''
+    this.wanted = id
+    const isWanted = () => this.bundleId === bundleId && this.wanted === id
     try {
-      await this.reread(bundleId, id, (t) => { if (this.bundleId === bundleId) this.select(t) })
-      if (this.bundleId === bundleId) await this.loadRuns()
+      await this.reread(bundleId, id, (t) => { if (isWanted()) this.select(t) })
+      if (isWanted()) await this.loadRuns()
     } catch (e) {
       this.error = message(e)
     }
@@ -113,6 +117,7 @@ class UITests {
     this.forgetPlayers(Object.keys(this.players).filter((id) => !same || this.players[id].failed))
     if (!same) this.playerReads.clear()
     this.runsOf = null
+    this.wanted = t?.id ?? ''
     this.current = t
     this.runs = []
     this.report = null
@@ -352,33 +357,46 @@ class UITests {
     })
   }
 
+  /** Shows the latest version of a test that is open. */
+  private async showLatest(old: UITestCase) {
+    const latest = await api.tests.get(old.bundleId, old.id)
+    if (this.current?.id === latest.id) this.current = latest
+    await this.load(this.bundleId, this.udid)
+  }
+
   /** Saves `next`, made from the test as last read. When the test was changed elsewhere since, nothing is saved: the page
    *  shows the latest version, and the error says so. */
   private async put(next: UITestCase): Promise<UITestCase> {
-    const show = (t: UITestCase) => { if (this.current?.id === t.id) this.current = t }
     try {
       const saved = { ...next, ...(await api.tests.save(next)) }
-      show(saved)
+      if (this.current?.id === saved.id) this.current = saved
       return saved
     } catch (e) {
-      if (message(e) !== CHANGED) throw e
-      show(await api.tests.get(next.bundleId, next.id))
-      await this.load(this.bundleId, this.udid)
-      throw new Error(t('uitests.changedElsewhere'))
+      const changed = message(e) === CHANGED
+      // Any other failure may have come after the test was written.
+      await this.showLatest(next).catch((again) => { if (changed) throw again })
+      throw changed ? new Error(t('uitests.changedElsewhere')) : e
     }
   }
 
-  /** Saves `change` of the open test, then runs `after`; null when that failed. After an edit under way it builds on what
+  /** Saves `change` of the open test, then runs `after`; null when that failed. A `change` that finds nothing to change
+   *  answers null: what it was made for has gone elsewhere. After an edit under way it builds on what
    *  that one saved, and stops when it failed, so its error stays on the page. The user may have opened another test
    *  meanwhile; that one is left alone. */
-  private async edit(change: (t: UITestCase) => UITestCase, after?: (saved: UITestCase) => Promise<unknown>): Promise<UITestCase | null> {
+  private async edit(change: (t: UITestCase) => UITestCase | null, after?: (saved: UITestCase) => Promise<unknown>): Promise<UITestCase | null> {
     const opened = this.current
     if (!opened || this.recording || this.run) return null
     return this.inOrder(opened.id, async (before) => {
       if (before === null) return null
       this.error = ''
       try {
-        const saved = await this.put(change(this.current?.id === opened.id ? this.current : (before ?? opened)))
+        const test = this.current?.id === opened.id ? this.current : (before ?? opened)
+        const next = change(test)
+        if (!next) {
+          await this.showLatest(test)
+          throw new Error(t('uitests.changedElsewhere'))
+        }
+        const saved = await this.put(next)
         await after?.(saved)
         return saved
       } catch (e) {
@@ -463,16 +481,21 @@ class UITests {
     await this.open(t.id)
   }
 
-  /** Changes the checks of one saved step, or of the opening screen for `LAUNCH_ID`; true when saved. */
-  async saveChecks(stepId: string, change: (checks: Check[]) => Check[], after?: (saved: UITestCase) => Promise<unknown>) {
-    return !!(await this.edit((t) => withChecks(t, stepId, change(checksOf(t, stepId) ?? [])), after))
+  /** Changes the checks of one saved step, or of the opening screen for `LAUNCH_ID`; true when saved. `change` answers
+   *  null when the check it is for is gone. */
+  async saveChecks(stepId: string, change: (checks: Check[]) => Check[] | null, after?: (saved: UITestCase) => Promise<unknown>) {
+    return !!(await this.edit((t) => {
+      const old = checksOf(t, stepId)
+      const checks = old && change(old)
+      return checks ? withChecks(t, stepId, checks) : null
+    }, after))
   }
 
   /** Appends a check to one saved step or the opening screen of the open test, unless another one than `testId` is
    *  open by now. The Host assigns its id, so the test is reloaded after saving; true when saved. */
   async addCheckTo(testId: string, stepId: string, check: Check) {
     const t = this.current
-    if (t?.id !== testId || !checksOf(t, stepId)) return false
+    if (t?.id !== testId) return false
     return this.saveChecks(stepId, (checks) => [...checks, { ...check, id: '' }], async () => {
       try {
         const fresh = await api.tests.get(t.bundleId, t.id)

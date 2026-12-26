@@ -426,6 +426,34 @@ final class MCPTestToolTests: XCTestCase {
         }
     }
 
+    /// The page deleted the first step in between, so the second is now the first.
+    func testACheckStaysOnItsStep() async throws {
+        let test = try saveTest(), path = "/api/tests/\(Self.app)/\(test.id)"
+        var moved = test, made: UITestCase, gone = test
+        moved.updatedAt += 1
+        moved.steps.removeFirst()
+        made = moved
+        made.steps[0].checks.append(Check(id: "c-0000000a", kind: .noApiErrors))
+        gone.updatedAt += 1
+        gone.steps.remove(at: 1)
+        let input = of(test, ["step": 2, "kind": "noApiErrors"]), script = try await useScript()
+        await show(test, in: script)
+        await script.set("GET \(path)/steps/\(test.steps[1].id)/screen", [.json(StepScreen())])
+        await script.set("GET \(path)", [.json(test), .json(moved), .json(made)])
+        await script.set("PUT \(path)", [changedSince, .json(SavedAt(updatedAt: 9))])
+        assert(try await text("add_check", input), has: "Added to step 1 (select on ", "Live")
+        let last = await script.asked.last { $0.what == "PUT \(path)" }
+        let sent = try JSONDecoder().decode(UITestCase.self, from: XCTUnwrap(last).body)
+        XCTAssertEqual(sent.steps.map(\.checks.count), [1, 0])
+
+        await script.set("GET \(path)", [.json(test), .json(gone)])
+        await script.set("PUT \(path)", [changedSince, .json(SavedAt(updatedAt: 9))])
+        let before = await script.asked.count
+        assert(try await refusal("add_check", input), has: "step 2", "deleted", "Nothing was added", "get_test")
+        let puts = await script.asked[before...].filter { $0.what == "PUT \(path)" }
+        XCTAssertEqual(puts.count, 1)
+    }
+
     /// The person agreed to a change of another state, so they are asked again.
     func testACodeIsVoidAfterAChangeInBetween() async throws {
         var test = try saveTest()

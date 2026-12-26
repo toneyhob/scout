@@ -13,7 +13,7 @@ interface Store {
   load(bundleId: string, udid: string): Promise<void>
   open(id: string): Promise<void>
   saveSettings(changes: Partial<TestSettings> | null): Promise<boolean>
-  saveChecks(stepId: string, change: (checks: Check[]) => Check[]): Promise<boolean>
+  saveChecks(stepId: string, change: (checks: Check[]) => Check[] | null): Promise<boolean>
   saveEndpointSettings(test: UITestCase, change: (s: TestSettings) => Partial<TestSettings>): Promise<UITestCase>
   deleteStep(stepId: string): Promise<void>
   rerecord(stepId: string): Promise<void>
@@ -51,6 +51,8 @@ function write(x: UITestCase) {
 /** Runs when a save arrives, before the Host looks at it. */
 let onSave = () => {}
 let holdStop = false
+/** The save is written, but its answer gets lost. */
+let loseAnswer = false
 let holdGet = false
 /** Lets every held answer to a save, or to the list, go. */
 let held: (() => void)[] = []
@@ -87,7 +89,8 @@ before(async () => {
       const x: UITestCase = JSON.parse(String(init.body))
       if (x.updatedAt !== onDisk(x.id).updatedAt) return Response.json({ error: { message: 'This test changed since it was opened' } }, { status: 409 })
       const named = (checks: Check[] = []) => checks.map((c, i) => ({ ...c, id: c.id || `c-${x.updatedAt}-${i}` }))
-      return Response.json({ updatedAt: write({ ...x, launchChecks: named(x.launchChecks), steps: x.steps.map((s) => ({ ...s, checks: named(s.checks) })) }) })
+      const updatedAt = write({ ...x, launchChecks: named(x.launchChecks), steps: x.steps.map((s) => ({ ...s, checks: named(s.checks) })) })
+      return loseAnswer ? new Response('Lost', { status: 502 }) : Response.json({ updatedAt })
     }
     if (String(path) === '/api/record/start') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return new Response(null, { status: 204 }) }
     if (what === 'POST /api/reports') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return makeReport() }
@@ -122,7 +125,7 @@ before(async () => {
 after(() => vite.close())
 
 beforeEach(async () => {
-  refuseSave = holdSave = holdList = holdRuns = holdStop = holdGet = false
+  refuseSave = holdSave = holdList = holdRuns = holdStop = holdGet = loseAnswer = false
   // What a failed test left waiting.
   if (held.length) { release(); await wait() }
   onSave = () => {}
@@ -438,6 +441,40 @@ test('an edit after a failed one is saved', async () => {
   await edits.check()
   assert.equal(u.error, '')
   assert.deepEqual(u.current, onDisk())
+})
+
+test('an edit of a step or check that is gone is not taken for saved', async () => {
+  for (const edit of [() => u.saveChecks('gone', (c) => c), () => u.saveChecks('s1', () => null), () => u.addCheckTo('t-1', 'gone', chk(''))]) {
+    editable()
+    const before = onDisk()
+    assert.equal(await edit(), false)
+    assert.equal(u.error, CHANGED)
+    assert.equal(calls.length, 0)
+    assert.deepEqual(onDisk(), before)
+  }
+})
+
+test('an edit after a save whose answer was lost is saved', async () => {
+  editable()
+  loseAnswer = true
+  assert.equal(await edits.settings(), false)
+  assert.equal(u.error, 'Lost')
+  assert.deepEqual(u.current, onDisk())
+  loseAnswer = false
+  await edits.check()
+  assert.equal(u.error, '')
+  assert.equal(onDisk().settings?.stepTimeout, 9)
+})
+
+test('the test opened last stays open, also when an earlier one had to wait for its save', async () => {
+  editable()
+  holdSave = true
+  const saving = edits.settings()
+  const first = u.open('t-1')
+  await u.open('t-2')
+  release()
+  await Promise.all([saving, first])
+  assert.equal(u.current?.id, 't-2')
 })
 
 // The recorded screens' players. The timeline asks for them whenever anything it shows changes; `look` is that.

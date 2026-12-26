@@ -66,7 +66,8 @@ extension MCPTool {
                 MCPField(name: "within", type: .number, description: "Player kinds: seconds from the press that it may take, 1 to 600."),
                 .ofApp,
             ]) { args, _ in
-            MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.addCheck(args) } })
+            var stepId: String?
+            return MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.addCheck(args, to: &stepId) } })
         }
     }
 }
@@ -157,11 +158,17 @@ private struct Candidate: Equatable {
 // MARK: - Adding
 
 extension ToolContext {
-    fileprivate func addCheck(_ args: MCPArguments) async throws -> String {
-        let kind = CheckKind(rawValue: try args.string("kind"))!, step = try args.int("step")
+    /// `stepId` is nil at first and then the step that the call meant: when the edit runs again its number may be another's.
+    fileprivate func addCheck(_ args: MCPArguments, to stepId: inout String?) async throws -> String {
+        let kind = CheckKind(rawValue: try args.string("kind"))!, number = try args.int("step")
         try checkInputs(args, kind)
         var t = try await test(args)
-        let id = try t.stepId(step), title = t.title
+        let id = try stepId ?? t.stepId(number), title = t.title
+        stepId = id
+        guard let step = id == LaunchScreen.id ? 0 : t.test.steps.firstIndex(where: { $0.id == id }).map({ $0 + 1 }) else {
+            throw MCPToolError(message: "What was \(stepName(number)) of \(title) was deleted or recorded again on the page at the same moment. "
+                + "Nothing was added; read the test again with get_test")
+        }
         var recorded: StepScreen?
         do { recorded = try await scout.get("\(t.path)/steps/\(id)/screen", as: StepScreen.self) } catch let e as MCPToolError {
             guard e.message == noScreenData else { throw e }
@@ -197,7 +204,8 @@ extension ToolContext {
             throw MCPToolError(message: "The new check wasn't kept in \(title): something else changed the test at the same time — "
                 + "get_test shows it as it is now")
         }
-        return "Added to \(place) of \(title): \(oneLine(masked(check).describe)) (\(made.id)).\n"
+        let key = step == 0 ? "" : " (\(stepLines(t.test, checks: false)[step - 1].dropFirst("\(step). ".count)))"
+        return "Added to \(place)\(key) of \(title): \(oneLine(masked(check).describe)) (\(made.id)).\n"
             + (verdict ?? (recorded == nil ? "\(place.prefix(1).uppercased() + place.dropFirst()) has no recorded screen, so it wasn't tried."
                 : judge(check, on: screen)))
     }

@@ -97,12 +97,12 @@
     const e = editing
     if (!e) return
     editing = null
-    await u.saveChecks(e.stepId, (checks) => checks.map((c) => {
+    await u.saveChecks(e.stepId, (checks) => checks.some((c) => c.id === e.checkId) ? checks.map((c) => {
       if (c.id !== e.checkId) return c
       if (c.kind === 'apiCalled') return { ...c, api: e.api.trim() }
       if (c.kind === 'eventSent') return { ...c, params: e.params }
       return { ...c, text: e.text }
-    }))
+    }) : null)
   }
 
   function removeCheck(stepId: string, checkId: string) {
