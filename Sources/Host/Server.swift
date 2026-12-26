@@ -210,6 +210,61 @@ func prepareChecks(_ t: inout UITestCase) throws {
     for i in t.steps.indices { try prepare(&t.steps[i].checks) }
 }
 
+/// Who a request edits a test for: `X-Scout-Client: mcp` is `.ai`; anything else, or none, is `.page`.
+func changeAuthor(_ req: Request) -> ChangeAuthor {
+    HTTPFields.Element.Name("X-Scout-Client").flatMap { req.headers[$0] } == "mcp" ? .ai : .page
+}
+
+/// Saves an edited test and logs what differs from the one on disk.
+func saveTest(_ t: UITestCase, store: TestStore, by: ChangeAuthor) throws {
+    try TestStore.editLock.withLock {
+        let old = try store.load(bundleId: t.bundleId, id: t.id)
+        try store.save(t)
+        try store.addChanges(TestChanges.diff(from: old, to: t, at: Date().timeIntervalSince1970, by: by),
+                             bundleId: t.bundleId, testId: t.id)
+    }
+}
+
+private func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
+    guard entryId.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil else {
+        throw HTTPError(.badRequest, message: "Invalid id")
+    }
+    guard let i = data.entries.firstIndex(where: { $0.id == entryId }) else {
+        throw HTTPError(.notFound, message: "Couldn't find this entry")
+    }
+    return i
+}
+
+/// Saves an edited answer. The log names its endpoint and statuses, never its body.
+func editEntry(store: TestStore, bundleId: String, testId: String, entryId: String, edit: EntryEditRequest,
+               by: ChangeAuthor) throws {
+    try TestStore.editLock.withLock {
+        var data = try store.loadData(bundleId: bundleId, testId: testId)
+        let i = try entryIndex(data, entryId)
+        let old = data.entries[i]
+        data.entries[i].status = edit.status
+        data.entries[i].body = edit.body
+        data.entries[i].edited = true
+        try store.saveData(data, bundleId: bundleId, testId: testId)
+        guard old.status != edit.status || old.body != edit.body else { return }
+        let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .answerEdited,
+                                subject: Endpoint.key(method: old.method, url: old.url, op: old.op),
+                                from: String(old.status), to: String(edit.status), weakens: false)
+        try store.addChanges([change], bundleId: bundleId, testId: testId)
+    }
+}
+
+func removeEntry(store: TestStore, bundleId: String, testId: String, entryId: String, by: ChangeAuthor) throws {
+    try TestStore.editLock.withLock {
+        var data = try store.loadData(bundleId: bundleId, testId: testId)
+        let old = data.entries.remove(at: try entryIndex(data, entryId))
+        try store.saveData(data, bundleId: bundleId, testId: testId)
+        let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .answerRemoved,
+                                subject: Endpoint.key(method: old.method, url: old.url, op: old.op), weakens: false)
+        try store.addChanges([change], bundleId: bundleId, testId: testId)
+    }
+}
+
 /// Maps run queue errors to the HTTP answers of the run API.
 func mapRunError<T>(_ body: () async throws -> T) async throws -> T {
     do {
@@ -233,13 +288,25 @@ private func storedRun(_ store: TestStore, _ bundleId: String, _ testId: String,
 
 /// Accepts one screen, or every differing or new one when `stepId` is nil. `queued` is true while the test is playing.
 func acceptScreens(store: TestStore, pass: ScreenPass, queued: Bool, bundleId: String, testId: String,
-                   runId: String, stepId: String?) async throws -> TestRun {
+                   runId: String, stepId: String?, by: ChangeAuthor) async throws -> TestRun {
     if queued { throw HTTPError(.conflict, message: "A test is playing — stop it first") }
     let run = try await storedRun(store, bundleId, testId, runId)
     do {
         return try await mapTestError {
-            if let stepId { return try await pass.accept(run: run, stepId: stepId) }
-            return try await pass.acceptAll(run: run)
+            let out: (run: TestRun, accepted: [String])
+            if let stepId {
+                out = try await pass.accept(run: run, stepId: stepId)
+            } else {
+                out = try await pass.acceptAll(run: run)
+            }
+            let steps = try store.load(bundleId: bundleId, id: testId).steps
+            let at = Date().timeIntervalSince1970
+            try store.addChanges(out.accepted.map { id in
+                let i = steps.firstIndex { $0.id == id }
+                return TestChange(at: at, by: by, kind: .screenAccepted, step: id == LaunchScreen.id ? 0 : i.map { $0 + 1 },
+                                  element: i.flatMap { steps[$0].target?.label }, run: runId, weakens: true)
+            }, bundleId: bundleId, testId: testId)
+            return out.run
         }
     } catch ScreenPassError.unknownStep {
         throw HTTPError(.notFound, message: "This step is no longer in the test")
@@ -544,10 +611,7 @@ enum Server {
             }
             if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
             try prepareChecks(&t)
-            try await mapTestError {
-                _ = try store.load(bundleId: bundleId, id: id)
-                try store.save(t)
-            }
+            try await mapTestError { try saveTest(t, store: store, by: changeAuthor(req)) }
             return HTTPResponse.Status.noContent
         }
         api.delete("tests/:bundleId/:id") { _, ctx in
@@ -569,15 +633,6 @@ enum Server {
             if await isQueued(bundleId: bundleId, id: id) {
                 throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
-        }
-        @Sendable func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
-            guard entryId.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil else {
-                throw HTTPError(.badRequest, message: "Invalid id")
-            }
-            guard let i = data.entries.firstIndex(where: { $0.id == entryId }) else {
-                throw HTTPError(.notFound, message: "Couldn't find this entry")
-            }
-            return i
         }
         // MARK: Export and import
         api.get("tests/:bundleId/:id/export") { _, ctx in
@@ -628,20 +683,19 @@ enum Server {
                 throw HTTPError(.badRequest, message: "status must be between 100–599")
             }
             try await checkDataIdle(bundleId, id)
-            var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
-            let i = try entryIndex(data, try ctx.parameters.require("entryId"))
-            data.entries[i].status = edit.status
-            data.entries[i].body = edit.body
-            data.entries[i].edited = true
-            try await mapTestError { try store.saveData(data, bundleId: bundleId, testId: id) }
+            let entryId = try ctx.parameters.require("entryId")
+            try await mapTestError {
+                try editEntry(store: store, bundleId: bundleId, testId: id, entryId: entryId, edit: edit, by: changeAuthor(req))
+            }
             return HTTPResponse.Status.noContent
         }
-        api.delete("tests/:bundleId/:id/data/:entryId") { _, ctx in
+        api.delete("tests/:bundleId/:id/data/:entryId") { req, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             try await checkDataIdle(bundleId, id)
-            var data = try await mapTestError { try store.loadData(bundleId: bundleId, testId: id) }
-            data.entries.remove(at: try entryIndex(data, try ctx.parameters.require("entryId")))
-            try await mapTestError { try store.saveData(data, bundleId: bundleId, testId: id) }
+            let entryId = try ctx.parameters.require("entryId")
+            try await mapTestError {
+                try removeEntry(store: store, bundleId: bundleId, testId: id, entryId: entryId, by: changeAuthor(req))
+            }
             return HTTPResponse.Status.noContent
         }
         api.post("tests/:bundleId/:id/duplicate") { _, ctx in
@@ -725,8 +779,8 @@ enum Server {
             }
             return Response(status: .noContent)
         }
-        api.post("record/stop") { _, _ in
-            try await mapTestError { try await recorder.stop() }
+        api.post("record/stop") { req, _ in
+            try await mapTestError { try await recorder.stop(by: changeAuthor(req)) }
         }
 
         // MARK: Replay
@@ -798,7 +852,8 @@ enum Server {
             // An empty body accepts every differing or new screen.
             let stepId = try await decodeAcceptStep(req)
             return try await acceptScreens(store: store, pass: pass, queued: await isQueued(bundleId: bundleId, id: id),
-                                           bundleId: bundleId, testId: id, runId: runId, stepId: stepId)
+                                           bundleId: bundleId, testId: id, runId: runId, stepId: stepId,
+                                           by: changeAuthor(req))
         }
         api.post("tests/:bundleId/:id/runs/:runId/compare") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")

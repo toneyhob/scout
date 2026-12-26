@@ -439,7 +439,7 @@ final class ScreenPassTests: XCTestCase {
         let first = await p.compare(run)
         XCTAssertEqual(first.steps[0].screen?.status, .differs)
 
-        let out = try await p.accept(run: run, stepId: "s1")
+        let out = try await p.accept(run: run, stepId: "s1").run
         let r = try XCTUnwrap(out.steps[0].screen)
         XCTAssertEqual(r.status, .match)
         XCTAssertEqual(r.baseline, run.id)
@@ -579,7 +579,7 @@ final class ScreenPassTests: XCTestCase {
             XCTAssertEqual(loading.steps[0].screen?.status, want, name)
 
             let failed = try await compared(.failed)
-            let accepted = try await pass().accept(run: failed, stepId: "s1")
+            let accepted = try await pass().accept(run: failed, stepId: "s1").run
             XCTAssertEqual(accepted.steps[0].screen?.status, .match, name)
             XCTAssertNil(baselineRect(t, "s1"), name)
             let next = try await compared(.failed)
@@ -611,7 +611,7 @@ final class ScreenPassTests: XCTestCase {
         // Accept all passes over such a step, whatever result the run holds for it, and takes the others.
         run.steps[0].screen = ScreenResult(status: .differs)
         run.steps[1].screen = ScreenResult(status: .noBaseline)
-        let out = try await pass().acceptAll(run: run)
+        let out = try await pass().acceptAll(run: run).run
         XCTAssertEqual(out.steps.map { $0.screen?.status }, [.skipped, .match])
         XCTAssertEqual(try Data(contentsOf: url), image)
     }
@@ -684,7 +684,7 @@ final class ScreenPassTests: XCTestCase {
         let compared = await p.compare(run)
         XCTAssertEqual(compared.steps.map { $0.screen?.status }, [.differs, .match, .noBaseline])
 
-        let out = try await p.acceptAll(run: compared)
+        let out = try await p.acceptAll(run: compared).run
         XCTAssertEqual(out.steps.map { $0.screen?.status }, [.match, .match, .match])
         XCTAssertEqual(out.steps.map { $0.screen?.baseline }, [run.id, "recording", run.id])
     }
@@ -700,7 +700,7 @@ final class ScreenPassTests: XCTestCase {
         // A step deleted from the test after the run kept its differing result.
         compared.steps[1].screen = ScreenResult(status: .differs)
 
-        let out = try await pass().acceptAll(run: compared)
+        let out = try await pass().acceptAll(run: compared).run
         XCTAssertEqual(out.steps[0].screen?.status, .match)
         XCTAssertEqual(out.steps[0].screen?.baseline, run.id)
     }

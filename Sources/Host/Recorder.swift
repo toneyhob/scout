@@ -277,7 +277,8 @@ actor Recorder {
         restartSettle()
     }
 
-    func stop() async throws -> UITestCase {
+    /// `by` is who asked for the recording, for the test's list of changes.
+    func stop(by: ChangeAuthor = .page) async throws -> UITestCase {
         // Claim the session before the first suspension so an overlapping stop() cannot save it twice.
         guard state != nil, !stopping else { throw RecorderError.notRecording }
         stopping = true
@@ -308,6 +309,7 @@ actor Recorder {
         let launchScreen = await launchWindow(final, player: player)
         let saved: Result<UITestCase, Error> = Result {
             var test = try store.load(bundleId: final.bundleId, id: final.testId)
+            let replaced = test.steps.dropFirst(final.keep)
             // A re-record that recorded nothing replaces nothing.
             if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
             if let launchScreen {
@@ -318,6 +320,16 @@ actor Recorder {
                 test.launchScreenshot = launchShot
             }
             try store.save(test)
+            // Failing to log must not lose the recording.
+            if !final.steps.isEmpty {
+                if final.keep == 0 {
+                    try? store.clearChanges(bundleId: final.bundleId, testId: final.testId)
+                } else {
+                    let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .rerecorded, step: final.keep + 1,
+                                            weakens: replaced.contains { !$0.checks.isEmpty })
+                    try? store.addChanges([change], bundleId: final.bundleId, testId: final.testId)
+                }
+            }
             // The data follows the steps: saved only once the test is, and untouched when nothing was recorded.
             if !final.steps.isEmpty {
                 let old = try store.loadData(bundleId: final.bundleId, testId: final.testId)

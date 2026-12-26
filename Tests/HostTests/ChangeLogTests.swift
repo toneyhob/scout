@@ -1,0 +1,287 @@
+import CoreGraphics
+import ImageIO
+import XCTest
+import Hummingbird
+import UITest
+@testable import Host
+
+final class ChangeLogTests: XCTestCase {
+    private var root: URL!
+    private var store: TestStore!
+    private let bundle = "com.example.app"
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("changelog-\(UUID().uuidString)")
+        store = TestStore(root: root)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: - Helpers
+
+    private func makeTest(steps: [String] = ["s1"]) throws -> UITestCase {
+        var t = try store.create(name: "T", bundleId: bundle, platform: "tvOS", device: "Apple TV 4K", osVersion: "18.0")
+        t.steps = steps.map {
+            Step(id: $0, action: .press(.select), target: StepTarget(label: "Label \($0)", frame: Rect(x: 0, y: 0, w: 1, h: 1)),
+                 screenshot: true, screen: true, checks: [Check(id: "c-\($0)", kind: .noApiErrors)])
+        }
+        try store.save(t)
+        return t
+    }
+
+    private func changes(_ t: UITestCase) -> [TestChange] { store.loadChanges(bundleId: bundle, testId: t.id) }
+
+    private func file(_ t: UITestCase) -> URL { root.appendingPathComponent("tests/\(bundle)/\(t.id)/changes.json") }
+
+    private func change(_ subject: String) -> TestChange {
+        TestChange(at: 1, by: .page, kind: .mockOn, subject: subject, weakens: false)
+    }
+
+    /// A recorded entry "d-0000000a" answering 200.
+    private func addEntry(_ t: UITestCase) throws {
+        let entry = RecordedEntry(id: "d-0000000a", step: "s1", method: "GET", url: "https://api.example.com/home?token=secret",
+                                  op: nil, vars: nil, status: 200, headers: ["X-Private": "header"], body: "old", edited: false)
+        try store.saveData(RecordedData(entries: [entry]), bundleId: bundle, testId: t.id)
+    }
+
+    private func edit(_ t: UITestCase, _ status: Int, _ body: String) throws {
+        try editEntry(store: store, bundleId: bundle, testId: t.id, entryId: "d-0000000a",
+                      edit: EntryEditRequest(status: status, body: body), by: .page)
+    }
+
+    /// A 192×108 frame of one gray level.
+    private func png(_ url: URL, _ gray: CGFloat) throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 192, height: 108, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(CGColor(srgbRed: gray, green: gray, blue: gray, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 192, height: 108))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, try XCTUnwrap(ctx.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    /// A stored run of `t` whose frames have the given gray levels; the recording's frames are white.
+    private func makeRun(_ t: UITestCase, _ grays: [String: CGFloat], fullVideo: String? = nil) throws -> TestRun {
+        let run = TestRun(id: store.newRunId(), testId: t.id, bundleId: bundle, udid: "U", device: t.device, osVersion: t.osVersion,
+                          startedAt: 1, finishedAt: 2, status: .passed,
+                          steps: t.steps.map {
+                              RunStep(stepId: $0.id, status: .passed, settled: true, screenshot: true,
+                                      videoRect: $0.id == fullVideo ? PlayerRect(x: 0, y: 0, width: 1920, height: 1080) : nil)
+                          },
+                          screenInputs: ScreenInputs(editedEndpoints: [], maxDiffPercent: 0.1, minSpotPercent: 0.002))
+        for (id, gray) in grays {
+            try png(store.stepImageURL(bundleId: bundle, testId: t.id, stepId: id), 1)
+            try store.saveStepScreen(StepScreen(settled: true), bundleId: bundle, testId: t.id, stepId: id)
+            try png(store.runImageURL(bundleId: bundle, testId: t.id, runId: run.id, stepId: id), gray)
+        }
+        try store.saveRun(run)
+        return run
+    }
+
+    private func pass() -> ScreenPass { ScreenPass(store: store, onRun: { _ in }) }
+
+    // MARK: - Edits
+
+    func testSaveLogsTheDiff() throws {
+        var t = try makeTest()
+        t.steps[0].checks = []
+        try saveTest(t, store: store, by: .ai)
+        XCTAssertEqual(try store.load(bundleId: bundle, id: t.id).steps[0].checks, [])
+        let logged = changes(t)
+        XCTAssertEqual(logged.map(\.kind), [.checkRemoved])
+        XCTAssertEqual(logged.first?.by, .ai)
+        XCTAssertEqual(logged.first?.step, 1)
+        XCTAssertEqual(logged.first?.weakens, true)
+        XCTAssertEqual(try XCTUnwrap(logged.first).at, Date().timeIntervalSince1970, accuracy: 60)
+    }
+
+    func testSaveOfAMissingTestIsNotFound() throws {
+        let t = try makeTest()
+        try store.delete(bundleId: bundle, id: t.id)
+        XCTAssertThrowsError(try saveTest(t, store: store, by: .page)) {
+            XCTAssertEqual($0 as? TestStoreError, .notFound)
+        }
+        XCTAssertFalse(try store.exists(bundleId: bundle, id: t.id))
+    }
+
+    func testEntryEdit() throws {
+        let t = try makeTest()
+        try addEntry(t)
+        try edit(t, 500, "private body")
+        var entry = try XCTUnwrap(store.loadData(bundleId: bundle, testId: t.id).entries.first)
+        XCTAssertEqual(entry.status, 500)
+        XCTAssertEqual(entry.body, "private body")
+        XCTAssertTrue(entry.edited)
+        var logged = changes(t)
+        XCTAssertEqual(logged.map(\.kind), [.answerEdited])
+        XCTAssertEqual(logged[0].subject, "GET api.example.com/home")
+        XCTAssertEqual(logged[0].from, "200")
+        XCTAssertEqual(logged[0].to, "500")
+        XCTAssertFalse(logged[0].weakens)
+
+        try edit(t, 500, "other body")
+        logged = changes(t)
+        XCTAssertEqual(logged.count, 2)
+        XCTAssertEqual(logged[1].from, "500")
+        XCTAssertEqual(logged[1].to, "500")
+
+        try edit(t, 500, "other body")
+        XCTAssertEqual(changes(t).count, 2)
+        entry = try XCTUnwrap(store.loadData(bundleId: bundle, testId: t.id).entries.first)
+        XCTAssertEqual(entry.body, "other body")
+
+        try removeEntry(store: store, bundleId: bundle, testId: t.id, entryId: "d-0000000a", by: .ai)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id).entries, [])
+        logged = changes(t)
+        XCTAssertEqual(logged.map(\.kind), [.answerEdited, .answerEdited, .answerRemoved])
+        XCTAssertEqual(logged[2].subject, "GET api.example.com/home")
+        XCTAssertEqual(logged[2].by, .ai)
+
+        let text = try String(contentsOf: file(t), encoding: .utf8)
+        for secret in ["body", "secret", "header"] { XCTAssertFalse(text.contains(secret), secret) }
+    }
+
+    func testEntryErrorsLogNothing() throws {
+        let t = try makeTest()
+        try addEntry(t)
+        for (id, status) in [("nope", HTTPResponse.Status.badRequest), ("d-0000000b", .notFound)] {
+            XCTAssertThrowsError(try removeEntry(store: store, bundleId: bundle, testId: t.id, entryId: id, by: .page)) {
+                XCTAssertEqual(($0 as? HTTPError)?.status, status, id)
+            }
+        }
+        XCTAssertEqual(changes(t), [])
+    }
+
+    // MARK: - Screens
+
+    func testAcceptLogsEachScreen() async throws {
+        let t = try makeTest(steps: ["s1", "s2", "s3", "s4"])
+        // As a run compared before its video was known: s4 differs, but a video fills it.
+        var run = await pass().compare(try makeRun(t, ["s1": 0, "s2": 1, "s3": 0, "s4": 0], fullVideo: "s4"))
+        run.steps[3].screen = ScreenResult(status: .differs)
+        try store.saveRun(run)
+        XCTAssertEqual(run.steps.map(\.screen?.status), [.differs, .match, .differs, .differs])
+
+        _ = try await acceptScreens(store: store, pass: pass(), queued: false, bundleId: bundle, testId: t.id,
+                                    runId: run.id, stepId: nil, by: .ai)
+        let logged = changes(t)
+        XCTAssertEqual(logged.map(\.kind), [.screenAccepted, .screenAccepted])
+        XCTAssertEqual(logged.map(\.step), [1, 3])
+        XCTAssertEqual(logged.map(\.element), ["Label s1", "Label s3"])
+        XCTAssertTrue(logged.allSatisfy { $0.run == run.id && $0.weakens && $0.by == .ai })
+    }
+
+    func testAcceptOfOneScreenLogsIt() async throws {
+        let t = try makeTest(steps: ["s1", "s2"])
+        let run = await pass().compare(try makeRun(t, ["s1": 0, "s2": 0]))
+        _ = try await acceptScreens(store: store, pass: pass(), queued: false, bundleId: bundle, testId: t.id,
+                                    runId: run.id, stepId: "s2", by: .page)
+        XCTAssertEqual(changes(t).map(\.step), [2])
+    }
+
+    func testFirstBaselineIsNotLogged() async throws {
+        let t = try makeTest()
+        let run = try makeRun(t, ["s1": 0])
+        try store.saveStepScreen(StepScreen(settled: false), bundleId: bundle, testId: t.id, stepId: "s1")
+        let out = await pass().compare(run)
+        XCTAssertEqual(out.steps[0].screen?.status, .newBaseline)
+        XCTAssertEqual(changes(t), [])
+    }
+
+    // MARK: - The list
+
+    func testUnreadableListDoesNotBlockEdits() throws {
+        var t = try makeTest()
+        try Data("{".utf8).write(to: file(t))
+        XCTAssertEqual(changes(t), [])
+        t.steps[0].checks = []
+        try saveTest(t, store: store, by: .page)
+        XCTAssertEqual(changes(t).map(\.kind), [.checkRemoved])
+    }
+
+    func testNothingToAddWritesNoFile() throws {
+        let t = try makeTest()
+        try saveTest(t, store: store, by: .page)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file(t).path))
+    }
+
+    func testClear() throws {
+        let t = try makeTest()
+        try store.clearChanges(bundleId: bundle, testId: t.id)
+        try store.addChanges([change("a")], bundleId: bundle, testId: t.id)
+        try store.clearChanges(bundleId: bundle, testId: t.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file(t).path))
+    }
+
+    func testParallelEdits() async throws {
+        let t = try makeTest()
+        let store = store!, bundle = bundle
+        let edits = (0..<50).map { change("\($0)") }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for c in edits { group.addTask { try store.addChanges([c], bundleId: bundle, testId: t.id) } }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(Set(changes(t).compactMap(\.subject)), Set(edits.compactMap(\.subject)))
+        XCTAssertEqual(changes(t).count, 50)
+    }
+
+    /// Each save must compare with the one before it: read, save and append are one step.
+    func testParallelSaves() async throws {
+        let t = try makeTest()
+        let store = store!
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 1...30 {
+                var edited = t
+                edited.settings = TestSettings(stepTimeout: 100 + Double(i))
+                group.addTask { [edited] in try saveTest(edited, store: store, by: .page) }
+            }
+            try await group.waitForAll()
+        }
+        let logged = changes(t)
+        XCTAssertEqual(logged.count, 30)
+        for (a, b) in zip(logged, logged.dropFirst()) { XCTAssertEqual(a.to, b.from) }
+        let last = try store.load(bundleId: bundle, id: t.id).settings?.stepTimeout
+        XCTAssertEqual(logged.last?.to, last.map { "\(Int($0))" })
+    }
+
+    func testDuplicate() throws {
+        let t = try makeTest()
+        try store.addChanges([change("a")], bundleId: bundle, testId: t.id)
+        XCTAssertEqual(changes(try store.duplicate(bundleId: bundle, id: t.id)), [change("a")])
+    }
+
+    /// `Runner.play` writes the played test twice, and an edit may come between.
+    func testPlayedTestCarriesChanges() async throws {
+        var t = try makeTest()
+        t.settings = TestSettings(stepTimeout: 0.3, quiet: 0.02, selectGap: 0.05, launchTimeout: 0.3, focusRecheck: 0.1,
+                                  stableFor: 0.02, idleHorizon: 0.5)
+        try store.save(t)
+        try store.addChanges([change("before")], bundleId: bundle, testId: t.id)
+        XCTAssertEqual(store.played(t, appVersion: nil).changes, [change("before")])
+
+        let launcher = FakeLauncher()
+        launcher.set(onRelaunch: { [store, bundle, id = t.id, later = change("later")] in
+            try? store!.addChanges([later], bundleId: bundle, testId: id)
+        })
+        let runner = Runner(store: store, signals: FakeSignals(), launcher: launcher, shots: FakeShots(), now: testClock,
+                            match: RunnerTests.sameBytes)
+        let run = await runner.play(test: t, udid: "U", device: "Apple TV", osVersion: "18.0", firebaseDebug: false,
+                                    driver: FakeDriver(), isStopped: { false }, onUpdate: { _ in })
+        XCTAssertEqual(changes(t).count, 2)
+        XCTAssertEqual(store.loadPlayed(bundleId: bundle, testId: t.id, runId: run.id)?.changes, [change("before")])
+    }
+
+    func testAuthorFromHeader() throws {
+        func author(_ client: String?) throws -> ChangeAuthor {
+            var head = HTTPRequest(method: .put, scheme: "http", authority: "127.0.0.1", path: "/")
+            head.headerFields[try XCTUnwrap(HTTPFields.Element.Name("X-Scout-Client"))] = client
+            return changeAuthor(Request(head: head, body: RequestBody(buffer: ByteBuffer())))
+        }
+        XCTAssertEqual(try author("mcp"), .ai)
+        XCTAssertEqual(try author("MCP2"), .page)
+        XCTAssertEqual(try author(nil), .page)
+    }
+}

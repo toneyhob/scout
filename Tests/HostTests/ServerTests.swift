@@ -151,11 +151,11 @@ final class ServerTests: XCTestCase {
         let pass = ScreenPass(store: store, onRun: { _ in })
         await expectStatus(.notFound) {
             _ = try await acceptScreens(store: store, pass: pass, queued: false, bundleId: bundle, testId: t.id,
-                                        runId: run.id, stepId: "gone")
+                                        runId: run.id, stepId: "gone", by: .page)
         }
         await expectStatus(.notFound) {
             _ = try await acceptScreens(store: store, pass: pass, queued: false, bundleId: bundle, testId: t.id,
-                                        runId: "r-00000000", stepId: nil)
+                                        runId: "r-00000000", stepId: nil, by: .page)
         }
     }
 
@@ -177,7 +177,7 @@ final class ServerTests: XCTestCase {
 
         do {
             _ = try await acceptScreens(store: store, pass: ScreenPass(store: store, onRun: { _ in }), queued: false,
-                                        bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1")
+                                        bundleId: bundle, testId: t.id, runId: run.id, stepId: "s1", by: .page)
             XCTFail("expected a conflict")
         } catch let e as HTTPError {
             XCTAssertEqual(e.status, .conflict)
@@ -195,7 +195,7 @@ final class ServerTests: XCTestCase {
         let pass = ScreenPass(store: store, onRun: { _ in })
         await expectStatus(.conflict) {
             _ = try await acceptScreens(store: store, pass: pass, queued: true, bundleId: bundle, testId: t.id,
-                                        runId: run.id, stepId: "s1")
+                                        runId: run.id, stepId: "s1", by: .page)
         }
         await expectStatus(.conflict) {
             _ = try await compareScreens(store: store, pass: pass, queued: true, bundleId: bundle, testId: t.id, runId: run.id)

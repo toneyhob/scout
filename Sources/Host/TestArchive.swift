@@ -32,7 +32,7 @@ struct TestArchive: Sendable {
     static func isAllowed(_ entry: String) -> Bool {
         let parts = entry.split(separator: "/", omittingEmptySubsequences: false)
         switch parts.count {
-        case 1: return ["manifest.json", "test.json", "data.json", "launch.json"].contains(entry)
+        case 1: return ["manifest.json", "test.json", "data.json", "launch.json", "changes.json"].contains(entry)
         case 2: return parts[0] == "steps" && isSafe(parts[1])
         case 3: return parts[0] == "baselines" && isSafe(parts[1]) && isSafe(parts[2])
         default: return false
@@ -243,6 +243,8 @@ struct TestArchive: Sendable {
                 let name = (entry as NSString).lastPathComponent.lowercased()
                 if entry == "launch.json" || entry.hasPrefix("steps/") {
                     _ = try decode(StepScreen.self, entry)
+                } else if entry == "changes.json" {
+                    _ = try decode([TestChange].self, entry)
                 } else if entry.hasPrefix("baselines/") {
                     if name == "baselines.json" {
                         _ = try decode([String: BaselineInfo].self, entry)

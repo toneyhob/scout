@@ -6,7 +6,7 @@ final class TestArchiveTests: XCTestCase {
     var root: URL!
     var store: TestStore!
     let bundle = "com.example.app"
-    let allowed = ["baselines/Apple_TV-27.0/a.png", "baselines/Apple_TV-27.0/baselines.json", "data.json",
+    let allowed = ["baselines/Apple_TV-27.0/a.png", "baselines/Apple_TV-27.0/baselines.json", "changes.json", "data.json",
                    "launch.json", "manifest.json", "steps/a.json", "steps/a.png", "steps/a.prev.png", "test.json"]
 
     override func setUpWithError() throws {
@@ -27,7 +27,7 @@ final class TestArchiveTests: XCTestCase {
         var t = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
         t.steps = [Step(id: "a", action: .press(.select))]
         try store.save(t)
-        for file in ["data.json", "launch.json", "steps/a.png", "steps/a.prev.png", "steps/a.json",
+        for file in ["changes.json", "data.json", "launch.json", "steps/a.png", "steps/a.prev.png", "steps/a.json",
                      "baselines/Apple_TV-27.0/baselines.json", "baselines/Apple_TV-27.0/a.png",
                      "runs/r-00000001/run.json", "served.json", ".DS_Store"] {
             let url = dir(t).appendingPathComponent(file)

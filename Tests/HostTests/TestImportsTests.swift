@@ -210,6 +210,39 @@ final class TestImportsTests: XCTestCase {
         XCTAssertEqual(leftovers(), [])
     }
 
+    private func change(_ subject: String) -> TestChange {
+        TestChange(at: 1, by: .page, kind: .mockOn, subject: subject, weakens: false)
+    }
+
+    func testChangesGoAlong() async throws {
+        let t = try make()
+        let without = try await export(t)
+        try a.addChanges([change("theirs")], bundleId: bundle, testId: t.id)
+        let with = try await export(t)
+
+        let copy = try imports.confirm(token: try await upload(with).token, mode: .copy)
+        XCTAssertEqual(b.loadChanges(bundleId: bundle, testId: copy.id), [change("theirs")])
+
+        _ = try imports.confirm(token: try await upload(without).token, mode: .new)
+        try b.addChanges([change("mine")], bundleId: bundle, testId: t.id)
+        _ = try imports.confirm(token: try await upload(with).token, mode: .replace)
+        XCTAssertEqual(b.loadChanges(bundleId: bundle, testId: t.id), [change("theirs")])
+        _ = try imports.confirm(token: try await upload(without).token, mode: .replace)
+        XCTAssertEqual(b.loadChanges(bundleId: bundle, testId: t.id), [])
+    }
+
+    func testDamagedChangesInArchive() async throws {
+        let t = try make()
+        try write(a, t.id, "changes.json", "{")
+        let file = try await export(t)
+        do {
+            _ = try await upload(file)
+            XCTFail("expected damaged")
+        } catch {
+            XCTAssertEqual(error as? TestArchiveError, .damaged)
+        }
+    }
+
     func testReplaceWithoutALocalTestInstallsIt() async throws {
         let t = try make()
         let out = try imports.confirm(token: try await upload(try await export(t)).token, mode: .replace)

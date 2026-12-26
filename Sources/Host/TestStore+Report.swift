@@ -17,7 +17,8 @@ extension TestStore {
                 }
             }
         }
-        return PlayedTest(test: test, mocked: mocked, appVersion: appVersion)
+        return PlayedTest(test: test, mocked: mocked, appVersion: appVersion,
+                          changes: loadChanges(bundleId: test.bundleId, testId: test.id))
     }
 
     func savePlayed(_ p: PlayedTest, runId: String) throws {
@@ -31,5 +32,36 @@ extension TestStore {
         guard let dir = try? runDir(bundleId, testId, runId),
               let data = try? Data(contentsOf: dir.appendingPathComponent("test.json")) else { return nil }
         return try? JSONDecoder().decode(PlayedTest.self, from: data)
+    }
+
+    // MARK: - Changes since the recording (`changes.json`)
+
+    /// Held while an edit is read, saved and logged, so that each one is compared with the one before it.
+    /// Recursive: `addChanges` is called inside such an edit.
+    static let editLock = NSRecursiveLock()
+
+    /// Oldest first; empty when the test has none or they can't be read.
+    func loadChanges(bundleId: String, testId: String) -> [TestChange] {
+        guard let file = try? changesURL(bundleId, testId), let data = try? Data(contentsOf: file) else { return [] }
+        return (try? JSONDecoder().decode([TestChange].self, from: data)) ?? []
+    }
+
+    func addChanges(_ c: [TestChange], bundleId: String, testId: String) throws {
+        guard !c.isEmpty else { return }
+        try Self.editLock.withLock {
+            let all = loadChanges(bundleId: bundleId, testId: testId) + c
+            try JSONEncoder().encode(all).write(to: changesURL(bundleId, testId), options: .atomic)
+        }
+    }
+
+    func clearChanges(bundleId: String, testId: String) throws {
+        try Self.editLock.withLock {
+            let file = try changesURL(bundleId, testId)
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    private func changesURL(_ bundleId: String, _ testId: String) throws -> URL {
+        try testDir(bundleId, testId).appendingPathComponent("changes.json")
     }
 }

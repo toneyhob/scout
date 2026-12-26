@@ -12,7 +12,8 @@ struct BaselineInfo: Codable, Equatable {
 }
 
 /// UI tests on disk: `<root>/tests/<bundle-id>/<test-id>/test.json` plus `steps/<step-id>.png`,
-/// `data.json` (recorded API responses) and `served.json` (what the probe loads for the mocked endpoints).
+/// `data.json` (recorded API responses), `changes.json` (edits since the recording) and `served.json` (what the probe
+/// loads for the mocked endpoints).
 struct TestStore: Sendable {
     let root: URL
 
@@ -463,7 +464,7 @@ struct TestStore: Sendable {
         root.appendingPathComponent("tests").appendingPathComponent(bundleId)
     }
 
-    private func testDir(_ bundleId: String, _ id: String) throws -> URL {
+    func testDir(_ bundleId: String, _ id: String) throws -> URL {
         try checkBundle(bundleId)
         guard Self.isTestId(id) else { throw TestStoreError.invalidId }
         return bundleDir(bundleId).appendingPathComponent(id)

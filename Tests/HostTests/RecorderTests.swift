@@ -934,6 +934,57 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(launch.focused, target)
     }
 
+    private var logged: [TestChange] { store.loadChanges(bundleId: bundle, testId: test.id) }
+
+    private func addChange() throws -> TestChange {
+        let c = TestChange(at: 1, by: .page, kind: .mockOn, subject: "GET api.example.com/a", weakens: false)
+        try store.addChanges([c], bundleId: bundle, testId: test.id)
+        return c
+    }
+
+    func testFullRecordingClears() async throws {
+        let old = try addChange()
+        try await startRecording()
+        _ = try await recorder.stop()
+        XCTAssertEqual(logged, [old])   // recorded nothing
+
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        _ = try await recorder.stop()
+        XCTAssertEqual(logged, [])
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: store.root.appendingPathComponent("tests/\(bundle)/\(test.id)/changes.json").path))
+    }
+
+    func testRerecordLogs() async throws {
+        let check = Check(id: "c-00000001", kind: .noApiErrors)
+        // Checks on: a replaced step, then only a kept one.
+        for (checked, weakens) in [(3, true), (1, false)] {
+            try store.clearChanges(bundleId: bundle, testId: test.id)
+            try saveSteps(4)
+            var t = try store.load(bundleId: bundle, id: test.id)
+            t.steps[checked].checks = [check]
+            try store.save(t)
+            let old = try addChange()
+            try await takeOver(keep: 2)
+            await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+            _ = try await recorder.stop(by: .ai)
+            XCTAssertEqual(logged.count, 2)
+            XCTAssertEqual(logged.first, old)
+            XCTAssertEqual(logged.last?.kind, .rerecorded)
+            XCTAssertEqual(logged.last?.step, 3)
+            XCTAssertEqual(logged.last?.by, .ai)
+            XCTAssertEqual(logged.last?.weakens, weakens, "check on step \(checked + 1)")
+        }
+    }
+
+    func testRerecordOfNothingLogsNothing() async throws {
+        try saveSteps(3)
+        try await takeOver(keep: 2)
+        _ = try await recorder.stop()
+        XCTAssertEqual(logged, [])
+    }
+
     func testTakeOverKeepsOpeningScreen() async throws {
         try allowLaunchSettle()
         try saveSteps(1)

@@ -70,17 +70,18 @@ struct ScreenPass: Sendable {
     }
 
     /// Makes the played frame of `stepId` the baseline for the run's device and OS, then compares the run again.
-    func accept(run: TestRun, stepId: String) async throws -> TestRun {
+    /// `accepted` names the screens that became baselines.
+    func accept(run: TestRun, stepId: String) async throws -> (run: TestRun, accepted: [String]) {
         let key = comparing.enter(run)
         defer { comparing.leave(key) }
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
         try copyIn(run, test, stepId: stepId)
-        return await compare(run)
+        return (await compare(run), [stepId])
     }
 
     /// Accepts every screen that differs or has no baseline, then compares once. Steps deleted from the test since
     /// the run are left out, and so are screens a video fills.
-    func acceptAll(run: TestRun) async throws -> TestRun {
+    func acceptAll(run: TestRun) async throws -> (run: TestRun, accepted: [String]) {
         let key = comparing.enter(run)
         defer { comparing.leave(key) }
         let test = try store.load(bundleId: run.bundleId, id: run.testId)
@@ -89,10 +90,14 @@ struct ScreenPass: Sendable {
         var ids = run.steps.filter { inTest.contains($0.stepId) && ($0.screen.map { wanted.contains($0.status) } ?? false) }
             .map(\.stepId)
         if let s = run.launch?.screen, wanted.contains(s.status) { ids.insert(LaunchScreen.id, at: 0) }
+        var accepted: [String] = []
         for id in ids {
-            do { try copyIn(run, test, stepId: id) } catch ScreenPassError.videoFillsScreen {}
+            do {
+                try copyIn(run, test, stepId: id)
+                accepted.append(id)
+            } catch ScreenPassError.videoFillsScreen {}
         }
-        return await compare(run)
+        return (await compare(run), accepted)
     }
 
     /// Whether the test has a run whose screens are still to be compared, or being compared or accepted now.
