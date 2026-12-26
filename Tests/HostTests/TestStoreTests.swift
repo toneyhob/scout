@@ -152,6 +152,30 @@ final class TestStoreTests: XCTestCase {
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id).entries.map(\.id), ["d-00000001"])
     }
 
+    /// Only a missing file is empty: a write after it would replace the answers. The test itself stays usable.
+    func testDataThatCannotBeReadThrows() throws {
+        var t = try make()
+        t.steps = [Step(id: "s1", action: .press(.up), screenshot: false)]
+        t.settings = TestSettings(mockEndpoints: ["GET a.com/x"])
+        try store.save(t)
+        let data = RecordedData(entries: [entry("d-00000001", step: nil), entry("d-00000002", step: "s1")])
+        try store.saveData(data, bundleId: bundle, testId: t.id)
+        let path = root.appendingPathComponent("tests/\(bundle)/\(t.id)/data.json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        XCTAssertThrowsError(try store.loadData(bundleId: bundle, testId: t.id))
+        XCTAssertThrowsError(try store.writeServed(t))
+        XCTAssertEqual(try store.list(bundleId: bundle).map(\.id), [t.id])
+        t.name = "Renamed"
+        t.steps = []
+        try saveTest(t, store: store, by: .page)
+        XCTAssertEqual(try store.load(bundleId: bundle, id: t.id).name, "Renamed")
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id), data)
+        // The next save removes the answers of the deleted step.
+        try store.save(t)
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: t.id).entries.map(\.id), ["d-00000001"])
+    }
+
     func testSavePrunesEntriesOfDeletedSteps() throws {
         var t = try make()
         t.steps = [Step(id: "s1", action: .press(.up), screenshot: false), Step(id: "s2", action: .press(.down), screenshot: false)]

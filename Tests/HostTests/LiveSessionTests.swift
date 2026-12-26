@@ -461,6 +461,22 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(remotes.drivers.map(\.stops), [0])
     }
 
+    /// The page's launch may have opened the app after the recording did.
+    func testLaunchThatEndsDuringARecordingsLaunchStays() async throws {
+        let live = makeLive()
+        try await open(live)
+        let page = try await live.willLaunch(udid: udid, bundleId: bundle)
+        let recording = try await live.willLaunch(udid: udid, bundleId: bundle)
+        await live.launchEnded(page, opened: true)
+        await live.recordingBegan(recording, testId: nil)
+        var state = await live.state
+        XCTAssertTrue(state.needsOpen)
+        // The next recording is the only launch.
+        await live.recordingBegan(try await live.willLaunch(udid: udid, bundleId: bundle), testId: nil)
+        state = await live.state
+        XCTAssertFalse(state.needsOpen)
+    }
+
     /// The remote presses whatever is in front.
     func testLaunchOfAnotherAppEndsSession() async throws {
         let live = makeLive(), remotes = remotes!, gate = Busy(true), launcher = launcher!
@@ -1096,6 +1112,35 @@ final class LiveSessionTests: XCTestCase {
             XCTAssertTrue(now)
             opened += 10
         }
+    }
+
+    /// Whoever has the app now can open it again at any moment.
+    func testScreenIsNotSettledWhileTheAppIsUsedOrOpened() async throws {
+        let live = makeLive()
+        try await openHome(live)
+        func settled() async throws -> Bool {
+            let screen = try await live.screen()
+            XCTAssertEqual(screen.texts.count, 2)
+            return screen.settled
+        }
+        var now = try await settled()
+        XCTAssertTrue(now)
+        let handle = try await live.start(udid: udid, bundleId: bundle)
+        now = try await settled()
+        XCTAssertFalse(now, "replay")
+        await handle.stop()
+        now = try await settled()
+        XCTAssertTrue(now)
+        let other = try await live.willLaunch(udid: "SIM-2", bundleId: bundle)
+        now = try await settled()
+        XCTAssertTrue(now, "another Simulator")
+        await live.launchEnded(other, opened: true)
+        let launch = try await live.willLaunch(udid: udid, bundleId: bundle)
+        now = try await settled()
+        XCTAssertFalse(now, "launch")
+        await live.launchEnded(launch, opened: true)
+        now = try await settled()
+        XCTAssertTrue(now)
     }
 
     func testFocusOrPlayerAloneIsAScreen() async throws {

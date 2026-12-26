@@ -1404,6 +1404,36 @@ extension RecorderTests {
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
     }
 
+    /// The test is written before the cleanup that fails: its answers have to fit the new steps.
+    func testKeepMocksKeepsMovedAnswersWhenOnlyTheCleanupFails() async throws {
+        let old = try await reRecordMockedStep()
+        try store.saveBaselineIndex(["old0": BaselineInfo(source: "recording", at: 1)], bundleId: bundle, testId: test.id, key: "k")
+        try await stopFails(locked: "baselines/k/baselines.json")
+        let saved = try store.load(bundleId: bundle, id: test.id)
+        XCTAssertEqual(saved.steps.count, 1)
+        XCTAssertNotEqual(saved.steps[0].id, "old0")
+        try store.save(saved)
+        var moved = old.entries[0]
+        moved.step = saved.steps[0].id
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries, [moved])
+    }
+
+    /// The steps are saved all the same.
+    func testRecordingLeavesDataItCannotRead() async throws {
+        try saveSteps(1)
+        let old = RecordedData(entries: [oldEntry("d-00000001", step: nil, path: "/first")])
+        try store.saveData(old, bundleId: bundle, testId: test.id)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await capture("/s", ts: 1.5)
+        let path = testFile("data.json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        do { _ = try await recorder.stop(); XCTFail("expected an error") } catch {}
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        XCTAssertNotEqual(try store.load(bundleId: bundle, id: test.id).steps.map(\.id), ["old0"])
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+
     func testKeepMocksLeavesUnreadableAnswersAlone() async throws {
         _ = try await reRecordMockedStep()
         let broken = Data("{".utf8)

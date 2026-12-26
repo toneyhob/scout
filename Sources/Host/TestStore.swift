@@ -108,17 +108,19 @@ struct TestStore: Sendable {
                 try writeBaselineIndex(index, dir: dir)
             }
         }
-        // Recorded responses of deleted steps go with them.
-        var data = try loadData(bundleId: t.bundleId, testId: t.id)
+        // Recorded responses of deleted steps go with them; with data that can't be read, at a later save.
+        guard var data = try? loadData(bundleId: t.bundleId, testId: t.id) else { return }
         let before = data.entries.count
         data.entries.removeAll { e in e.step.map { !keep.contains($0) } ?? false }
         if data.entries.count != before { try saveData(data, bundleId: t.bundleId, testId: t.id) }
     }
 
-    /// The test's recorded responses; none when it has no `data.json`.
+    /// The test's recorded responses; none when it has no `data.json`. Throws when there is one that can't be read: taken
+    /// for empty, the next write would replace it.
     func loadData(bundleId: String, testId: String) throws -> RecordedData {
         let file = try testDir(bundleId, testId).appendingPathComponent("data.json")
-        guard let data = try? Data(contentsOf: file) else { return RecordedData() }
+        let data: Data
+        do { data = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return RecordedData() }
         return try JSONDecoder().decode(RecordedData.self, from: data)
     }
 

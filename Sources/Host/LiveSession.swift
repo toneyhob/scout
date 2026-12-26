@@ -88,7 +88,7 @@ actor LiveSession: DriverFactory {
     private var pressing = false
     /// Keys no driver has answered yet, those of ended sessions too, by Simulator.
     private var unanswered: [String: Int] = [:]
-    /// The number of the latest launch on each Simulator, the session's own included.
+    /// The number of the latest launch on each Simulator, the session's own included; `launchEnded` raises it too.
     private var launches: [String: Int] = [:]
     /// How many of them have not ended. Any of them can bring its app to the front, so no press goes out meanwhile.
     private var inFlight: [String: Int] = [:]
@@ -243,6 +243,8 @@ actor LiveSession: DriverFactory {
     /// Any other launch, or a recording's that failed. Also when it opened the session's app it has to be opened again:
     /// SCOUT doesn't observe an app that the page opened.
     func launchEnded(_ launch: LiveLaunch, opened: Bool) {
+        // Counts as one more launch, so that a recording's that is still at work doesn't take the app for its own.
+        launches[launch.udid]! += 1
         ended(launch, opened: opened) { needOpen() }
     }
 
@@ -324,6 +326,7 @@ actor LiveSession: DriverFactory {
     }
 
     /// The screen as it is now; `settled` says whether the app looks idle and shows something, without comparing frames.
+    /// Never while a replay has the app or it is being opened.
     func screen() async throws -> LiveScreen {
         let t = token
         try checkOpen()
@@ -443,7 +446,8 @@ actor LiveSession: DriverFactory {
             ScreenElement(text: $0.label ?? "", identifier: $0.identifier, kind: "other", focused: true, element: $0)
         }
         let blank = snapshot.map { isStillBlank($0, player: player) } ?? true
-        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: settled == true && !blank,
+        let inUse = lent || inFlight[udid, default: 0] > 0
+        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: settled == true && !blank && !inUse,
                           focus: focus, texts: texts, left: left, player: player, state: state, recordedSteps: steps)
     }
 

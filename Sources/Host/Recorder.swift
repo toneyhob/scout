@@ -366,7 +366,10 @@ actor Recorder {
                                    bundleId: final.bundleId, testId: final.testId)
             }
             do { try store.save(test) } catch {
-                if let before { try? store.saveData(before, bundleId: final.bundleId, testId: final.testId) }
+                // It also throws after writing the test: the old answers no longer fit that one.
+                if let before, (try? store.load(bundleId: final.bundleId, id: final.testId))?.steps.map(\.id) != test.steps.map(\.id) {
+                    try? store.saveData(before, bundleId: final.bundleId, testId: final.testId)
+                }
                 throw error
             }
             // Failing to log must not lose the recording.
