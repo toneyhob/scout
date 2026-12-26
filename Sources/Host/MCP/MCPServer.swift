@@ -259,34 +259,6 @@ actor MCPServer {
     }
 }
 
-extension MCPTool {
-    /// Every tool, in the order an AI client lists them.
-    static func all(_ c: ToolContext) -> [MCPTool] {
-        (device(c) + logs(c) + tests(c) + responses(c) + runs(c)).map { $0.telling(newsOf: c) }
-    }
-
-    /// The same tool; before its next answer it says, once, that a SCOUT of another version is running, or that an app
-    /// didn't open which no answer has told yet.
-    private func telling(newsOf c: ToolContext) -> MCPTool {
-        var tool = self
-        tool.run = { [run] arguments, call in
-            @Sendable func told(_ text: String) async -> String {
-                // Nobody reads the answer of a cancelled call.
-                guard !Task.isCancelled else { return text }
-                return [await c.scout.takeNotice(), await c.opening.takeUntold(), text].compactMap { $0 }.joined(separator: "\n\n")
-            }
-            do {
-                var result = try await run(arguments, call)
-                result.text = await told(result.text)
-                return result
-            } catch let error as MCPToolError {
-                throw MCPToolError(message: await told(error.message))
-            }
-        }
-        return tool
-    }
-}
-
 extension MCPServer {
     /// `scout mcp`: serves the process's own stdin and stdout until the client closes them, with the SCOUT on `port`.
     static func serve(port: Int, version: String) async {
@@ -296,8 +268,7 @@ extension MCPServer {
         _ = fcntl(out.fileDescriptor, F_SETNOSIGPIPE, 1)
         let scout = ScoutClient(port: port, version: version)
         let server = MCPServer(tools: MCPTool.all(ToolContext(scout: scout)),
-                               instructions: "SCOUT inspects and tests tvOS and iOS apps in the Simulator.",
-                               version: version) { line in
+                               instructions: MCPTool.instructions, version: version) { line in
             // The client is gone, so there is nobody left to work for.
             do { try out.write(contentsOf: line) } catch { exit(0) }
         }

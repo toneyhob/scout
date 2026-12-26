@@ -119,11 +119,27 @@ npm uninstall -g @toneyhob/scout        # uninstall
 
 The web UI is in English or Thai: the "EN" / "TH" button at the right of the top bar switches the language (English by default, remembered in the browser). It also has a light and a dark theme: the button next to it switches between them (it follows the system setting until you pick one). The button at the left of the top bar folds the device panel to a thin rail. Apps must be launched through SCOUT; an app opened from the Simulator's home screen runs without the probe.
 
+## Use SCOUT with an AI
+
+An AI app on your Mac, such as Claude Code or Codex, can use SCOUT for you. Ask in your own words, for example "Play all tests of com.example.app and tell me what failed". It can read the screen, press the remote, read requests, events and storage, and record, edit and play tests. Connect it once:
+
+```bash
+claude mcp add scout -- scout mcp
+codex mcp add scout -- scout mcp
+```
+
+- Everything the AI reads goes to the company that provides it, screenshots too. Use test accounts
+- In requests, recorded answers, events and storage, values whose name contains token, password, secret, session, auth, cookie, otp or api key are shown to it as `[masked]`. Some secrets can still show: those under other names (such as `pwd` or `jwt`), in the path of a URL, in running text or on the screen
+- Before it deletes or replaces your work, the AI is told what would be lost and to ask you first
+
+[MCP.md](MCP.md) has the setup for other apps, example requests, all tools and the limits.
+
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `scout run [options]` | Starts SCOUT (Host and Web UI) at http://127.0.0.1:7420 and opens it in the default browser. `scout serve` is the same command |
+| `scout mcp [--port 7420]` | Lets an AI app use SCOUT. The AI app runs it, you don't have to: see [Use SCOUT with an AI](#use-scout-with-an-ai) |
 | `scout snapcheck <udid> [--runs 3] [--out build/snap]` | Takes `runs + 1` screenshots of the current screen and compares each with the first, to see whether the screen is stable enough for snapshot tests |
 | `scout diff <a.png> <b.png>` | Compares two screenshots and prints how much differs |
 | `scout stats <file.jsonl> [--from ts] [--to ts]` | Summarises network traffic from a log recorded with `scout run --log`, optionally between two Unix timestamps |

@@ -5,6 +5,7 @@
 #   share/scout/web                            the built Web UI
 #   share/scout/driver                         the XCUITest source the Host compiles for replay
 #   share/scout/player                         SCOUT's own test video
+#   MCP.md                                     how to use SCOUT with an AI
 #   licenses/                                  licenses of the bundled fonts (SIL OFL 1.1) and CodeMirror (MIT)
 # The CLI finds share/scout next to its own binary, so `npx <name> run` works from any folder.
 # usage: [SCOUT_NPM_NAME=@scope/scout] scripts/package.sh
@@ -39,7 +40,7 @@ codesign --force --sign - "$OUT/bin/scout" "$OUT/bin/libswiftCompatibilitySpan.d
 cp -R web/dist "$OUT/share/scout/web"
 cp -R driver "$OUT/share/scout/driver"
 cp -R assets/player-clip "$OUT/share/scout/player"
-cp LICENSE "$OUT/"
+cp LICENSE MCP.md "$OUT/"
 cp -R licenses "$OUT/licenses"
 
 cat > "$OUT/package.json" <<JSON
@@ -49,7 +50,7 @@ cat > "$OUT/package.json" <<JSON
   "description": "Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.",
   "keywords": ["ios", "tvos", "simulator", "network", "firebase", "qa", "inspector"],
   "bin": { "scout": "bin/scout" },
-  "files": ["bin", "share", "licenses"],
+  "files": ["bin", "share", "licenses", "MCP.md"],
   "os": ["darwin"],
   "cpu": ["arm64"],
   "license": "MIT",

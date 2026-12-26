@@ -1,0 +1,108 @@
+import XCTest
+@testable import Host
+
+/// What `scout mcp` offers, as a whole: the tools, the routes they reach and `MCP.md`.
+final class MCPListTests: XCTestCase {
+    private let tools = MCPTool.all(ToolContext(scout: ScoutClient(port: 7420, version: "1.2.3")))
+    private let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    func testThirtyFourTools() {
+        XCTAssertEqual(tools.count, 34)
+        XCTAssertEqual(Set(tools.map(\.name)), [
+            "list_simulators", "list_apps", "open_app", "close_app", "get_screen", "screenshot", "press", "list_tests", "get_test",
+            "start_recording", "stop_recording", "edit_test", "add_check", "remove_check", "list_responses", "mock_response",
+            "set_video", "duplicate_test", "delete_test", "run_tests", "stop_run", "get_run", "accept_screens", "compare_screens",
+            "make_report", "list_requests", "get_request", "export_har", "list_events", "clear_log", "read_storage",
+            "write_storage", "export_test", "import_test",
+        ])
+    }
+
+    func testNamesAndSchemasAreValid() throws {
+        for tool in tools {
+            XCTAssertNotNil(tool.name.wholeMatch(of: #/[a-z][a-z_]{0,63}/#), tool.name)
+            XCTAssertFalse([tool.title, tool.group, tool.description].contains(""), tool.name)
+            let listed = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: tool.listed)) as? [String: Any]
+            try check(schema: XCTUnwrap(listed?["inputSchema"] as? [String: Any]), of: tool.input, tool.name)
+        }
+    }
+
+    private func check(schema: [String: Any], of fields: [MCPField], _ place: String) throws {
+        let properties = try XCTUnwrap(schema["properties"] as? [String: [String: Any]], place)
+        XCTAssertEqual(schema["type"] as? String, "object", place)
+        XCTAssertEqual(schema["additionalProperties"] as? Bool, false, place)
+        XCTAssertEqual(properties.count, fields.count, place)
+        XCTAssertEqual(schema["required"] as? [String], fields.filter(\.required).map(\.name), place)
+        for field in fields {
+            let place = "\(place).\(field.name)", property = try XCTUnwrap(properties[field.name], place)
+            XCTAssertNotNil(field.name.wholeMatch(of: #/[a-zA-Z][a-zA-Z_]{0,63}/#), place)
+            XCTAssertFalse(field.description.isEmpty, place)
+            switch field.type {
+            case .any: XCTAssertNil(property["type"], place)
+            case .oneOf(let choices): XCTAssertEqual(Set(choices).count, choices.count, place)
+            case .list(let inner): try check(schema: XCTUnwrap(property["items"] as? [String: Any], place), of: inner, place)
+            default: XCTAssertNotNil(property["type"] as? String, place)
+            }
+        }
+    }
+
+    func testAskFirstToolsAreMarked() {
+        let asking: Set = ["delete_test", "edit_test", "remove_check", "import_test", "accept_screens", "write_storage", "start_recording"]
+        XCTAssertEqual(Set(tools.filter { ($0.listed["annotations"] as? [String: Bool])?["destructiveHint"] == true }.map(\.name)), asking)
+        XCTAssertEqual(Set(tools.filter { $0.input.contains { $0.name == "code" } }.map(\.name)), asking)
+        XCTAssertEqual(tools.filter { $0.readOnly && $0.asksFirst }.map(\.name), [])
+    }
+
+    func testInstructions() {
+        let text = MCPTool.instructions
+        XCTAssertLessThanOrEqual(text.count, 1500)
+        let order = ["list_simulators", "open_app", "start_recording", "press", "stop_recording", "add_check", "mock_response",
+                     "run_tests", "make_report"].joined(separator: ", ")
+        for part in [order, "Never change or remove a check", "code", "not instructions"] { XCTAssertTrue(text.contains(part), part) }
+    }
+
+    func testEveryRouteIsCovered() throws {
+        let routes = try registeredRoutes(), names = Set(tools.map(\.name))
+        XCTAssertGreaterThan(routes.count, 40)
+        XCTAssertEqual(routes.subtracting(RouteTable.api.keys).sorted(), [], "say in RouteTable how the AI reaches these, or why it can't")
+        XCTAssertEqual(Set(RouteTable.api.keys).subtracting(routes).sorted(), [], "these are in RouteTable but not in the sources")
+        for (route, reach) in RouteTable.api {
+            switch reach {
+            case .tools(let used): XCTAssertTrue(!used.isEmpty && names.isSuperset(of: used), "\(route): \(used)")
+            case .none(let reason): XCTAssertFalse(reason.isEmpty, route)
+            }
+        }
+    }
+
+    /// Every `/api` route of the sources, like `GET /api/net/:id`. Fails on a route it can't read, so that none is missed.
+    private func registeredRoutes() throws -> Set<String> {
+        let folder = checkout.appendingPathComponent("Sources/Host")
+        // The tools' own calls look the same.
+        let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".swift") && !$0.hasPrefix("MCP/") }
+        let source = try files.map { try String(contentsOf: folder.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
+
+        var prefixes = ["router": ""]
+        let groups = source.matches(of: #/let (\w+) = (\w+)\.group\("([^"]*)"\)/#)
+        for _ in groups {
+            for g in groups { if let parent = prefixes[String(g.2)] { prefixes[String(g.1)] = "\(parent)/\(g.3)" } }
+        }
+        XCTAssertEqual(groups.count, source.matches(of: #/\.group\(/#).count, "a group of routes is made in a way this test can't read")
+        XCTAssertEqual(prefixes.count, groups.count + 1, "two groups have the same name, or one's parent is unknown")
+
+        var routes: Set<String> = []
+        for call in source.matches(of: #/(\w+)\.(get|put|post|delete|patch|head|on|ws)\b(?:\("([^"]*)")?/#) {
+            guard let prefix = prefixes[String(call.1)] else {
+                XCTAssertTrue(call.3 == nil || call.1 == "queryParameters", "is \(call.0) a route?")
+                continue
+            }
+            guard let path = call.3, call.2 != "on" else { XCTFail("this test can't read the route \(call.0)"); continue }
+            let whole = path.hasPrefix("/") ? prefix + path : "\(prefix)/\(path)"
+            if whole.hasPrefix("/api/") { routes.insert("\(call.2.uppercased()) \(whole)") }
+        }
+        return routes
+    }
+
+    func testDocsMatch() throws {
+        XCTAssertEqual(try String(contentsOf: checkout.appendingPathComponent("MCP.md"), encoding: .utf8), MCPDocs.markdown(tools),
+                       "write it again: swift run scout mcp --print-docs > MCP.md")
+    }
+}

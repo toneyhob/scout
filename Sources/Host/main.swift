@@ -58,6 +58,9 @@ case "run", "serve":
     // Not in the usage text: only for the SCOUT that `scout mcp` starts.
     opt.exitWithStdin = args.contains("--exit-with-stdin")
     try await Server.run(opt)
+case "mcp" where args.contains("--print-docs"):
+    // Not in the usage text: writes the repository's MCP.md.
+    print(MCPDocs.markdown(MCPTool.all(ToolContext(scout: ScoutClient(port: 7420, version: version)))), terminator: "")
 case "mcp":
     await MCPServer.serve(port: Int(option("--port") ?? "") ?? 7420, version: version)
 case "snapcheck" where args.count >= 2:
