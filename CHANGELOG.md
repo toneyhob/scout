@@ -7,6 +7,8 @@ All notable changes to SCOUT, newest first.
 - UI Tests: "Export report" makes one HTML file of a test's run, or of every test in a queue that just ended, to read in any browser without SCOUT. Copies stay in SCOUT's `reports` folder and are never deleted. Bodies, headers and query strings are left out. The screenshots are real, and the values of a Firebase event that a check looks at are shown, so share it with care
 - UI Tests: SCOUT keeps a list of what was changed in a test since its recording. The report shows it and marks changes that can hide a failure
 - A test exported with changes needs this version or later to import
+- UI Tests: a script or an AI on this Mac can open a tvOS app through SCOUT, read its screen as text, press the remote's buttons and record tests, with recorded answers kept on if wanted. The page says when that happens and has a Stop button. The app stays under control until it is stopped, or for 10 minutes without a press
+- While an app is open this way, playing and recording its tests start sooner: they use the remote that is already connected
 
 ## 0.5.0
 

@@ -1,9 +1,9 @@
 """Plays the tests of Samples/PlayerSample/tests in a SCOUT of their own and compares each run with what is expected.
 Then records a test, stops one halfway and breaks the video under a baseline. Compares the report of every queue with
-its runs. Started by player-sample.sh.
+its runs. Last, controls the app live as a script or an AI does; `live` does only that. Started by player-sample.sh.
 
 usage: player-sample-test.py <udid> <port of that SCOUT> <its --test-root> <folder with the tests>
-                             <folder with the clip>
+                             <folder with the clip> [live]
 """
 import copy
 import functools
@@ -16,6 +16,7 @@ import plistlib
 import re
 import secrets
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ from player_sample_listener import Listener
 UDID, PORT, ROOT, TESTS, CLIP = sys.argv[1:6]
 APP = "com.example.playersample"
 SETTLES_WITHIN = 5.0
+DRIVER_ENDS_WITHIN = 40
 # The web page's defaults (TestSettings).
 SETTINGS = {"stepTimeout": 10, "quiet": 0.3, "selectGap": 0.3, "launchTimeout": 30, "focusRecheck": 15, "waitIgnore": []}
 STREAM = "https://example.com/video/master.m3u8"
@@ -104,10 +106,10 @@ def runs(test, count, timeout=300):
     sys.exit("%s: no %d finished run(s) in %d s" % (test["name"], count, timeout))
 
 
-def show(screen, url=STREAM):
-    """The screen the sample app opens on from now on, and its stream."""
+def show(screen, url=STREAM, api=""):
+    """The screen the sample app opens on from now on, its stream, and the server it asks for messages."""
     subprocess.run(["xcrun", "simctl", "terminate", UDID, APP], stderr=subprocess.DEVNULL)
-    for key, value in [("screen", screen), ("url", url)]:
+    for key, value in [("screen", screen), ("url", url), ("api", api)]:
         subprocess.run(["xcrun", "simctl", "spawn", UDID, "defaults", "write", APP, key, value], check=True)
 
 
@@ -549,13 +551,288 @@ def loosened():
     check("report, loosened: nor are those, which it never had", not found, found)
 
 
+# MARK: Live control
+
+class Messages(http.server.BaseHTTPRequestHandler):
+    """Answers /message with a text that is new each time."""
+    asked = 0
+    lock = threading.Lock()
+
+    def do_GET(self):
+        if self.path != "/message":
+            return self.send_error(404)
+        with self.lock:
+            Messages.asked += 1
+            body = json.dumps({"text": "Message %d" % Messages.asked}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def ask(method, path, body=None):
+    """The status and the answer, a refusal's too: its message."""
+    try:
+        status, data = send(method, path, body, timeout=240)
+        return status, json.loads(data) if data else None
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())["error"]["message"]
+
+
+def wait_for(read, wanted, timeout):
+    """Reads until `wanted` holds or the time is up. Returns what was read last."""
+    end = time.time() + timeout
+    while True:
+        value = read()
+        if wanted(value) or time.time() > end:
+            return value
+        time.sleep(0.1)
+
+
+def pids(*parts):
+    """The processes whose command holds all the parts."""
+    lines = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    found = [line.split(None, 1) for line in lines.splitlines()]
+    return [int(pid) for pid, command in found if all(part in command for part in parts)]
+
+
+def driver():
+    """The driver of this script's own SCOUT: known by its scratch folder."""
+    return pids("xcodebuild test-without-building", os.path.basename(os.path.dirname(ROOT)))
+
+
+def app():
+    return pids("/Devices/%s/" % UDID, "PlayerSample.app/PlayerSample")
+
+
+def open_live(name, test=None):
+    """Opens the app live and waits until it is ready."""
+    asked = time.time()
+    status, state = ask("POST", "live/start", {"udid": UDID, "bundleId": APP, **({"testId": test["id"]} if test else {})})
+    check(name + ": answers `starting` at once", status == 202 and state["status"] == "starting" and
+          time.time() - asked < 3, (status, state, time.time() - asked))
+    state = wait_for(lambda: call("GET", "live"), lambda s: s["status"] != "starting", 240)
+    took = time.time() - asked
+    check(name + ": then `ready`", state["status"] == "ready" and not state["needsOpen"] and
+          state.get("testId") == (test and test["id"]), state)
+    return took
+
+
+def text_of(screen):
+    return next((t["text"] for t in screen["texts"] if t.get("identifier") == "message"), None)
+
+
+def focus_of(screen):
+    return (screen.get("focus") or {}).get("identifier")
+
+
+def shows(screen, focus, text=None):
+    """Settled, with the focus and, when given, the message."""
+    return (isinstance(screen, dict) and screen["answered"] and screen["settled"] and focus_of(screen) == focus and
+            text in (None, text_of(screen)))
+
+
+def read_screen(focus, text):
+    return wait_for(lambda: ask("GET", "live/screen")[1], lambda s: shows(s, focus, text()), 20)
+
+
+def last_message():
+    return "Message %d" % Messages.asked
+
+
+def jpeg_size(data):
+    """Width and height; None when it is no JPEG."""
+    at = 2
+    while data[:2] == b"\xff\xd8" and at + 9 < len(data):
+        marker, length = struct.unpack(">HH", data[at:at + 4])
+        if 0xFFC0 <= marker <= 0xFFC2:
+            height, width = struct.unpack(">HH", data[at + 5:at + 9])
+            return width, height
+        at += 2 + length
+
+
+def live_control():
+    """A session as a script or an AI uses it: open, read, press, record, mock, replay, stop."""
+    messages = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Messages)
+    clip = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Clip, directory=CLIP))
+    for server in [messages, clip]:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    show("feed", "http://127.0.0.1:%d/master.m3u8" % clip.server_port, "http://127.0.0.1:%d" % messages.server_port)
+    took = {}  # what -> seconds
+    presses = []
+
+    def press(key):
+        at = time.time()
+        status, screen = ask("POST", "live/press", {"key": key})
+        presses.append(time.time() - at)
+        return screen if status == 200 else "%d %s" % (status, screen)
+
+    # Open and read.
+    version = call("GET", "version")
+    check("live: `version` names SCOUT", version["name"] == "SCOUT" and bool(version["version"]), version)
+    # The queue before ends its driver by itself.
+    check("live: no driver runs before", not wait_for(driver, lambda p: not p, DRIVER_ENDS_WITHIN), driver())
+    check("live: a press without a session is refused", ask("POST", "live/press", {"key": "right"}) ==
+          (409, "No app is open — open one first"), ask("GET", "live"))
+    took["open, with a new driver"] = open_live("live, first open")
+    mine = driver()
+    check("live: one driver runs", len(mine) == 1, mine)
+    screen = read_screen("again", last_message)
+    check("live: the screen has the served text, and the focus on `again`", shows(screen, "again", "Message 1"), screen)
+    status, data = send("GET", "live/screenshot")
+    size = jpeg_size(data)
+    check("live: the screenshot is a JPEG at most 1280 px wide", status == 200 and bool(size) and 0 < size[0] <= 1280, size)
+
+    # Press.
+    screen = press("right")
+    check("live: a press answers the settled screen with the moved focus", shows(screen, "play", last_message()), screen)
+    screen = [press("left"), press("select")][1]
+    check("live: `select` on `again` answers the screen with the new text", shows(screen, "again", "Message 2"), screen)
+    screens = [press(["right", "left"][i % 2]) for i in range(10)]
+    check("live: 10 presses in a row all arrive", all(shows(s, ["play", "again"][i % 2]) for i, s in enumerate(screens)),
+          [s if isinstance(s, str) else (focus_of(s), s["settled"]) for s in screens])
+    time.sleep(60)  # nothing may end a session that is only quiet
+    screen = press("right")
+    check("live: a press works after 60 s without one", shows(screen, "play") and driver() == mine, (screen, driver()))
+
+    # The page's own launch.
+    call("POST", "launch", {"udid": UDID, "bundleId": APP})
+    screen = read_screen("again", last_message)
+    check("live: after a launch from the page a press works, with the same driver",
+          shows(screen, "again", last_message()) and shows(press("right"), "play") and driver() == mine, (screen, driver()))
+
+    # Record.
+    test = create("Recorded live", {"video": "app"})
+    status, answer = ask("POST", "record/start", {"udid": UDID, "bundleId": APP, "testId": test["id"]})
+    check("live, recording: it starts", status == 204, (status, answer))
+    read_screen("again", last_message)
+    keys = ["select", "right", "left", "select"]
+    screens = [press(key) for key in keys]
+    check("live, recording: each press answers the settled screen and the steps so far",
+          [shows(s, f) and s["recordedSteps"] for s, f in zip(screens, ["again", "play", "again", "again"])] == [1, 2, 3, 4],
+          screens)
+    recorded = call("POST", "record/stop")
+    steps = recorded["steps"]
+    check("live, recording: the steps have the keys and targets", [(s["action"]["press"], s["target"].get("identifier"))
+          for s in steps] == list(zip(keys, ["again", "again", "play", "again"])), steps)
+    pictures = [send("GET", "tests/%s/%s/steps/%s" % (APP, test["id"], s["id"]))[1][:8] == b"\x89PNG\r\n\x1a\n"
+                for s in steps if s["screenshot"]]
+    kept = [call("GET", "tests/%s/%s/steps/%s/screen" % (APP, test["id"], s["id"])) for s in steps if s["screen"]]
+    check("live, recording: every step has its screenshot and its settled screen", pictures == [True] * 4 and
+          [bool(k["snapshot"]) and k["settled"] for k in kept] == [True] * 4, (pictures, kept))
+    check("live, recording: the driver is the same process", driver() == mine, (mine, driver()))
+
+    # Mock the recorded answers.
+    of_data = "tests/%s/%s/data" % (APP, test["id"])
+    entries = call("GET", of_data)["items"]
+    check("live, mocked: the recording holds the three answers", [(e["path"], e.get("step"), e["status"]) for e in entries] ==
+          [("/message", s, 200) for s in [None, steps[0]["id"], steps[3]["id"]]], entries)
+    for entry in entries:
+        call("PUT", "%s/%s" % (of_data, entry["id"]), {"status": 500, "body": '{"text": "edited"}'})
+    recorded["settings"]["mockEndpoints"] = ["GET 127.0.0.1/message"]
+    recorded = save(recorded)
+    asked = Messages.asked
+    took["open again, with the open driver"] = open_live("live, mocked", recorded)
+    screen = read_screen("again", lambda: "Error 500")
+    check("live, mocked: the screen shows the edited answer", shows(screen, "again", "Error 500"), screen)
+    at = time.time()
+    status, answer = ask("POST", "record/start", {"udid": UDID, "bundleId": APP, "testId": test["id"],
+                                                  "fromStepId": steps[1]["id"], "keepMocks": True})
+    took["record from step 2"] = time.time() - at
+    state = call("GET", "live")
+    check("live, mocked: recording from step 2 starts, with the mocks on", status == 204 and not state["needsOpen"] and
+          state.get("testId") == test["id"], (status, answer, state))
+    screen = press("select")
+    check("live, mocked: `again` is answered from the test's data", shows(screen, "again", "Error 500"), screen)
+    message = next((t for t in screen["texts"] if t.get("identifier") == "message"), None) if shows(screen, "again") else None
+    recorded = call("POST", "record/stop")
+    check("live, mocked: step 1 is kept and step 2 is new", [(s["id"] == steps[0]["id"], s["action"]["press"],
+          s["target"].get("identifier")) for s in recorded["steps"]] == [(True, "select", "again"), (False, "select", "again")],
+          recorded["steps"])
+    entries = call("GET", of_data)["items"]
+    check("live, mocked: the saved test still answers 500", recorded["settings"]["mockEndpoints"] == ["GET 127.0.0.1/message"] and
+          [(e.get("step"), e["status"], e["edited"]) for e in entries] ==
+          [(s, 500, True) for s in [None] + [s["id"] for s in recorded["steps"]]], entries)
+    if message:
+        recorded["steps"][1]["checks"] = [{"id": "", "kind": "textIs", "element": message["element"], "text": "Error 500"}]
+    recorded = save(recorded)
+
+    def replay(name, count):
+        start([recorded])
+        now = wait_for(lambda: call("GET", "run")["run"], bool, 10)
+        used = wait_for(driver, bool, 60)
+        run = runs(recorded, count)[-1]
+        after = wait_for(lambda: call("GET", "run")["run"], lambda r: not r, 60)
+        check(name + ": `run` tells of it only while it plays", bool(now) and after is None, (now, after))
+        results = [c for _, place in places(run) for c in place["checks"]]
+        check(name + ": it passes, with the text check", run["status"] == "passed" and
+              [(c["passed"], c["actual"]) for c in results] == [(True, '"Error 500"')], (seen(run), results))
+        rows.append((name, "passed", run["status"], " ".join("%.1f" % t for t in settle_times(run))))
+        return run, used
+
+    first, used = replay("live, replay", 1)
+    check("live, replay: with the session's driver", used == mine and driver() == mine, (mine, used, driver()))
+    check("live, mocked: no request reached the server", Messages.asked == asked, Messages.asked - asked)
+    status, answer = ask("POST", "live/press", {"key": "right"})
+    check("live, after a replay: a press is refused", (status, answer) ==
+          (409, "A test or a relaunch changed where the app is — open it again first") and call("GET", "live")["needsOpen"],
+          (status, answer, call("GET", "live")))
+    open_live("live, open again")
+    screen = read_screen("again", last_message)
+    check("live, open again: the app is on the server's answers", shows(screen, "again", "Message %d" % (asked + 1)), screen)
+    screen = press("right")
+    check("live, open again: a press works, with the same driver", shows(screen, "play") and driver() == mine, (screen, driver()))
+    press("select")
+    screen = wait_for(lambda: ask("GET", "live/screen")[1], lambda s: (s.get("player") or {}).get("status") == "playing", 20)
+    check("live: the screen tells of the player", (screen.get("player") or {}).get("status") == "playing", screen)
+
+    # Stop.
+    before, at = app(), time.time()
+    status, answer = ask("POST", "live/stop")
+    check("live, stop: answers at once", status == 204 and time.time() - at < 3 and call("GET", "live")["status"] == "idle",
+          (status, answer, time.time() - at, call("GET", "live")))
+    left = wait_for(driver, lambda p: not p, DRIVER_ENDS_WITHIN)
+    took["end the driver"] = time.time() - at
+    check("live, stop: the driver ends within %d s" % DRIVER_ENDS_WITHIN, not left, left)
+    check("live, stop: the app keeps running", len(before) == 1 and app() == before, (before, app()))
+    second, used = replay("replay without a session", 2)
+    left = wait_for(driver, lambda p: not p, DRIVER_ENDS_WITHIN)
+    check("replay without a session: a driver of its own, which ends with it", len(used) == 1 and used != mine and not left,
+          (mine, used, left))
+    report_queue("live", [(recorded, first), (recorded, second)])
+
+    # What the page's lists hold, asked for by a script.
+    of_app = "udid=%s&bundleId=%s" % (UDID, APP)
+    page = call("GET", "net?%s&q=message" % of_app)
+    served = [r for r in page["items"] if r.get("served")]
+    check("live: `net` finds the calls, those from the test's data too", not page["more"] and
+          all(r["path"] == "/message" for r in page["items"]) and
+          len(page["items"]) - len(served) == Messages.asked and bool(served), (Messages.asked, page))
+    check("live: `net` finds them by their status", call("GET", "net?%s&status=5xx" % of_app)["items"] == served, served)
+    check("live: `analytics` answers", call("GET", "analytics?" + of_app) == {"items": [], "more": False},
+          call("GET", "analytics?" + of_app))
+    print("\n| Live | Seconds |\n|---|---|")
+    for name, seconds in took.items():
+        print("| %s | %.1f |" % (name, seconds))
+    print("| a press, median and longest of %d | %.1f, %.1f |" % (len(presses), sorted(presses)[len(presses) // 2], max(presses)))
+
+
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-play_files()
-broken_video()
-stopped_run()
-recording()
-loosened()
-report_all()
+live_only = sys.argv[6:] == ["live"]
+if not live_only:
+    play_files()
+    broken_video()
+    stopped_run()
+    recording()
+    loosened()
+live_control()
+if not live_only:
+    report_all()
 print("\n| Test | Expected | Actual | Seconds of each step |\n|---|---|---|---|")
 for row in rows:
     print("| " + " | ".join(cell.strip() for cell in row) + " |")

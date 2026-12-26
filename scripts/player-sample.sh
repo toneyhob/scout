@@ -4,15 +4,17 @@
 #   scripts/player-sample.sh probe [version]   also runs it with the probe, playing assets/player-clip, and checks what
 #                                              the probe says
 #   scripts/player-sample.sh test [version]    plays Samples/PlayerSample/tests in a SCOUT of its own, records a test,
-#                                              and checks every result
-# probe and test need scripts/build-probe.sh first. Each runs on simulators it makes and deletes: one with the newest
-# tvOS and one with tvOS 18.5 when that is installed, or only the version given, such as 18.5.
+#                                              controls the app live, and checks every result
+#   scripts/player-sample.sh live [version]    only the live control of `test`
+# probe, test and live need scripts/build-probe.sh first. Each runs on simulators it makes and deletes: one with the
+# newest tvOS and one with tvOS 18.5 when that is installed, or only the version given, such as 18.5.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-APP=build/player-sample/PlayerSample.app
+BUILT=build/player-sample
 FAILED=build/player-sample/failed
 
-build() {
+build() { # <folder>
+  APP=$1/PlayerSample.app
   rm -rf "$APP"
   mkdir -p "$APP"
   cp Samples/PlayerSample/Info.plist "$APP/"
@@ -44,7 +46,7 @@ end() { # <pid>...
   done
 }
 
-NAME= UDID= CHECK= HOST= ROOT=
+NAME= UDID= CHECK= HOST= ROOT= WORK=
 # Ends what the current simulator needed. Only a simulator, processes and a folder made here are touched.
 finish() {
   end $CHECK $HOST
@@ -78,7 +80,9 @@ check() {
 
 check_probe() { check scripts/player-sample-probe.py "$UDID" "$PROBE" assets/player-clip "$SCOUT"; }
 
-check_test() { # <tvOS version>
+check_live() { check_test "$1" live; }
+
+check_test() { # <tvOS version> [live]
   local port status=0 failed="$FAILED/$1"
   ROOT=$(mktemp -d "${TMPDIR:-/tmp}/scout-player-sample.XXXXXX") || return 1
   # Not 7420, where the user's own SCOUT may be.
@@ -89,7 +93,8 @@ check_test() { # <tvOS version>
   HOST=$!
   curl -s -o /dev/null --retry 50 --retry-delay 0 --retry-connrefused --max-time 20 "http://127.0.0.1:$port/" ||
     { echo "SCOUT didn't start:"; cat "$ROOT/host.log"; return 1; }
-  check scripts/player-sample-test.py "$UDID" "$port" "$ROOT/scout" Samples/PlayerSample/tests assets/player-clip || status=$?
+  check scripts/player-sample-test.py "$UDID" "$port" "$ROOT/scout" Samples/PlayerSample/tests assets/player-clip ${2:-} ||
+    status=$?
   if [ "$status" -ne 0 ]; then
     rm -rf "$failed"
     mkdir -p "$FAILED"
@@ -99,7 +104,7 @@ check_test() { # <tvOS version>
   return "$status"
 }
 
-run() { # <probe|test> [version]
+run() { # <probe|test|live> [version]
   local runtime all status=0
   PROBE=$PWD/build/tvos/ScoutProbe.dylib
   SCOUT=$(swift build --show-bin-path)/scout
@@ -108,9 +113,11 @@ run() { # <probe|test> [version]
   done
   all=$(runtimes "${2:-}")
   [ -n "$all" ] || { echo "No tvOS ${2:+$2 }Simulator runtime is installed"; exit 1; }
-  trap 'trap - EXIT INT TERM HUP; finish' EXIT
+  trap 'trap - EXIT INT TERM HUP; finish; [ -z "$WORK" ] || rm -rf "$WORK"' EXIT
   trap 'exit 130' INT TERM HUP
-  build
+  # An app of its own: runs for two versions can go side by side.
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/scout-player-app.XXXXXX")
+  build "$WORK"
   for runtime in $all; do
     echo "== ${runtime##*.}"
     simulator "$runtime"
@@ -121,7 +128,7 @@ run() { # <probe|test> [version]
 }
 
 case ${1:-} in
-  build) build ;;
-  probe | test) run "$@" ;;
-  *) echo "usage: scripts/player-sample.sh build | probe [version] | test [version]"; exit 2 ;;
+  build) build "$BUILT" ;;
+  probe | test | live) run "$@" ;;
+  *) echo "usage: scripts/player-sample.sh build | probe [version] | test [version] | live [version]"; exit 2 ;;
 esac

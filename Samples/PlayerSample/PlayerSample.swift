@@ -4,12 +4,14 @@ import UIKit
 
 /// A small tvOS app that plays one stream in the ways apps do, to prove that SCOUT reads any AVPlayer.
 ///
-///     -screen layer|controller|queue|subclass|full|retry-asset|retry-item|retry-player|loader|preview|header|cookie|none
+///     -screen layer|controller|queue|subclass|full|retry-asset|retry-item|retry-player|loader|preview|header|cookie|none|feed
 ///     -url <stream>
+///     -api <address>      of the server that `feed` asks for `/message`
 ///     -start <seconds>    skips there before the stream is ready, as apps do to resume
 ///
 /// They are user defaults too, for launches by SCOUT, which passes no arguments of a test's own.
 /// `header` and `cookie` play a stream that needs one: `Authorization: Bearer sample`, or the cookie `sample=yes`.
+/// `feed` plays nothing until `play` is pressed: it shows the text of the server's answer, `{"text": "…"}`.
 /// `loader` gives its asset a scheme of its own and loads the playlists itself, as some player SDKs do. It also retries.
 /// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
 @main
@@ -100,7 +102,7 @@ final class SamplePlayer: AVPlayer {
 
 final class PlayerScreen: UIViewController {
     enum Kind: String {
-        case layer, controller, queue, subclass, full, loader, preview, header, cookie, none
+        case layer, controller, queue, subclass, full, loader, preview, header, cookie, none, feed
         case retryAsset = "retry-asset", retryItem = "retry-item", retryPlayer = "retry-player"
     }
 
@@ -119,6 +121,9 @@ final class PlayerScreen: UIViewController {
     private var failure: NSKeyValueObservation?
     private var retries = 0
     private let errorLabel = UILabel()
+    private let messageLabel = UILabel()
+    /// Not `URLSession.shared`: SCOUT doesn't see its requests.
+    private let session = URLSession(configuration: .default)
 
     init(kind: Kind, url: URL) {
         self.kind = kind
@@ -154,6 +159,7 @@ final class PlayerScreen: UIViewController {
         switch kind {
         case .none: break
         case .preview: openPreview()
+        case .feed: openFeed()
         default: open()
         }
     }
@@ -220,6 +226,28 @@ final class PlayerScreen: UIViewController {
         player.play()
     }
 
+    // MARK: Asking
+
+    private func openFeed() {
+        messageLabel.accessibilityIdentifier = "message"
+        messageLabel.font = .preferredFont(forTextStyle: .headline)
+        messageLabel.textAlignment = .center
+        messageLabel.frame = CGRect(x: 160, y: 855, width: 1600, height: 60)
+        view.addSubview(messageLabel)
+        ask()
+    }
+
+    private func ask() {
+        struct Message: Decodable { var text: String }
+        guard let api = UserDefaults.standard.string(forKey: "api"), let url = URL(string: api + "/message") else { return }
+        session.dataTask(with: url) { [weak self] data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let message = data.flatMap { try? JSONDecoder().decode(Message.self, from: $0) }
+            let text = status >= 400 ? "Error \(status)" : message?.text ?? error?.localizedDescription ?? "No text"
+            DispatchQueue.main.async { self?.messageLabel.text = text }
+        }.resume()
+    }
+
     private func close() {
         failure = nil
         player?.pause()
@@ -273,8 +301,12 @@ final class PlayerScreen: UIViewController {
         row.distribution = .fillEqually
         row.frame = CGRect(x: 160, y: 920, width: 1600, height: 80)
         view.addSubview(row)
-        let actions: [(String, () -> Void)] = [
-            ("play", { [weak self] in self?.playPressed() }),
+        let play = { [weak self] in self?.playPressed() ?? () }
+        let actions: [(String, () -> Void)] = kind == .feed ? [
+            ("again", { [weak self] in self?.ask() }),
+            ("play", play),
+        ] : [
+            ("play", play),
             ("forward", { [weak self] in self?.skip(10) }),
             ("back", { [weak self] in self?.skip(-10) }),
             ("audio", { [weak self] in self?.selectNext(.audible) }),
