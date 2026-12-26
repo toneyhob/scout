@@ -8,7 +8,7 @@ struct LiveState: Codable, Sendable, Equatable, ResponseEncodable {
     var udid, bundleId: String?
     /// The test whose mocks and video the app runs with.
     var testId: String?
-    /// The app is in a test's state: open it again before pressing.
+    /// The app is in a test's state, or was opened without SCOUT observing it: open it again before pressing.
     var needsOpen = false
     /// Of `failed`, or of an `idle` that nobody asked for.
     var reason: String?
@@ -224,25 +224,33 @@ actor LiveSession: DriverFactory {
         return launch
     }
 
-    /// The app was opened to record it, with the mocks and video of `testId`, or of no test.
+    /// The app was opened to record it, with the mocks and video of `testId`, or of no test. When another launch began
+    /// after this one, nobody knows which of them the app in front is from.
     func recordingBegan(_ launch: LiveLaunch, testId: String?) {
-        launchEnded(launch, opened: true, testId: testId)
+        ended(launch, opened: true) {
+            if launch.number == launches[launch.udid] { opened(testId: testId) } else { needOpen() }
+        }
         guard state.status == .ready else { return }
         if state.udid == launch.udid { restartIdle() } else { end(reason: Self.otherApp) }
     }
 
-    /// `opened`: the app is open, with the mocks and video of `testId`, or of no test. Only the latest launch says where
-    /// the session's app is; after a failed one nobody knows which app is in front.
-    func launchEnded(_ launch: LiveLaunch, opened: Bool, testId: String? = nil) {
+    /// Any other launch, or a recording's that failed. Also when it opened the session's app it has to be opened again:
+    /// SCOUT doesn't observe an app that the page opened.
+    func launchEnded(_ launch: LiveLaunch, opened: Bool) {
+        ended(launch, opened: opened) { needOpen() }
+    }
+
+    /// `own` runs when it was the session's app.
+    private func ended(_ launch: LiveLaunch, opened: Bool, own: () -> Void) {
         inFlight[launch.udid]! -= 1
         guard state.udid == launch.udid, state.status == .starting || state.status == .ready else { return }
-        let own = state.bundleId == launch.bundleId
-        if opened, !own {
+        if state.bundleId == launch.bundleId {
+            own()
+        } else if opened {
             // Its launch began before the session, or it would have ended it then.
             end(reason: Self.otherOpened)
-        } else if opened, launch.number == launches[launch.udid] {
-            self.opened(testId: testId)
         } else {
+            // It may be in front all the same.
             needOpen()
         }
     }

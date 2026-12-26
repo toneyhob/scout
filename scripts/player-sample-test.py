@@ -33,6 +33,7 @@ DRIVER_ENDS_WITHIN = 40
 # The web page's defaults (TestSettings).
 SETTINGS = {"stepTimeout": 10, "quiet": 0.3, "selectGap": 0.3, "launchTimeout": 30, "focusRecheck": 15, "waitIgnore": []}
 STREAM = "https://example.com/video/master.m3u8"
+NEEDS_OPEN = "A test or a relaunch changed where the app is — open it again first"
 MAX_REPORT_BYTES = 3_000_000  # for each test
 failures = 0
 rows = []
@@ -700,10 +701,14 @@ def live_control():
     screen = press("right")
     check("live: a press works after 60 s without one", shows(screen, "play") and driver() == mine, (screen, driver()))
 
-    # The page's own launch.
+    # The page's own launch: SCOUT doesn't observe that app.
     call("POST", "launch", {"udid": UDID, "bundleId": APP})
+    status, answer = ask("POST", "live/press", {"key": "right"})
+    check("live, after a launch from the page: a press is refused", (status, answer) == (409, NEEDS_OPEN) and
+          call("GET", "live")["needsOpen"], (status, answer, call("GET", "live")))
+    open_live("live, open after the page")
     screen = read_screen("again", last_message)
-    check("live: after a launch from the page a press works, with the same driver",
+    check("live, open after the page: a press works, with the same driver",
           shows(screen, "again", last_message()) and shows(press("right"), "play") and driver() == mine, (screen, driver()))
 
     # Record.
@@ -779,9 +784,8 @@ def live_control():
     check("live, replay: with the session's driver", used == mine and driver() == mine, (mine, used, driver()))
     check("live, mocked: no request reached the server", Messages.asked == asked, Messages.asked - asked)
     status, answer = ask("POST", "live/press", {"key": "right"})
-    check("live, after a replay: a press is refused", (status, answer) ==
-          (409, "A test or a relaunch changed where the app is — open it again first") and call("GET", "live")["needsOpen"],
-          (status, answer, call("GET", "live")))
+    check("live, after a replay: a press is refused", (status, answer) == (409, NEEDS_OPEN) and
+          call("GET", "live")["needsOpen"], (status, answer, call("GET", "live")))
     open_live("live, open again")
     screen = read_screen("again", last_message)
     check("live, open again: the app is on the server's answers", shows(screen, "again", "Message %d" % (asked + 1)), screen)

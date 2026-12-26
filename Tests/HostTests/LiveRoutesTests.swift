@@ -207,11 +207,16 @@ final class LiveRoutesTests: XCTestCase {
         }
         XCTAssertEqual(result.bundleId, bundle)
         XCTAssertEqual(remotes.driver.keys, [])
+        // It opened, but SCOUT doesn't observe it.
+        await expect(.conflict, needsOpen) { try await pressLive("up", live: live) }
         let state = await live.state
-        XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle))
+        XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, needsOpen: true))
+        try await open(live)
+        _ = try await live.press(.up)
+        XCTAssertEqual(remotes.driver.keys, [.up])
+        XCTAssertEqual(remotes.starts, 1)
     }
 
-    /// The app is open only when the last of them has opened it.
     func testOverlappingLaunchesKeepPressesOut() async throws {
         let live = makeLive(), request = LaunchRequest(udid: udid, bundleId: bundle), driver = remotes.driver
         struct Failed: Error {}
@@ -236,9 +241,10 @@ final class LiveRoutesTests: XCTestCase {
             gates[1].open()
             do { _ = try await tasks[1].value; XCTAssertFalse(fails) } catch is Failed { XCTAssertTrue(fails) }
             let state = await live.state
-            XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, needsOpen: fails))
+            XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, needsOpen: true))
         }
         XCTAssertEqual(driver.keys, [])
+        try await open(live)
         _ = try await live.press(.up)
         XCTAssertEqual(driver.keys, [.up])
     }

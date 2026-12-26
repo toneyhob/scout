@@ -437,7 +437,8 @@ final class LiveSessionTests: XCTestCase {
 
     // MARK: Recording and launches
 
-    func testRecordingClearsNeedsOpen() async throws {
+    /// SCOUT doesn't observe the app that a launch from the page opens.
+    func testRecordingClearsNeedsOpenAndALaunchSetsIt() async throws {
         let live = makeLive()
         try await open(live)
         await (try await live.start(udid: udid, bundleId: bundle)).stop()
@@ -446,11 +447,16 @@ final class LiveSessionTests: XCTestCase {
         var state = await live.state
         XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001"))
 
-        await (try await live.start(udid: udid, bundleId: bundle)).stop()
-        launch = try await live.willLaunch(udid: udid, bundleId: bundle)
-        await live.launchEnded(launch, opened: true)
-        state = await live.state
-        XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle))
+        for opened in [true, false] {
+            launch = try await live.willLaunch(udid: udid, bundleId: bundle)
+            await live.launchEnded(launch, opened: opened)
+            state = await live.state
+            XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001", needsOpen: true))
+            launch = try await live.willLaunch(udid: udid, bundleId: bundle)
+            await live.recordingBegan(launch, testId: "t-00000001")
+            state = await live.state
+            XCTAssertFalse(state.needsOpen)
+        }
         XCTAssertEqual(remotes.drivers.map(\.stops), [0])
     }
 
@@ -504,7 +510,7 @@ final class LiveSessionTests: XCTestCase {
     func testLaunchWhileSessionOpensItsApp() async throws {
         let live = makeLive(), gate = Busy(true), launcher = launcher!, test = try makeTest()
         launcher.set(onRelaunch: { while gate.ask() { try? await Task.sleep(for: .milliseconds(1)) } })
-        // The launch ends after the session's, then before it: then the session's own may have opened the app again.
+        // The launch ends after the session's, then before it.
         for late in [true, false] {
             let calls = launcher.calls
             gate.set(true)
@@ -514,12 +520,11 @@ final class LiveSessionTests: XCTestCase {
             if !late { await live.launchEnded(launch, opened: true) }
             gate.set(false)
             try await wait(live, .ready)
-            var state = await live.state
+            let state = await live.state
             XCTAssertTrue(state.needsOpen)
             await expect(late ? .starting : .needsOpen) { try await live.press(.down) }
             if late { await live.launchEnded(launch, opened: true) }
-            state = await live.state
-            XCTAssertEqual(state.needsOpen, !late)
+            await expect(.needsOpen) { try await live.press(.down) }
         }
         // Begun while the driver starts, it ends last and opens the app again without the test's mocks.
         await live.close()?.value

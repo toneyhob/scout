@@ -229,6 +229,8 @@ actor Recorder {
         onChange(state)
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.record.start")
+        // `cmd.record.stop` leaves it on: a live session goes on with the app, and settles by its focus changes.
+        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.watch.start")
         if session == mine { resumeWaiter(true) }
     }
 

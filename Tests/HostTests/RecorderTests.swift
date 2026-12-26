@@ -192,9 +192,13 @@ final class RecorderTests: XCTestCase {
 
     func testStartSendsCommandsAfterHello() async throws {
         try await startRecording()
-        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start"])
+        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start", "cmd.watch.start"])
         let s = await recorder.state
         XCTAssertEqual(s?.connected, true)
+        // Focus changes are still told after the recording: a live session reads the screen by them.
+        _ = try await recorder.stop()
+        XCTAssertEqual(link.sent.last, "cmd.record.stop")
+        XCTAssertFalse(link.sent.contains("cmd.watch.stop"))
     }
 
     func testStartTimesOutWithoutHello() async throws {
@@ -311,7 +315,8 @@ final class RecorderTests: XCTestCase {
         try await startRecording()
         await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
         await recorder.probeHello(udid: udid, bundleId: bundle, supportsCommands: true)
-        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start", "cmd.ax.enable", "cmd.record.start"])
+        XCTAssertEqual(link.sent, ["cmd.ax.enable", "cmd.record.start", "cmd.watch.start",
+                                   "cmd.ax.enable", "cmd.record.start", "cmd.watch.start"])
         let s = await recorder.state
         XCTAssertEqual(s?.steps.count, 1)
     }
