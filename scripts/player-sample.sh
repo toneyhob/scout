@@ -89,7 +89,7 @@ check_test() { # <tvOS version>
   HOST=$!
   curl -s -o /dev/null --retry 50 --retry-delay 0 --retry-connrefused --max-time 20 "http://127.0.0.1:$port/" ||
     { echo "SCOUT didn't start:"; cat "$ROOT/host.log"; return 1; }
-  check scripts/player-sample-test.py "$UDID" "$port" "$ROOT/scout" Samples/PlayerSample/tests || status=$?
+  check scripts/player-sample-test.py "$UDID" "$port" "$ROOT/scout" Samples/PlayerSample/tests assets/player-clip || status=$?
   if [ "$status" -ne 0 ]; then
     rm -rf "$failed"
     mkdir -p "$FAILED"

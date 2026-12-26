@@ -2,6 +2,12 @@
 
 All notable changes to SCOUT, newest first.
 
+## Unreleased
+
+- UI Tests: "Export report" makes one HTML file of a test's run, or of every test in a queue that just ended, to read in any browser without SCOUT. Copies stay in SCOUT's `reports` folder and are never deleted. Bodies, headers and query strings are left out, but the screenshots are real, so share it with care
+- UI Tests: SCOUT keeps a list of what was changed in a test since its recording. The report shows it and marks changes that can hide a failure
+- A test exported with changes needs this version or later to import
+
 ## 0.5.0
 
 - UI Tests: export a test to a `.scout` file and import it on another Mac, as a new test, a copy, or in place of the existing one
