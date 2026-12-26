@@ -59,23 +59,39 @@ struct ReportHTML {
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    /// `s` without the query or fragment of the URLs and paths in it. A question mark in other text stays.
+    /// `s` without the user, password, query and fragment of the URLs and paths in it. A question mark in other text stays.
+    /// Shortened first: the search takes long on long text.
     static func cut(_ s: String) -> String {
-        guard s.contains("?") || s.contains("#") else { return s }
-        return query.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        let kept = s.prefix(2000)
+        let short = kept.endIndex < s.endIndex
+        // The `@` that shows a password may be in the part left out.
+        let text = replace(user, in: short ? replace(lastURL, in: String(kept)) : s)
+        return replace(query, in: text) + (short ? "…" : "")
     }
+
+    private static func replace(_ regex: NSRegularExpression, in s: String) -> String {
+        regex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+    }
+
+    private static let lastURL = try! NSRegularExpression(pattern: #"(://)[^\s"]*$"#)
+
+    /// A password may hold `?`, `#`, `/` and `@` when nobody encoded it; what follows `:` is then no port.
+    private static let user: NSRegularExpression = {
+        let noPort = #"(?!\[)[^\s"/:@?#]*:(?!\d*(?:[/?#]))"#
+        return try! NSRegularExpression(pattern: #"(://)(?:[^\s"/?#]*|\#(noPort)[^\s"/]*|\#(noPort)[^\s"@]*)@"#)
+    }()
 
     private static let query: NSRegularExpression = {
         let word = #"[^\s"?#]*"#
         let name = #"[\w.\[\]%-]+="#
         let isPath = "(?=\(word)/\(word)\\?)"
-        let hasName = "(?=\(word)\\?\(name))"
-        // `#` is common in app text, so only after what is surely a URL or a path.
+        let hasName = "(?=\(word)[?#]\(name))"
+        // `#` is common in app text, so otherwise only after what is surely a URL or a path.
         let hasFragment = "(?=(?:\(word)://|[(=,]*/|[\\w.-]+\\.[\\w-]+(?::\\d+)?/)\(word)#)"
         // Up to a space or a quote, but not the punctuation of the sentence around it.
         let value = #"(?:(?![,).;:]{0,3}(?:[\s"]|$))[^\s"])*"#
-        // A value may hold spaces and quotes: then `&name=` further on shows that the query goes on.
-        let more = "(?:[^&\\n?]*?&\(name)\(value))*"
+        // A value may hold anything: `&name=` further on, before the next query, shows that this one goes on.
+        let more = "(?:(?:(?!\\?\(name))[\\s\\S])*?&\(name)\(value))*"
         let start = #"(?<![^\s"?#])"#
         return try! NSRegularExpression(
             pattern: "\(start)(?:\(isPath)|\(hasName)|\(hasFragment))(\(word))[?#](?=[^\\s\"]*[\\p{L}\\p{N}])\(value)\(more)")
@@ -139,6 +155,11 @@ struct ReportHTML {
         var flags: [String] = []
         if test.weakened > 0 { flags.append(tag(text.weakened(test.weakened))) }
         if test.screensDiffer > 0 { flags.append(tag(text.screensDiffer(test.screensDiffer))) }
+        let unsettled = test.run.steps.filter { unsettledText($0) != nil }.count
+            + (test.run.launch.flatMap(unsettledText) == nil ? 0 : 1)
+        if unsettled > 0 { flags.append(tag(text.unsettled(unsettled))) }
+        let missed = test.run.steps.reduce(test.run.launch?.dataMisses.count ?? 0) { $0 + $1.dataMisses.count }
+        if missed > 0 { flags.append(tag(text.missed(missed))) }
         if test.checkCount == 0 { flags.append(tag(text.noChecks)) }
         return """
         <li><a href="#t\(number)">\(result(test.run.status))<span class="name">\(esc(test.played.test.name))</span>\
@@ -262,6 +283,11 @@ struct ReportHTML {
         var alt: String
         var id: String
         var state: State
+        /// Why it passed without settling; nil when it settled.
+        var unsettled: String?
+        /// The picture is from another moment: the screen before a press that failed, or the one a later step ended on.
+        var frameCopied = false
+        var misses: [RunRequest] = []
         var durationMs: Int?
         var failure = ""
         var checks: [Check]
@@ -277,6 +303,18 @@ struct ReportHTML {
 
     private enum State { case passed, failed, stopped, notPlayed }
 
+    private func unsettledText(_ r: RunStep) -> String? {
+        r.status == .passed && !r.settled ? text.unsettled(r.settleReason) : nil
+    }
+
+    private func unsettledText(_ l: RunLaunch) -> String? {
+        state(l) == .passed && !l.settled ? text.unsettled(l.settleReason) : nil
+    }
+
+    private func state(_ l: RunLaunch) -> State {
+        l.checks.contains { !$0.passed } ? .failed : l.unjudged == true ? .stopped : .passed
+    }
+
     /// Nil when the test neither checks nor keeps its opening screen and the run says nothing of it.
     private func opening(_ test: ReportTest) -> String? {
         let played = test.played.test
@@ -285,7 +323,7 @@ struct ReportHTML {
         guard let launch = test.run.launch else {
             return played.launchChecks.isEmpty && !played.launchScreenshot ? nil : block(test, s, fromLaunch: true)
         }
-        s.state = launch.checks.contains { !$0.passed } ? .failed : launch.unjudged == true ? .stopped : .passed
+        s.state = state(launch); s.unsettled = unsettledText(launch); s.misses = launch.dataMisses
         s.results = launch.checks; s.screen = launch.screen
         s.player = launch.player; s.playerEvents = launch.playerEvents ?? []; s.zero = launch.launchedAt
         s.requests = launch.requests; s.events = launch.events
@@ -305,6 +343,7 @@ struct ReportHTML {
             // A stop skips the step being played and every one after it.
             case .skipped: s.state = r.startedAt == nil ? .notPlayed : .stopped
             }
+            s.unsettled = unsettledText(r); s.frameCopied = r.frameCopied; s.misses = r.dataMisses
             s.durationMs = r.durationMs; s.failure = failure(r); s.results = r.checks; s.screen = r.screen
             s.player = r.player; s.playerEvents = r.playerEvents ?? []; s.zero = r.pressedAt
             s.requests = r.requests; s.events = r.events
@@ -313,11 +352,16 @@ struct ReportHTML {
     }
 
     private func block(_ test: ReportTest, _ s: Screen, fromLaunch: Bool) -> String {
-        var html = "<div class=\"card step\">\n<h4>\(s.title)\(result(s.state))"
+        var html = "<div class=\"card step\">\n<h4>\(s.title)\(s.unsettled.map(tag) ?? result(s.state))"
         if s.screen?.status == .differs { html += tag(text.screenDiffers) }
         if let ms = s.durationMs { html += "<span class=\"muted small time\">\(esc(text.seconds(decimal(Double(ms) / 1000))))</span>" }
         html += "</h4>\n"
-        if s.state != .notPlayed { html += shot(test, s.id, overlay: false, alt: s.alt) }
+        if !s.misses.isEmpty {
+            html += "<div class=\"note warn\"><strong>\(esc(text.dataMiss))</strong><ul>\(s.misses.map(call).joined())</ul></div>\n"
+        }
+        if s.state != .notPlayed {
+            html += shot(test, s.id, overlay: false, alt: s.alt, caption: s.frameCopied ? text.otherMoment : nil)
+        }
 
         let parts = [s.failure, checks(s), comparison(test, s), player(s, fromLaunch: fromLaunch), calls(s.requests), events(s.events)]
             .filter { !$0.isEmpty }
@@ -328,10 +372,10 @@ struct ReportHTML {
         return html + "</div>\n"
     }
 
-    private func shot(_ test: ReportTest, _ id: String, overlay: Bool, alt: String) -> String {
+    private func shot(_ test: ReportTest, _ id: String, overlay: Bool, alt: String, caption: String? = nil) -> String {
         guard let data = image(test, id, overlay) else { return "<p class=\"shot muted\">\(esc(text.noImage))</p>\n" }
         return """
-        <label class="shot"><input type="checkbox"><img alt="\(esc(alt))" src="data:image/jpeg;base64,\(data.base64EncodedString())"></label>
+        <label class="shot"><input type="checkbox"><img alt="\(esc(alt))" src="data:image/jpeg;base64,\(data.base64EncodedString())">\(caption.map { "<span class=\"caption\">\(esc($0))</span>" } ?? "")</label>
 
         """
     }
@@ -372,26 +416,30 @@ struct ReportHTML {
         case .differs:
             line = r.diffPercent.map { text.differsBy(percent($0)) } ?? text.screenDiffers
             marks = shot(test, s.id, overlay: true, alt: text.marked(s.alt))
-        case .skipped: line = text.skipped(r.skip ?? .notPlayed)
+        case .skipped:
+            let reason = r.skip ?? .notPlayed
+            line = reason == .notPlayed && s.frameCopied ? text.skipOtherMoment : text.skipped(reason)
         case .noBaseline: line = text.noBaseline
         case .newBaseline: line = text.newBaseline
         }
-        return "<h5>\(esc(text.screen))</h5><p>\(esc(line))</p>\(marks)"
+        let note = r.status == .differs && r.realApi ? "<p class=\"muted\">\(esc(text.realApi))</p>" : ""
+        return "<h5>\(esc(text.screen))</h5><p>\(esc(line))</p>\(note)\(marks)"
     }
 
     private func calls(_ requests: [RunRequest]) -> String {
         guard !requests.isEmpty else { return "" }
-        let rows = requests.map { r in
-            let bad = r.error != nil || (r.status ?? 0) >= 400
-            let answer = [r.status.map(String.init), r.error].compactMap { $0 }.joined(separator: " ")
-            var row = "<li class=\"call\"><span class=\"mono\"><b>\(esc(r.method ?? ""))</b> \(esc((r.host ?? "") + Self.cutPath(r.path ?? "")))</span>"
-            if let op = r.op { row += " <span class=\"mono\">\(esc(op))</span>" }
-            if !answer.isEmpty { row += " <span class=\"pill \(bad ? "err" : "ok")\">\(esc(answer))</span>" }
-            if let ms = r.durationMs { row += " <span class=\"muted small\">\(ms) ms</span>" }
-            if r.served == true { row += " <span class=\"pill neutral\">\(esc(text.mockedCall))</span>" }
-            return row + "</li>"
-        }
-        return "<h5>\(esc(text.calls))</h5><ul>\(rows.joined())</ul>"
+        return "<h5>\(esc(text.calls))</h5><ul>\(requests.map(call).joined())</ul>"
+    }
+
+    private func call(_ r: RunRequest) -> String {
+        let bad = r.error != nil || (r.status ?? 0) >= 400
+        let answer = [r.status.map(String.init), r.error].compactMap { $0 }.joined(separator: " ")
+        var row = "<li class=\"call\"><span class=\"mono\"><b>\(esc(r.method ?? ""))</b> \(esc((r.host ?? "") + Self.cutPath(r.path ?? "")))</span>"
+        if let op = r.op { row += " <span class=\"mono\">\(esc(op))</span>" }
+        if !answer.isEmpty { row += " <span class=\"pill \(bad ? "err" : "ok")\">\(esc(answer))</span>" }
+        if let ms = r.durationMs { row += " <span class=\"muted small\">\(ms) ms</span>" }
+        if r.served == true { row += " <span class=\"pill neutral\">\(esc(text.mockedCall))</span>" }
+        return row + "</li>"
     }
 
     private func events(_ names: [String]) -> String {
@@ -582,10 +630,11 @@ struct ReportHTML {
     dd { grid-column: 2; }
     .note dt { color: inherit; }
     .changes li + li, .changes + details { margin-top: 12px; }
-    .step { display: grid; grid-template: auto 1fr / minmax(0, 1fr) 320px; gap: 8px 20px; padding: 14px 16px; }
+    .step { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr) 320px; gap: 8px 20px; padding: 14px 16px; }
     .step + .step { margin-top: 8px; }
-    .step > h4, .step > details { grid-column: 1; }
-    .step > .shot { grid-column: 2; grid-row: 1 / span 2; }
+    .step > h4, .step > .note, .step > details { grid-column: 1; }
+    .step > .note { margin-top: 0; }
+    .step > .shot { grid-column: 2; grid-row: 1 / span 3; }
     .step:not(:has(> .shot)) { grid-template: none / minmax(0, 1fr); }
     .press { display: flex; gap: 8px; }
     .number { flex: none; min-width: 20px; color: var(--text-2); font-variant-numeric: tabular-nums; }
@@ -601,6 +650,7 @@ struct ReportHTML {
     .shot input { position: absolute; opacity: 0; }
     .shot img { display: block; width: 320px; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 6px; cursor: zoom-in; }
     .shot input:checked + img { width: 100%; cursor: zoom-out; }
+    .caption { display: block; margin-top: 4px; color: var(--text-2); font-size: 12px; }
     .shot input:focus-visible + img { outline: 2px solid var(--focus); outline-offset: 2px; }
     details .shot { margin-top: 6px; }
     .step:has(input:checked) { grid-template: none / minmax(0, 1fr); }

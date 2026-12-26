@@ -159,11 +159,43 @@ final class ReportHTMLTests: XCTestCase {
         XCTAssertEqual(ReportHTML.cut("channels?token=abc"), "channels")
     }
 
+    func testCutsWhatIdentifiesTheUser() {
+        XCTAssertEqual(ReportHTML.cut("No answer from https://me:s3cret@example.com/a, retry"), "No answer from https://example.com/a, retry")
+        XCTAssertEqual(ReportHTML.cut("(https://me@example.com)"), "(https://example.com)")
+        XCTAssertEqual(ReportHTML.cut("https://me:p@s3cret@example.com/a"), "https://example.com/a")
+        XCTAssertEqual(ReportHTML.cut("https://me:p#s3cret@example.com/a?b=c"), "https://example.com/a")
+        for plain in ["Write to me@example.com", "https://example.com:8443/@me", "https://example.com/users/me@example.com"] {
+            XCTAssertEqual(ReportHTML.cut(plain), plain)
+        }
+    }
+
+    func testCutsFragmentsThatLookLikeAQuery() {
+        XCTAssertEqual(ReportHTML.cut("home#access_token=s3cret"), "home")
+        XCTAssertEqual(ReportHTML.cut("Opened x.example.com#access_token=s3cret now"), "Opened x.example.com now")
+        for plain in ["Channel #5", "Top#5", "Shows #live-button"] { XCTAssertEqual(ReportHTML.cut(plain), plain) }
+    }
+
+    func testCutsQueriesWithSpacesAndQuestionMarks() {
+        XCTAssertEqual(ReportHTML.cut("/a?a=b c?d&token=s3cret"), "/a")
+        XCTAssertEqual(ReportHTML.cut("/a?a=b c/d&token=s3cret"), "/a")
+        XCTAssertFalse(ReportHTML.cut("/a?a=b c/d?\"&token=s3cret").contains("s3cret"))
+        XCTAssertEqual(ReportHTML.cut("GET /a?x=1, GET /b?y=1&z=2, GET home?x=1&y=2"), "GET /a, GET /b, GET home")
+        XCTAssertEqual(ReportHTML.cut("Rock & Roll, Q&A"), "Rock & Roll, Q&A")
+    }
+
     /// The text comes from the app, so it may be anything.
-    func testCutsLongTextFast() {
-        let start = Date()
-        XCTAssertEqual(ReportHTML.cut("/a?" + String(repeating: ").", count: 10_000) + "x"), "/a")
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+    func testLongTextIsShortenedAndCutFast() {
+        for part in ["/?", ").", "x&", " a?b&", "/a?b=c d&", "://a:b", "a/", "/a?b c/d&"] {
+            let start = Date()
+            let cut = ReportHTML.cut("/a?" + String(repeating: part, count: 10_000) + "x")
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, part)
+            XCTAssertLessThan(cut.count, 2100, part)
+            XCTAssertTrue(cut.hasSuffix("…"), part)
+        }
+        let long = String(repeating: "ก", count: 1990)
+        XCTAssertEqual(ReportHTML.cut(long), long)
+        // Shortened before the `@` that shows it is a password.
+        XCTAssertEqual(ReportHTML.cut(long + "https://me:s3cret@example.com"), long + "https://…")
     }
 
     func testEventNames() throws {
@@ -237,6 +269,81 @@ final class ReportHTMLTests: XCTestCase {
         XCTAssertEqual(asked, ["r-00000001 launch false", "r-00000001 a false", "r-00000001 a true", "r-00000001 b false"])
         XCTAssertTrue(page.contains("src=\"data:image/jpeg;base64,AQID\""))
         XCTAssertTrue(page.contains("alt=\"Step 1: Press Select on &quot;Live&quot;\""))
+    }
+
+    func testStepsThatNeverSettled() throws {
+        func page(_ lang: ReportLang) throws -> String {
+            try html([report(steps: ["a", "b", "c", "d", "e"].map { step($0) }, results: [
+                RunStep(stepId: "a", status: .passed, settled: false, settleReason: .appBusy),
+                RunStep(stepId: "b", status: .passed, settled: false, settleReason: .screenMoving),
+                RunStep(stepId: "c", status: .passed, settled: false),
+                RunStep(stepId: "d", status: .passed),
+                // As on the page: a failed step says why it failed.
+                RunStep(stepId: "e", status: .failed, settled: false, settleReason: .appBusy)],
+                launch: RunLaunch(settled: false, settleReason: .appBusy))], lang: lang)
+        }
+        func headings(_ page: String) throws -> [String] { try matches("<h4>(.*?)</h4>", in: page) }
+        let en = try page(.en)
+        let expected = ["Not settled: app still busy", "Not settled: app still busy", "Not settled: screen kept moving", "Not settled"]
+        let heads = try headings(en)
+        for (head, text) in zip(heads, expected) { XCTAssertTrue(head.contains("<span class=\"pill warn\">\(text)</span>"), text) }
+        for head in heads.suffix(2) { XCTAssertFalse(head.contains("Not settled")) }
+        XCTAssertTrue(try line(en).contains("4 screens did not settle"))
+        XCTAssertTrue(try headings(page(.th))[2].contains("ยังไม่นิ่ง: หน้าจอยังขยับอยู่"))
+        XCTAssertFalse(try line(html([full()])).contains("settle"))
+    }
+
+    func testCallsTheMocksDidNotAnswer() throws {
+        let missed = RunRequest(method: "GET", host: "api.example.com", path: "/missed?token=s3cret", status: 404)
+        let op = RunRequest(method: "POST", host: "api.example.com", path: "/graphql", op: "HomeQuery", error: "Timed out")
+        let test = report(steps: [step("a")], results: [RunStep(stepId: "a", status: .passed, events: ["seen"], dataMisses: [missed, op])],
+                          launch: RunLaunch(dataMisses: [missed]))
+        let page = try html([test])
+        XCTAssertFalse(page.contains("s3cret"))
+        assertOrder(["Opening screen", "Not in the recorded data, and the real call failed", "api.example.com/missed",
+                     "Press Select", "Not in the recorded data, and the real call failed", "GET", "api.example.com/missed", "POST",
+                     "api.example.com/graphql", "HomeQuery", "<details"], in: page)
+        XCTAssertTrue(try line(page).contains("3 calls missing from the recorded data"))
+        XCTAssertTrue(try html([test], lang: .th).contains("ไม่มีในข้อมูลที่บันทึกไว้ และเรียกจริงไม่สำเร็จ"))
+        XCTAssertFalse(try line(html([full()])).contains("recorded data"))
+    }
+
+    func testPictureFromAnotherMoment() throws {
+        let caption = "A screen from another moment of this run, not what this press led to"
+        let skipped = ScreenResult(status: .skipped, skip: .notPlayed)
+        func page(_ status: StepStatus, copied: Bool, image: Data? = Data([1])) throws -> String {
+            try html([report(steps: [step("a")], results: [
+                RunStep(stepId: "a", status: status, screenshot: true, frameCopied: copied, screen: skipped)])], image: { _, _, _ in image })
+        }
+        for status in [StepStatus.passed, .failed] {
+            let copied = try page(status, copied: true)
+            assertOrder(["<img", caption, "Screen not compared: the picture is from another moment of this run"], in: copied)
+            XCTAssertFalse(copied.contains("no picture from this run"))
+        }
+        XCTAssertFalse(try page(.passed, copied: false).contains(caption))
+        XCTAssertFalse(try page(.passed, copied: true, image: nil).contains(caption))
+    }
+
+    func testDifferingScreenOnTheRealApi() throws {
+        let note = "This step used the real API; its data may have changed"
+        func page(_ screen: ScreenResult, _ lang: ReportLang = .en) throws -> String {
+            try html([report(steps: [step("a")], results: [RunStep(stepId: "a", status: .passed, screen: screen)])], lang: lang)
+        }
+        XCTAssertTrue(try page(ScreenResult(status: .differs, diffPercent: 1, realApi: true)).contains(note))
+        XCTAssertTrue(try page(ScreenResult(status: .differs, realApi: true), .th).contains("step นี้ใช้ API จริง ข้อมูลอาจเปลี่ยนเอง"))
+        XCTAssertFalse(try page(ScreenResult(status: .differs, diffPercent: 1)).contains(note))
+        XCTAssertFalse(try page(ScreenResult(status: .match, realApi: true)).contains(note))
+    }
+
+    /// Images of a whole report would not fit in memory.
+    func testWritesStepByStep() throws {
+        let head = ReportHead(title: "", app: "", madeAt: Date(), scoutVersion: "", timeZone: .current)
+        var pieces: [Set<String>] = []
+        try ReportHTML(head: head, lang: .en, image: { _, id, _ in Data("<\(id)>".utf8) }).write([full(), full()]) { piece in
+            let ids = ["launch", "a", "b"].filter { piece.contains(Data("<\($0)>".utf8).base64EncodedString()) }
+            if !ids.isEmpty { pieces.append(Set(ids)) }
+        }
+        XCTAssertEqual(pieces, [["launch"], ["a"], ["b"], ["launch"], ["a"], ["b"]])
     }
 
     func testScreenComparison() throws {
