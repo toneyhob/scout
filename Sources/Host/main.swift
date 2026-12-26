@@ -58,6 +58,8 @@ case "run", "serve":
         Simctl.opensWindows = false
     }
     opt.openBrowser = !args.contains("--no-open")
+    // Not in the usage text: only for the SCOUT that `scout mcp` starts.
+    if args.contains("--exit-with-stdin") { ScoutProcess.exitWithStdin() }
     try await Server.run(opt)
 case "mcp":
     await MCPServer.serve(version: version)
