@@ -319,7 +319,8 @@ actor LiveSession: DriverFactory {
     /// The screen as it is now; `settled` says whether the app looks idle, without comparing frames.
     func screen() async throws -> LiveScreen {
         let t = token
-        guard state.status == .ready, let udid = state.udid, let bundleId = state.bundleId else { throw LiveError.notOpen }
+        try checkOpen()
+        guard let udid = state.udid, let bundleId = state.bundleId else { throw LiveError.notOpen }
         let idle = await settler.gateClear(udid: udid, bundleId: bundleId, after: 0, settings: settings(bundleId))
         return try await read(t, udid: udid, bundleId: bundleId, settled: idle)
     }
@@ -327,7 +328,8 @@ actor LiveSession: DriverFactory {
     /// A small JPEG of the screen.
     func screenshot() async throws -> Data {
         let t = token
-        guard state.status == .ready, let udid = state.udid else { throw LiveError.notOpen }
+        try checkOpen()
+        guard let udid = state.udid else { throw LiveError.notOpen }
         let png = Settler.scratchRoot.appendingPathComponent("scout-live-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: png) }
         try FileManager.default.createDirectory(at: Settler.scratchRoot, withIntermediateDirectories: true)
@@ -337,9 +339,15 @@ actor LiveSession: DriverFactory {
         return jpeg
     }
 
+    private func checkOpen() throws {
+        guard state.status != .starting else { throw LiveError.starting }
+        guard state.status == .ready else { throw LiveError.notOpen }
+    }
+
     /// Asked again after each wait of a press.
     private func checkPressable(_ t: Int) throws {
-        guard t == token, state.status == .ready else { throw LiveError.notOpen }
+        guard t == token else { throw LiveError.notOpen }
+        try checkOpen()
         guard !lent else { throw RunnerError.busy }
         if let udid = state.udid, inFlight[udid, default: 0] > 0 { throw LiveError.starting }
         guard !state.needsOpen else { throw LiveError.needsOpen }

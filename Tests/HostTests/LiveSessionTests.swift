@@ -772,6 +772,17 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(remotes.starts, 0)
     }
 
+    func testEverythingWaitsWhileStarting() async throws {
+        remotes.held = true
+        let live = makeLive()
+        try await live.open(udid: udid, bundleId: bundle, test: nil, firebaseDebug: false)
+        await expect(LiveError.starting) { try await live.press(.down) }
+        await expect(LiveError.starting) { try await live.screen() }
+        do { _ = try await live.screenshot(); XCTFail("expected starting") } catch { XCTAssertEqual(error as? LiveError, .starting) }
+        remotes.held = false
+        try await wait(live, .ready)
+    }
+
     func testTwoPressesAtOnce() async throws {
         let live = makeLive(), held = Busy(true)
         try await openHome(live)
