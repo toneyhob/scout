@@ -31,12 +31,9 @@ func options(_ name: String) -> [String] {
     args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
 }
 
-/// The installed layout (npm package): bin/scout next to share/scout/{web,probes,driver,player}.
-/// Not found when running from a checkout, where web/dist, build/ and assets/player-clip are used instead.
+/// This program's own share/scout. Not found when running from a checkout, where web/dist, build/ and assets/player-clip are used instead.
 func installedShare() -> URL? {
-    guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
-    let share = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("share/scout")
-    return FileManager.default.fileExists(atPath: share.path) ? share : nil
+    Bundle.main.executableURL.flatMap(ScoutProcess.installedShare)
 }
 
 switch args.first {
@@ -59,7 +56,7 @@ case "run", "serve":
     }
     opt.openBrowser = !args.contains("--no-open")
     // Not in the usage text: only for the SCOUT that `scout mcp` starts.
-    if args.contains("--exit-with-stdin") { ScoutProcess.exitWithStdin() }
+    opt.exitWithStdin = args.contains("--exit-with-stdin")
     try await Server.run(opt)
 case "mcp":
     await MCPServer.serve(version: version)

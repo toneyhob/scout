@@ -1,4 +1,5 @@
 import Hummingbird
+import Network
 import XCTest
 @testable import Host
 
@@ -15,6 +16,41 @@ private actor Asked {
     struct Item { var method, path, client: String; var query: String?; var body: String }
     private(set) var items: [Item] = []
     func add(_ i: Item) { items.append(i) }
+}
+
+/// A listener that closes its first `lost` connections unanswered, then answers with `answer`, or never when that is nil.
+private final class RawServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "raw")
+    private var lost: Int
+    private var open: [NWConnection] = []
+
+    init(port: Int, lost: Int = 0, answer: String?) throws {
+        self.lost = lost
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .init(rawValue: UInt16(port))!)
+        listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] c in
+            guard let self else { return }
+            open.append(c)
+            c.start(queue: queue)
+            c.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { _, _, _, _ in
+                if self.lost > 0 { self.lost -= 1; return c.cancel() }
+                guard let answer else { return }
+                let text = "HTTP/1.1 200 OK\r\nContent-Length: \(answer.utf8.count)\r\nConnection: close\r\n\r\n\(answer)"
+                c.send(content: Data(text.utf8), isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+            }
+        }
+    }
+
+    func start() async {
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { queue.sync { open.forEach { $0.cancel() }; listener.cancel() } }
 }
 
 /// Asked of real servers on free ports, in temporary folders.
@@ -43,16 +79,20 @@ final class ScoutClientTests: XCTestCase {
     /// The built `scout`, next to the test bundle.
     private static let scout = Bundle(for: ScoutClientTests.self).bundleURL.deletingLastPathComponent().appendingPathComponent("scout")
 
-    private func launcher(_ flags: [String] = ["--exit-with-stdin"]) -> @Sendable (Int) throws -> ScoutProcess {
-        let folders = ["--test-root", root.appendingPathComponent("tests").path, "--web", root.appendingPathComponent("web").path]
-        return { [started, log] port in
-            started.add(try ScoutProcess(executable: Self.scout, arguments: ["run", "--no-open", "--port", "\(port)"] + folders + flags,
-                                         log: log))
+    /// Keeps a started SCOUT away from the user's own folders.
+    private var folders: [String] {
+        ["--test-root", root.appendingPathComponent("tests").path, "--web", root.appendingPathComponent("web").path]
+    }
+
+    private func launcher() -> @Sendable (Int) throws -> ScoutProcess {
+        { [started, log, folders] port in
+            started.add(try ScoutProcess.start(scout: Self.scout, port: port, log: log, options: folders))
         }
     }
 
-    private func makeClient(version: String = "1.2.3") -> ScoutClient {
-        ScoutClient(port: port, version: version, launch: launcher(), log: log)
+    private func makeClient(version: String = "1.2.3", versionTimeout: Double = 5, requestTimeout: Double = 1800) -> ScoutClient {
+        ScoutClient(port: port, version: version, launch: launcher(), log: log, versionTimeout: versionTimeout,
+                    requestTimeout: requestTimeout)
     }
 
     /// A SCOUT that no client started.
@@ -66,9 +106,9 @@ final class ScoutClientTests: XCTestCase {
         try await waitForServer()
     }
 
-    /// Answers `answers[path]`, else 404, and notes what it was asked.
+    /// Answers `answers[path]`, after `delays[path]` seconds, else 404, and notes what it was asked.
     @discardableResult
-    private func runStandIn(_ answers: [String: String]) async throws -> Asked {
+    private func runStandIn(_ answers: [String: String], delays: [String: Double] = [:]) async throws -> Asked {
         let asked = Asked()
         let router = Router()
         for method in [HTTPRequest.Method.get, .post, .put] {
@@ -77,6 +117,7 @@ final class ScoutClientTests: XCTestCase {
                 let client = HTTPFields.Element.Name("X-Scout-Client").flatMap { req.headers[$0] } ?? ""
                 await asked.add(.init(method: method.rawValue, path: req.uri.path, client: client, query: req.uri.query, body: body))
                 guard let answer = answers[req.uri.path] else { throw HTTPError(.notFound) }
+                if let delay = delays[req.uri.path] { try await Task.sleep(for: .seconds(delay)) }
                 return answer
             } }
         }
@@ -173,12 +214,12 @@ final class ScoutClientTests: XCTestCase {
     }
 
     func testPortTakenWhileStarting() async throws {
-        let winner = launcher(), started = started, log = log
+        let winner = launcher(), started = started, log = log, folder = root!
         let client = ScoutClient(port: port, version: "1.2.3", launch: { port in
             _ = try winner(port)
             let deadline = Date() + 10
             while (try? Data(contentsOf: URL(string: "http://127.0.0.1:\(port)/api/version")!)) == nil, Date() < deadline { usleep(20_000) }
-            return started.add(try ScoutProcess(executable: URL(fileURLWithPath: "/usr/bin/false"), arguments: [], log: log))
+            return started.add(try ScoutProcess(executable: URL(fileURLWithPath: "/usr/bin/false"), arguments: [], folder: folder, log: log))
         }, log: log)
         try await ask(client)
         await client.shutdown()
@@ -186,8 +227,8 @@ final class ScoutClientTests: XCTestCase {
     }
 
     func testStartedButEnded() async {
-        let client = ScoutClient(port: port, version: "1.2.3", launch: { [log] _ in
-            try ScoutProcess(executable: URL(fileURLWithPath: "/usr/bin/false"), arguments: [], log: log)
+        let client = ScoutClient(port: port, version: "1.2.3", launch: { [log, folder = root!] _ in
+            try ScoutProcess(executable: URL(fileURLWithPath: "/usr/bin/false"), arguments: [], folder: folder, log: log)
         }, log: log)
         let error = await errorText { try await self.ask(client) }
         XCTAssertEqual(error, "SCOUT didn't start — see \(log.path)")
@@ -224,6 +265,85 @@ final class ScoutClientTests: XCTestCase {
         XCTAssertNil(again)
     }
 
+    /// URLSession itself tries three times.
+    func testConnectionLost() async throws {
+        let server = try RawServer(port: port, lost: 3, answer: Self.version)
+        await server.start()
+        defer { server.stop() }
+        let info = try await makeClient().get("/api/version", as: VersionInfo.self)
+        XCTAssertEqual(info.version, "1.2.3")
+    }
+
+    func testClosesEveryConnection() async throws {
+        let server = try RawServer(port: port, lost: 100, answer: nil)
+        await server.start()
+        defer { server.stop() }
+        let error = await errorText { try await self.ask(self.makeClient()) }
+        XCTAssertEqual(error, "Port \(port) is used by another program — start scout mcp with --port")
+    }
+
+    func testSilentScout() async throws {
+        let server = try RawServer(port: port, answer: nil)
+        await server.start()
+        defer { server.stop() }
+        let error = await errorText { try await self.ask(self.makeClient(versionTimeout: 0.5)) }
+        XCTAssertEqual(error, "SCOUT on port \(port) isn't answering — restart it")
+        XCTAssertEqual(started.all.count, 0)
+    }
+
+    // MARK: - Its folder
+
+    /// A project's own `build` and `driver` must never be taken for SCOUT's: they are injected and compiled.
+    func testStartedFromAProjectWithDecoys() async throws {
+        let fm = FileManager.default, before = fm.currentDirectoryPath
+        let project = root.appendingPathComponent("project")
+        for file in ["build/tvos/ScoutProbe.dylib", "driver/ScoutDriverUITests.swift"] {
+            let url = project.appendingPathComponent(file)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("decoy".utf8).write(to: url)
+        }
+        XCTAssertTrue(fm.changeCurrentDirectoryPath(project.path))
+        defer { _ = fm.changeCurrentDirectoryPath(before) }
+        try await ask(makeClient())
+        let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(text.contains("(probes: \(checkout.appendingPathComponent("build").standardizedFileURL.path)/{"), text)
+        let cwd = try await Simctl.run("/usr/sbin/lsof", ["-a", "-p", "\(started.all[0].pid)", "-d", "cwd", "-Fn"])
+        let folder = String(decoding: cwd.out, as: UTF8.self).split(separator: "\n").last { $0.hasPrefix("n") }?.dropFirst()
+        XCTAssertEqual(folder.map { URL(fileURLWithPath: String($0)).standardizedFileURL.path }, checkout.standardizedFileURL.path)
+    }
+
+    func testFolder() throws {
+        let fm = FileManager.default
+        func program(_ path: String) throws -> URL {
+            let url = root.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+            return url
+        }
+        let installed = try program("package/bin/scout")
+        try fm.createDirectory(at: root.appendingPathComponent("package/share/scout"), withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("scout")
+        try fm.createSymbolicLink(at: link, withDestinationURL: installed)
+        XCTAssertEqual(try ScoutProcess.folder(for: link).path, NSHomeDirectory())
+
+        let built = try program("checkout/.build/debug/scout")
+        _ = try program("checkout/driver/ScoutDriverUITests.swift")
+        XCTAssertEqual(try ScoutProcess.folder(for: built).lastPathComponent, "checkout")
+    }
+
+    func testScoutWithoutItsFiles() async throws {
+        let alone = root.appendingPathComponent("alone/scout")
+        try FileManager.default.createDirectory(at: alone.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: Self.scout, to: alone)
+        let client = ScoutClient(port: port, version: "1.2.3", launch: { [started, log, folders] port in
+            started.add(try ScoutProcess.start(scout: alone, port: port, log: log, options: folders))
+        }, log: log)
+        let error = await errorText { try await self.ask(client) }
+        XCTAssertEqual(error, "Couldn't find SCOUT's own files for \(alone.resolvingSymlinksInPath().path) — install SCOUT again")
+        XCTAssertEqual(started.all.count, 0)
+    }
+
     // MARK: - The process
 
     /// Closing the pipe is what the system does when the parent is killed.
@@ -242,11 +362,81 @@ final class ScoutClientTests: XCTestCase {
     }
 
     func testNormalRunIgnoresStdin() async throws {
-        let child = try launcher([])(port)
+        let child = try ScoutProcess(executable: Self.scout, arguments: ["run", "--no-open", "--port", "\(port)"] + folders,
+                                     folder: root, log: log)
+        _ = started.add(child)
         try await waitForServer()
         child.closeInput()
         try await Task.sleep(for: .seconds(1))
         XCTAssertTrue(child.isRunning)
+    }
+
+    /// The pipe's settings are shared with every process that ever got it as stdin.
+    func testNonBlockingStdinIsNotItsEnd() async throws {
+        let pipe = Pipe(), child = Process()
+        let shared = dup(pipe.fileHandleForReading.fileDescriptor)
+        defer { close(shared) }
+        child.executableURL = Self.scout
+        child.arguments = ["run", "--no-open", "--port", "\(port)", "--exit-with-stdin"] + folders
+        child.standardInput = pipe
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        defer { if child.isRunning { kill(child.processIdentifier, SIGKILL) } }
+        try await waitForServer()
+        XCTAssertEqual(fcntl(shared, F_SETFL, O_NONBLOCK), 0)
+        try pipe.fileHandleForWriting.write(contentsOf: Data([1]))
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(child.isRunning)
+        try pipe.fileHandleForWriting.close()
+        try await wait("the child is still running", seconds: 2) { !child.isRunning }
+    }
+
+    /// With a request held open, SCOUT still ends what it started. `xcrun` runs the one in `DEVELOPER_DIR`, here a
+    /// script, so that no Simulator is asked.
+    func testCleansUpWithARequestOpen() async throws {
+        let fm = FileManager.default
+        let xcrun = root.appendingPathComponent("dev/usr/bin/xcrun"), note = root.appendingPathComponent("log-stream")
+        let probe = root.appendingPathComponent("probes/tvos/ScoutProbe.dylib")
+        for url in [xcrun, probe] { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        try Data().write(to: probe)
+        try Data("""
+        #!/bin/sh
+        case "$*" in
+        "simctl list"*) echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.tvOS-27-0":[{"udid":"SIM-1","name":"Apple TV","state":"Booted"}]}}' ;;
+        "simctl launch"*) echo "com.example.app: 1234" ;;
+        "simctl spawn SIM-1 log"*) [ /dev/fd/0 -ef /dev/null ] && in=null; echo "$$ ${in:-other}" > '\(note.path)'; exec sleep 120 ;;
+        esac
+        """.utf8).write(to: xcrun)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: xcrun.path)
+        let arguments = ["DEVELOPER_DIR=\(root.path)/dev", Self.scout.path, "run", "--no-open", "--port", "\(port)", "--exit-with-stdin",
+                         "--probe-dir", root.appendingPathComponent("probes").path] + folders
+        let client = ScoutClient(port: port, version: "1.2.3", launch: { [started, log, folder = root!] _ in
+            started.add(try ScoutProcess(executable: URL(fileURLWithPath: "/usr/bin/env"), arguments: arguments, folder: folder, log: log))
+        }, log: log)
+        _ = try await client.data("POST", "/api/launch",
+                                  body: Data(#"{"udid":"SIM-1","bundleId":"com.example.app","firebaseDebug":true}"#.utf8))
+        func noted() -> [Substring] { ((try? String(contentsOf: note, encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace) }
+        try await wait("no log stream was started") { noted().count == 2 }
+        let stream = try XCTUnwrap(noted().first.flatMap { pid_t($0) })
+        defer { kill(stream, SIGKILL) }
+        XCTAssertEqual(noted().last, "null")
+
+        let held = NWConnection(host: "127.0.0.1", port: .init(rawValue: UInt16(port))!, using: .tcp)
+        held.start(queue: .global())
+        defer { held.cancel() }
+        let part = "POST /api/har HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nContent-Length: 10\r\n\r\n{"
+        await withCheckedContinuation { sent in
+            held.send(content: Data(part.utf8), completion: .contentProcessed { _ in sent.resume() })
+        }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let start = ContinuousClock.now
+        await client.shutdown()
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(7))
+        XCTAssertTrue(started.all[0].isRunning, "it was killed before it could clean up")
+        try await wait("the child is still running", seconds: 10) { !self.started.all[0].isRunning }
+        XCTAssertEqual(kill(stream, 0), -1, "the log stream was left behind")
     }
 
     func testLogStartsAfreshWhenBig() throws {
@@ -267,6 +457,31 @@ final class ScoutClientTests: XCTestCase {
         XCTAssertEqual(refused, "A Simulator is required")
         let unknown = await errorText { _ = try await client.data("GET", "/api/none") }
         XCTAssertEqual(unknown, "SCOUT answered 404 to GET /api/none")
+    }
+
+    func testPathWithoutSlash() async throws {
+        try await runScout()
+        let error = await errorText { _ = try await self.makeClient().data("GET", "api/net") }
+        XCTAssertEqual(error, "SCOUT has no path api/net")
+    }
+
+    func testManyLongCallsLeaveRoom() async throws {
+        let asked = try await runStandIn(["/api/version": Self.version, "/api/slow": "", "/api/x": Self.version], delays: ["/api/slow": 4])
+        let client = makeClient(versionTimeout: 1)
+        let slow = (0..<8).map { _ in Task { try await client.data("GET", "/api/slow") } }
+        defer { slow.forEach { $0.cancel() } }
+        try await wait("the slow calls didn't start", seconds: 3) { await asked.items.filter { $0.path == "/api/slow" }.count >= 6 }
+        let start = ContinuousClock.now
+        _ = try await client.data("GET", "/api/x")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+    }
+
+    func testRequestTimeout() async throws {
+        try await runStandIn(["/api/version": Self.version, "/api/slow": "done"], delays: ["/api/slow": 1.5])
+        let answer = try await makeClient(versionTimeout: 0.5, requestTimeout: 10).data("GET", "/api/slow")
+        XCTAssertEqual(String(decoding: answer, as: UTF8.self), "done")
+        let cut = await errorText { _ = try await self.makeClient(requestTimeout: 0.5).data("GET", "/api/slow") }
+        XCTAssertTrue(cut?.hasPrefix("SCOUT didn't answer GET /api/slow: ") == true, cut ?? "nil")
     }
 
     func testClientHeader() async throws {

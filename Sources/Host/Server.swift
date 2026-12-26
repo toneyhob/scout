@@ -23,6 +23,8 @@ struct ServerOptions {
     var driverCache: URL { testRoot.appendingPathComponent("driver") }
     /// Open the web UI in the default browser once the server listens (`scout run` without --no-open).
     var openBrowser = false
+    /// End once stdin is closed, even with a request open (`--exit-with-stdin`).
+    var exitWithStdin = false
 
     /// Reads `--test-root <dir>`. False when the folder is missing or given as `--test-root=<dir>`.
     mutating func readTestRoot(_ args: [String]) -> Bool {
@@ -997,7 +999,11 @@ enum Server {
             }
         )
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
-        try await app.runService()
+        if opt.exitWithStdin {
+            try await ScoutProcess.untilStdinCloses { try await app.runService() }
+        } else {
+            try await app.runService()
+        }
         await firebaseLog.stopAll()
         // So that no start waiting for the driver's stop follows it.
         await live.close()

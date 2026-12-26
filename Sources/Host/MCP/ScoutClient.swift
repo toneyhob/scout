@@ -3,12 +3,12 @@ import Foundation
 /// SCOUT's HTTP API for `scout mcp`: asks the SCOUT that runs on the port, or starts one at the first call.
 /// Paths are whole, like `/api/net`. What fails is an `MCPToolError`.
 actor ScoutClient {
-    private enum Listener { case none, scout(version: String), tooOld, other }
+    private enum Listener { case none, scout(version: String), tooOld, silent, other }
 
     /// The version is asked before every request, so a SCOUT that hangs is noticed here.
-    private static let versionTimeout = 5.0
+    private let versionTimeout: Double
     /// A re-record plays the test first, which takes minutes. A SCOUT that ends breaks the connection at once.
-    private static let requestTimeout = 1800.0
+    private let requestTimeout: Double
     private static let startTimeout = Duration.seconds(20)
 
     private let port: Int
@@ -25,10 +25,16 @@ actor ScoutClient {
     private var ended = false
 
     /// `version` is this program's own. `log` is where a SCOUT made by `launch` writes.
-    init(port: Int, version: String, launch: @escaping @Sendable (Int) throws -> ScoutProcess, log: URL) {
+    init(port: Int, version: String, launch: @escaping @Sendable (Int) throws -> ScoutProcess, log: URL,
+         versionTimeout: Double = 5, requestTimeout: Double = 1800) {
         self.port = port; self.version = version; self.launch = launch; self.log = log
+        self.versionTimeout = versionTimeout; self.requestTimeout = requestTimeout
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
+        // The default is 60 s, for a request that names none.
+        config.timeoutIntervalForRequest = requestTimeout
+        // With the default of 6, long calls would leave none for the version to be asked on.
+        config.httpMaximumConnectionsPerHost = 100
         // A debugging proxy set for the whole Mac must not get these.
         config.connectionProxyDictionary = [:]
         session = URLSession(configuration: config)
@@ -43,7 +49,7 @@ actor ScoutClient {
     }
 
     func data(_ method: String, _ path: String, query: [String: String?] = [:], body: Data? = nil) async throws -> Data {
-        var request = request(method, path, query)
+        var request = try request(method, path, query)
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -55,7 +61,7 @@ actor ScoutClient {
         guard FileManager.default.isReadableFile(atPath: file.path) else {
             throw MCPToolError(message: "Couldn't read \(file.path)")
         }
-        let request = request("POST", path)
+        let request = try request("POST", path)
         return try await answer(to: request) { try await $0.upload(for: request, fromFile: file) }
     }
 
@@ -65,7 +71,8 @@ actor ScoutClient {
         return notice
     }
 
-    /// Ends the SCOUT this client started, if any. No call is answered after it.
+    /// Ends the SCOUT this client started, if any; one that is still cleaning up is left to finish. No call is
+    /// answered after it.
     func shutdown() async {
         ended = true
         await process?.end()
@@ -74,13 +81,14 @@ actor ScoutClient {
     // MARK: - Requests
 
     private func request(_ method: String, _ path: String, _ query: [String: String?] = [:],
-                         timeout: Double = requestTimeout) -> URLRequest {
+                         timeout: Double? = nil) throws -> URLRequest {
         var c = URLComponents()
         c.scheme = "http"; c.host = "127.0.0.1"; c.port = port; c.path = path
         // SCOUT reads an empty value as a wrong one, and a plus only as itself.
         let given = query.compactMapValues { $0 }.filter { !$0.value.isEmpty }.sorted { $0.key < $1.key }
         if !given.isEmpty { c.percentEncodedQuery = given.map { "\($0.key)=\(Self.encoded($0.value))" }.joined(separator: "&") }
-        var r = URLRequest(url: c.url!, timeoutInterval: timeout)
+        guard let url = c.url else { throw MCPToolError(message: "SCOUT has no path \(path)") }
+        var r = URLRequest(url: url, timeoutInterval: timeout ?? requestTimeout)
         r.httpMethod = method
         r.setValue("mcp", forHTTPHeaderField: "X-Scout-Client")
         return r
@@ -124,11 +132,11 @@ actor ScoutClient {
 
     private func findOrStart() async throws {
         if try await isFound() { return }
-        // One that still runs but no longer listens would keep its log and its Simulator work.
+        // One that still runs but no longer listens is of no more use.
         await process?.end()
         guard !ended else { throw MCPToolError(message: "scout mcp is ending") }
         let started: ScoutProcess
-        do { started = try launch(port) } catch {
+        do { started = try launch(port) } catch let error as MCPToolError { throw error } catch {
             throw MCPToolError(message: "Couldn't start SCOUT: \(error.localizedDescription)")
         }
         process = started
@@ -157,22 +165,30 @@ actor ScoutClient {
             return true
         case .tooOld:
             throw MCPToolError(message: "The SCOUT on port \(port) is too old for scout mcp — update it and start it again")
+        case .silent:
+            throw MCPToolError(message: "SCOUT on port \(port) isn't answering — restart it")
         case .other:
             throw MCPToolError(message: "Port \(port) is used by another program — start scout mcp with --port")
         }
     }
 
-    private func listener() async -> Listener {
+    private func listener(again: Bool = true) async -> Listener {
         do {
-            let (data, _) = try await session.data(for: request("GET", "/api/version", timeout: Self.versionTimeout))
+            let (data, _) = try await session.data(for: try request("GET", "/api/version", timeout: versionTimeout))
             if let info = try? JSONDecoder().decode(VersionInfo.self, from: data), info.name == "SCOUT" {
                 return .scout(version: info.version)
             }
             // Up to 0.5.0 only the page tells that this is SCOUT.
-            let (page, _) = try await session.data(for: request("GET", "/", timeout: Self.versionTimeout))
+            let (page, _) = try await session.data(for: try request("GET", "/", timeout: versionTimeout))
             return String(decoding: page, as: UTF8.self).contains("<title>SCOUT</title>") ? .tooOld : .other
         } catch {
-            return (error as? URLError)?.code == .cannotConnectToHost ? .none : .other
+            switch (error as? URLError)?.code {
+            case .cannotConnectToHost: return .none
+            case .timedOut: return .silent
+            // A SCOUT that is just ending: the next question finds nothing on the port.
+            case .networkConnectionLost where again: return await listener(again: false)
+            default: return .other
+            }
         }
     }
 }
@@ -183,7 +199,7 @@ extension ScoutClient {
         let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/SCOUT/mcp.log")
         self.init(port: port, version: version, launch: { port in
             guard let scout = Bundle.main.executableURL else { throw CocoaError(.executableNotLoadable) }
-            return try ScoutProcess(executable: scout, arguments: ["run", "--no-open", "--port", "\(port)", "--exit-with-stdin"], log: log)
+            return try ScoutProcess.start(scout: scout, port: port, log: log)
         }, log: log)
     }
 }
@@ -192,8 +208,6 @@ extension ScoutClient {
 /// this process, however that ends.
 final class ScoutProcess: @unchecked Sendable {
     private static let maxLog: UInt64 = 5 << 20
-    /// Longer than a SCOUT takes that `exitWithStdin` has to stop.
-    private static let endTimeout = Duration.seconds(12)
 
     private let process = Process()
     private let input = Pipe()
@@ -201,13 +215,43 @@ final class ScoutProcess: @unchecked Sendable {
     var isRunning: Bool { process.isRunning }
     var pid: pid_t { process.processIdentifier }
 
-    init(executable: URL, arguments: [String], log: URL) throws {
+    /// Starts the program `scout`. Without its own folder, a SCOUT from a checkout would take the probe and the driver,
+    /// code that it injects and compiles, from whatever project the AI client was opened in.
+    static func start(scout: URL, port: Int, log: URL, options: [String] = []) throws -> ScoutProcess {
+        try ScoutProcess(executable: scout, arguments: ["run", "--no-open", "--port", "\(port)", "--exit-with-stdin"] + options,
+                         folder: folder(for: scout), log: log)
+    }
+
+    /// The checkout, where SCOUT finds its files by relative paths. The installed one doesn't use them, so any folder
+    /// that isn't a project will do.
+    static func folder(for scout: URL) throws -> URL {
+        if installedShare(of: scout) != nil { return FileManager.default.homeDirectoryForCurrentUser }
+        let program = scout.resolvingSymlinksInPath()
+        var folder = program.deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: folder.appendingPathComponent("driver/ScoutDriverUITests.swift").path) {
+            guard folder.path != "/" else {
+                throw MCPToolError(message: "Couldn't find SCOUT's own files for \(program.path) — install SCOUT again")
+            }
+            folder.deleteLastPathComponent()
+        }
+        return folder
+    }
+
+    /// The installed layout (npm package): bin/scout next to share/scout/{web,probes,driver,player}.
+    static func installedShare(of scout: URL) -> URL? {
+        let share = scout.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("share/scout")
+        return FileManager.default.fileExists(atPath: share.path) ? share : nil
+    }
+
+    init(executable: URL, arguments: [String], folder: URL, log: URL) throws {
         // A child that got the write end too would keep SCOUT running.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
         let out = try Self.openLog(log)
         defer { try? out.close() }
         process.executableURL = executable
         process.arguments = arguments
+        process.currentDirectoryURL = folder
         process.standardInput = input
         process.standardOutput = out
         process.standardError = out
@@ -226,25 +270,44 @@ final class ScoutProcess: @unchecked Sendable {
 
     func closeInput() { try? input.fileHandleForWriting.close() }
 
-    /// Returns once it has ended.
+    /// Tells it to end and waits up to 5 s. It is never killed: it may have to end what it started in the Simulator
+    /// first, which takes up to a minute, and then ends by itself.
     func end() async {
         closeInput()
-        let deadline = ContinuousClock.now + Self.endTimeout
-        while isRunning {
-            if ContinuousClock.now > deadline { kill(pid, SIGKILL) }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while isRunning, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
-    /// The other side, in the SCOUT that was started: ends it like Ctrl-C once stdin is closed.
-    static func exitWithStdin() {
+    /// The other side, in the SCOUT that was started: runs `service` until stdin is closed, which ends it like Ctrl-C.
+    /// Returns when it has ended, or 10 s later when a request is still open, so that the caller can clean up.
+    static func untilStdinCloses(_ service: @escaping @Sendable () async throws -> Void) async throws {
+        // Processes that SCOUT starts get its stdin, and one could change how the pipe is read.
+        let input = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3), null = open("/dev/null", O_RDONLY | O_CLOEXEC)
+        dup2(null, STDIN_FILENO)
+        let (ended, end) = AsyncThrowingStream<Void, Error>.makeStream()
+        Task {
+            do { try await service(); end.finish() } catch { end.finish(throwing: error) }
+        }
         Thread.detachNewThread {
-            var byte: UInt8 = 0
-            while case let n = read(STDIN_FILENO, &byte, 1), n > 0 || (n < 0 && errno == EINTR) {}
+            waitForEnd(of: input)
             kill(getpid(), SIGTERM)
-            // A request that is still being answered would hold it up for minutes.
             sleep(10)
+            end.finish()
+            // Stopping the driver takes up to 35 s; a cleanup that hangs must not keep SCOUT alive.
+            sleep(50)
             _exit(1)
+        }
+        for try await _ in ended {}
+    }
+
+    private static func waitForEnd(of fd: Int32) {
+        var byte: UInt8 = 0
+        while true {
+            let n = read(fd, &byte, 1)
+            if n > 0 || (n < 0 && errno == EINTR) { continue }
+            guard n < 0, errno == EAGAIN else { return }
+            var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            poll(&p, 1, -1)
         }
     }
 }
