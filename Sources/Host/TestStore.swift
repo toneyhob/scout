@@ -312,11 +312,13 @@ struct TestStore: Sendable {
     }
 
     /// `<device>-<os>` for the folder of one device's baselines, with anything outside `[A-Za-z0-9._-]` as `_`.
-    func baselineKey(device: String, osVersion: String) -> String {
+    static func baselineKey(device: String, osVersion: String) -> String {
         String("\(device)-\(osVersion)".unicodeScalars.map { c in
             c.isASCII && (CharacterSet.alphanumerics.contains(c) || "._-".unicodeScalars.contains(c)) ? Character(c) : "_"
         })
     }
+
+    func baselineKey(device: String, osVersion: String) -> String { Self.baselineKey(device: device, osVersion: osVersion) }
 
     private func baselineDir(_ bundleId: String, _ testId: String, _ key: String) throws -> URL {
         guard key.range(of: "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }

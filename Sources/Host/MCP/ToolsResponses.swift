@@ -36,6 +36,9 @@ extension MCPTool {
                     MCPField(name: "step", type: .integer, description: """
                         With change or restore: only the answers recorded in this step, from 1; 0 is the opening screen. All if left out.
                         """),
+                    MCPField(name: "entry", type: .string, description: """
+                        With change or restore, instead of `step`: only the answer with this id, from list_responses.
+                        """),
                     .ofApp,
                 ]) { args, _ in
                 MCPResult(text: try await c.edits.run { try await c.mockResponse(args) })
@@ -53,6 +56,9 @@ private struct RecordedEndpoint {
     var isNeverMocked: Bool
 
     var name: String { Masking.url(key) }
+
+    /// Those that their step doesn't tell apart.
+    var twins: [DataEntrySummary] { entries.filter { e in entries.count { $0.step == e.step } > 1 } }
 
     static func all(_ entries: [DataEntrySummary], of test: UITestCase) -> [RecordedEndpoint] {
         var all: [RecordedEndpoint] = []
@@ -152,12 +158,26 @@ private extension ToolContext {
             shown = all.filter { $0.key.localizedCaseInsensitiveContains(wanted) }
             if shown.isEmpty { throw unknown(wanted, all, t) }
         }
-        let lines = shown.flatMap { p in
-            ["\(p.name), " + (p.isNeverMocked ? "real API, never mocked: its host is one of dataExcludeHosts" : mocked.contains(p.key) ? "mocked" : "real API")
-                + ", \(count(p.entries.count, "answer")):"]
-                + p.entries.map { "   \($0.id)  \(t.test.place($0.step))  \($0.status)  \($0.size) bytes\($0.edited ? "  edited" : "")" }
+        let requests = try await requests(of: shown.flatMap(\.twins), t)
+        let lines = shown.flatMap { p -> [String] in
+            let use = p.isNeverMocked ? "real API, never mocked: its host is one of dataExcludeHosts" : mocked.contains(p.key) ? "mocked" : "real API"
+            return ["\(p.name), \(use), \(count(p.entries.count, "answer")):"] + p.entries.map { e in
+                let parts = [e.id, t.test.place(e.step), "\(e.status)", "\(e.size) bytes", e.edited ? "edited" : nil, requests[e.id]]
+                return "   " + parts.compactMap { $0 }.joined(separator: "  ")
+            }
         }
         return shorten("Recorded answers of \(t.title):\n" + lines.joined(separator: "\n"))
+    }
+
+    /// The query and the variables of `entries`, by id. Read one by one, as the list of answers doesn't have them.
+    func requests(of entries: [DataEntrySummary], _ t: SavedTest) async throws -> [String: String] {
+        var all: [String: String] = [:]
+        for e in entries {
+            let e = try await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self), url = Masking.url(e.url)
+            let parts = [url.firstIndex(of: "?").map { String(url[$0...]) }, e.vars.map(Masking.body)].compactMap { $0 }
+            all[e.id] = parts.isEmpty ? "no query" : parts.map { oneLine(shorten($0, limit: 500)) }.joined(separator: "  ")
+        }
+        return all
     }
 
     func answer(_ id: String, path: String?, of t: SavedTest) async throws -> String {
@@ -195,13 +215,14 @@ private extension ToolContext {
 
     /// All reading, changing and saving of a call happens in here.
     func mockResponse(_ args: MCPArguments) async throws -> String {
-        let action = try args.string("action"), step = try? args.int("step")
+        let action = try args.string("action"), step = try? args.int("step"), id = try? args.string("entry")
         if action != "change", let extra = ["status", "set", "body"].first(where: args.has) {
             throw MCPToolError(message: "`\(extra)` goes with the action change, not with \(action)")
         }
-        if step != nil, ["recorded", "real"].contains(action) {
-            throw MCPToolError(message: "`step` goes with change or restore: an endpoint is mocked in all steps or in none")
+        if step != nil || id != nil, ["recorded", "real"].contains(action) {
+            throw MCPToolError(message: "`\(id == nil ? "step" : "entry")` goes with change or restore: an endpoint is mocked with all its answers or not")
         }
+        if step != nil, id != nil { throw MCPToolError(message: "Give either `entry` or `step`, not both") }
         let change = action == "change" ? try AnswerChange(args) : nil
 
         let t = try await test(args), mocked = t.test.settings?.mockEndpoints ?? []
@@ -215,7 +236,7 @@ private extension ToolContext {
         if endpoint.isNeverMocked, action == "recorded" || action == "change" {
             throw MCPToolError(message: "\(endpoint.name) is never mocked: its host is one of dataExcludeHosts, which are for sign-in and tokens")
         }
-        let entries = try step.map { n in
+        var entries = try step.map { n in
             let id = n == 0 ? nil : try t.stepId(n), found = endpoint.entries.filter { $0.step == id }
             guard !found.isEmpty else {
                 throw MCPToolError(message: "\(endpoint.name) has no answer recorded in \(stepName(n)); it has: "
@@ -223,6 +244,13 @@ private extension ToolContext {
             }
             return found
         } ?? endpoint.entries
+        if let id {
+            entries = entries.filter { $0.id == id }
+            guard !entries.isEmpty else {
+                throw MCPToolError(message: shorten("\(id) isn't an answer of \(endpoint.name); it has: "
+                    + endpoint.entries.map(t.test.label).joined(separator: ", ")))
+            }
+        }
 
         switch change {
         case let change?: return try await save(change, to: entries, of: endpoint, in: t, isMocked: isMocked)
@@ -248,8 +276,10 @@ private extension ToolContext {
             let others = (settings["mockEndpoints"] as? [String] ?? []).filter { $0 != key }
             settings["mockEndpoints"] = on ? others + [key] : others
         })
-        try await save(t)
+        do { try await save(t) } catch { throw refused(error) }
     }
+
+    private func refused(_ error: Error) -> Error { busy(error) ?? helped(error) }
 
     private func save(_ change: AnswerChange, to entries: [DataEntrySummary], of endpoint: RecordedEndpoint, in t: SavedTest,
                       isMocked: Bool) async throws -> String {
@@ -274,7 +304,7 @@ private extension ToolContext {
         let notMocked = isMocked ? "" : " \(endpoint.name) is still not mocked."
         for (i, (entry, edit)) in edits.enumerated() {
             do { _ = try await scout.data("PUT", "\(t.path)/data/\(entry.id)", body: try JSONEncoder().encode(edit)) } catch {
-                let reason = helped(error).text
+                let reason = refused(error).text
                 func labels(_ part: ArraySlice<(entry: DataEntrySummary, edit: Edit)>) -> String {
                     part.isEmpty ? "none" : part.map { t.test.label($0.entry) }.joined(separator: ", ")
                 }
@@ -301,7 +331,7 @@ private extension ToolContext {
                 _ = try await scout.data("POST", "\(t.path)/data/\(e.id)/restore")
                 restored.append(t.test.label(e))
             } catch let error as MCPToolError {
-                left.append("\(t.test.label(e)): \(helped(error).text)")
+                left.append("\(t.test.label(e)): \(refused(error).text)")
                 // These two are about one answer; anything else would stop the next ones too.
                 guard ["This answer is the recorded one already", "This answer was changed before SCOUT kept originals"].contains(error.message) else {
                     left += entries[(i + 1)...].map { "\(t.test.label($0)): not tried" }

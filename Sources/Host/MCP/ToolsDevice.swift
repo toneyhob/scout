@@ -287,6 +287,8 @@ func fullPath(_ path: String, for input: String, like example: String) throws ->
 func busy(_ error: Error) -> MCPToolError? {
     switch (error as? MCPToolError)?.message {
     case Busy.recording: MCPToolError(message: "A recording is running, so this can't be done now — end it with stop_recording first")
+    case "This test is being recorded — stop recording first":
+        MCPToolError(message: "This test is being recorded, so it can't be changed now — end that with stop_recording first")
     case Busy.playing: MCPToolError(message: "A test is playing, so this can't be done now — wait for it or call stop_run")
     default: nil
     }

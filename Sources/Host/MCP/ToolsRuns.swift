@@ -5,16 +5,47 @@ import UITest
 
 /// The queue that run_tests started, or that get_run saw playing: what get_run and make_report mean without inputs.
 actor LastQueue {
-    struct Queue { var app: String; var tests: [String]; var since: Double }
+    struct Queue {
+        var app: String
+        var tests: [String]
+        var since: Double
+        /// When it was first seen to have ended.
+        var ended: Double?
+        /// The ids of the runs it was seen to make, by test.
+        var runs: [String: String] = [:]
+
+        /// Its run of `test`. The Host doesn't keep which runs a queue made, so one it wasn't seen to make goes by its time.
+        func run(of test: String, in all: [RunSummary]) -> RunSummary? {
+            let ended = all.filter { $0.status != .running }
+            return ended.first { $0.id == runs[test] }
+                ?? ended.last { $0.startedAt >= since && $0.startedAt <= self.ended ?? .infinity }
+        }
+    }
 
     private(set) var queue: Queue?
+    /// One seen before its first test began. It can also be a recording that first plays the steps before it, which saves no run.
+    private(set) var unsure: Queue?
 
-    func began(_ q: Queue) { queue = q }
+    func began(_ q: Queue) { queue = q; unsure = nil }
 
-    func saw(_ p: RunProgress) {
-        let started = (p.finished.values.map(\.startedAt) + [p.current?.startedAt].compactMap { $0 }).min()
-        if let queue, started == nil, queue.app == p.bundleId, queue.tests == p.queue { return }
-        queue = Queue(app: p.bundleId, tests: p.queue, since: started ?? Date().timeIntervalSince1970)
+    func saw(_ p: RunProgress?) {
+        let now = Date().timeIntervalSince1970
+        guard let p else {
+            if queue?.ended == nil { queue?.ended = now }
+            if unsure?.ended == nil { unsure?.ended = now }
+            return
+        }
+        func isSame(_ q: Queue?) -> Bool { q.map { $0.ended == nil && $0.app == p.bundleId && $0.tests == p.queue } ?? false }
+        var runs = p.finished
+        if let current = p.current { runs[current.testId] = current.summary }
+        // The run of such a recording doesn't wait for a comparison of its screens.
+        if !p.finished.isEmpty || p.current?.screensPending == true {
+            began(Queue(app: p.bundleId, tests: p.queue, since: runs.values.map(\.startedAt).min() ?? now, runs: runs.mapValues(\.id)))
+        } else if p.current != nil {
+            unsure = nil
+        } else if !isSame(queue), !isSame(unsure) {
+            unsure = Queue(app: p.bundleId, tests: p.queue, since: now)
+        }
     }
 }
 
@@ -97,6 +128,24 @@ private struct RunScreen {
     var canAccept: Bool { step != nil && (result?.status == .differs || result?.status == .noBaseline) }
 }
 
+/// How much of a run is written, so that an answer about many screens still fits.
+private struct RunDetail {
+    /// Of each expected and found text, in bytes.
+    var text: Int
+    /// Places of each screen that differs.
+    var spots: Int
+
+    static let all = RunDetail(text: 1_000, spots: .max)
+
+    /// What `write` makes with the most detail that fits in `limit`; `more` says how to read what is left out.
+    static func fitted(_ limit: Int = 19_000, more: String, _ write: (RunDetail) -> String) -> String {
+        let whole = write(.all)
+        if whole.utf8.count <= limit { return whole }
+        let less = [RunDetail(text: 1_000, spots: 3), RunDetail(text: 1_000, spots: 0), RunDetail(text: 200, spots: 0)].map(write)
+        return shorten(less.first { $0.utf8.count <= limit } ?? less[2], limit: limit) + "\nDetails were left out to keep this short: \(more)."
+    }
+}
+
 private struct RunText {
     var run: TestRun
     var saved: SavedTest
@@ -120,53 +169,88 @@ private struct RunText {
 
     private func isPlayed(_ s: RunStep) -> Bool { s.status == .passed || s.status == .failed || s.status == .skipped && s.startedAt != nil }
 
-    /// Each step, or only what needs a look when not `whole`.
-    func text(whole: Bool) -> String {
+    private var launchFailed: Bool { run.launch?.checks.contains { !$0.passed } ?? false }
+
+    var head: String {
         let left = run.steps.count { !isPlayed($0) }
         var lines = ["\(title), \(run.status.rawValue), \(clock(run.startedAt, "yyyy-MM-dd HH:mm")) on \(run.device) \(run.osVersion): "
             + "\(run.summary.passed) passed, \(run.summary.failed) failed" + (left > 0 ? ", \(left) not played" : "")]
         if test.updatedAt > run.startedAt {
             lines.append("The test was changed after this run. Steps are numbered as they are in it now.")
         }
-        if let error = run.error { lines.append("Error: \(Masking.body(error))") }
-        if let warning = run.warning { lines.append("Note: \(Masking.body(warning))") }
-        let names = screens.map(\.name)
-        if let l = run.launch {
-            let failed = l.checks.contains { !$0.passed }
-            let more = checks(l.checks, now: test.launchChecks) + misses(l.dataMisses) + screen(l.screen)
-            if whole || failed || !more.isEmpty {
-                let state = failed ? "failed" : l.unjudged == true ? "stopped" : "passed"
-                lines.append("\(names[0]): \(state)\(l.settled ? "" : " (\(words.unsettled(l.settleReason)))")")
-                lines += more
-            }
-        }
-        for (s, name) in zip(run.steps, names.suffix(run.steps.count)) {
-            let more = failure(s) + checks(s.checks, now: test.steps.first { $0.id == s.stepId }?.checks ?? []) + misses(s.dataMisses) + screen(s.screen)
-            guard whole || isPlayed(s) && (s.status != .passed || !more.isEmpty) else { continue }
-            let state = !isPlayed(s) ? "not played" : s.status == .skipped ? "stopped" : s.status.rawValue
-            lines.append("\(name): \(state)" + (s.status == .passed && !s.settled ? " (\(words.unsettled(s.settleReason)))" : ""))
-            lines += more
-        }
+        if let error = run.error { lines.append("Error: \(plain(error))") }
+        if let warning = run.warning { lines.append("Note: \(plain(warning))") }
         if run.screensPending { lines.append("Its screens are still being compared: call get_run with `test`, `run` and `wait` for that.") }
-        if screens.contains(where: { $0.result?.status == .differs }) {
-            lines.append("If the person says that the new look is right, accept_screens makes these screens the baseline; compare_screens compares them again.")
-        }
         return lines.joined(separator: "\n")
     }
 
-    private func failure(_ s: RunStep) -> [String] {
-        guard s.status == .failed, s.error != nil || s.expected != nil || s.actual != nil else { return [] }
-        return ["   " + ([s.error.map(Masking.body)].compactMap { $0 }
-            + (s.expected == nil && s.actual == nil ? [] : [difference(s.expected ?? "", s.actual ?? "")])).joined(separator: ": ")]
+    /// What failed, with what was expected and found.
+    func failures(_ detail: RunDetail) -> [String] {
+        let names = screens.map(\.name)
+        var lines: [String] = []
+        if launchFailed, let l = run.launch {
+            lines += ["\(names[0]): failed"] + checks(l.checks, now: test.launchChecks, detail) + misses(l.dataMisses)
+        }
+        for (s, name) in zip(run.steps, names.suffix(run.steps.count)) where s.status == .failed {
+            lines += ["\(name): failed"] + failure(s, detail) + checks(s.checks, now: test.steps.first { $0.id == s.stepId }?.checks ?? [], detail)
+                + misses(s.dataMisses)
+        }
+        return lines
     }
 
-    private func difference(_ expected: String, _ actual: String) -> String {
-        "expected \(shorten(Masking.body(expected), limit: 1_000)), found \(shorten(Masking.body(actual), limit: 1_000))"
+    /// The screens that differ, then what else is to be said of screens. Nothing for one that matches.
+    func screens(_ detail: RunDetail) -> [String] {
+        let differ = screens.filter { $0.result?.status == .differs }, others = screens.filter { $0.result?.status != .differs }
+        let lines = (differ + others).filter { !screen($0.result, detail).isEmpty }.flatMap { ["\($0.name):"] + screen($0.result, detail) }
+        let without = uncompared
+        return lines + (without.isEmpty ? [] : ["\(count(without.count, "screen")) not compared, for want of a picture that can be read: "
+            + without.map { $0.step.map(stepName) ?? $0.name }.joined(separator: ", ")])
     }
 
-    private func checks(_ results: [CheckResult], now: [Check]) -> [String] {
+    /// Played, but with no result.
+    var uncompared: [RunScreen] {
+        guard !run.screensPending else { return [] }
+        let played = Set(run.steps.filter(isPlayed).map(\.stepId) + [LaunchScreen.id])
+        return screens.filter { $0.result == nil && played.contains($0.id) }
+    }
+
+    /// Each step, or only those with something to say that isn't said by the others when not `whole`.
+    func steps(whole: Bool) -> [String] {
+        let names = screens.map(\.name)
+        var lines: [String] = []
+        if let l = run.launch {
+            let more = launchFailed ? [] : misses(l.dataMisses)
+            if whole || !more.isEmpty || l.unjudged == true {
+                let state = launchFailed ? "failed" : l.unjudged == true ? "stopped" : "passed"
+                lines += ["\(names[0]): \(state)\(l.settled ? "" : " (\(words.unsettled(l.settleReason)))")"] + more
+            }
+        }
+        for (s, name) in zip(run.steps, names.suffix(run.steps.count)) {
+            let more = s.status == .failed ? [] : misses(s.dataMisses), isStopped = isPlayed(s) && s.status == .skipped
+            guard whole || isStopped || !more.isEmpty else { continue }
+            let state = !isPlayed(s) ? "not played" : isStopped ? "stopped" : s.status.rawValue
+            lines += ["\(name): \(state)" + (s.status == .passed && !s.settled ? " (\(words.unsettled(s.settleReason)))" : "")] + more
+        }
+        return lines
+    }
+
+    /// A text of the app or of an error, masked, on one line.
+    private func plain(_ s: String, _ limit: Int = 1_000) -> String { oneLine(shorten(Masking.body(s), limit: limit)) }
+
+    private func failure(_ s: RunStep, _ detail: RunDetail) -> [String] {
+        guard s.error != nil || s.expected != nil || s.actual != nil else { return [] }
+        return ["   " + ([s.error.map { plain($0, detail.text) }].compactMap { $0 }
+            + (s.expected == nil && s.actual == nil ? [] : [difference(s.expected ?? "", s.actual ?? "", detail)])).joined(separator: ": ")]
+    }
+
+    private func difference(_ expected: String, _ actual: String, _ detail: RunDetail) -> String {
+        "expected \(plain(expected, detail.text)), found \(plain(actual, detail.text))"
+    }
+
+    private func checks(_ results: [CheckResult], now: [Check], _ detail: RunDetail) -> [String] {
         results.filter { !$0.passed }.map { r in
-            "   \(now.first { $0.id == r.checkId }.map { masked($0).describe } ?? "a check no longer in the test"): \(difference(r.expected, r.actual))"
+            let check = now.first { $0.id == r.checkId }.map { oneLine(masked($0).describe) } ?? "a check no longer in the test"
+            return "   \(check): \(difference(r.expected, r.actual, detail))"
         }
     }
 
@@ -175,7 +259,7 @@ private struct RunText {
     }
 
     /// Nothing for a screen that matches.
-    func screen(_ r: ScreenResult?) -> [String] {
+    func screen(_ r: ScreenResult?, _ detail: RunDetail = .all) -> [String] {
         guard let r else { return [] }
         switch r.status {
         case .match: return []
@@ -185,13 +269,13 @@ private struct RunText {
         case .differs:
             let what = r.sizeMismatch ? words.differsInSize
                 : r.diffPercent.map { words.differsBy(String(format: $0 < 0.01 ? "%.2g" : "%.2f", $0)) } ?? words.screenDiffers
-            return ["   " + what + (r.realApi ? ". \(words.realApi)" : "")] + r.spots.prefix(10).map { "      " + spot($0) }
-                + (r.spots.count > 10 ? ["      and \(count(r.spots.count - 10, "more place"))"] : [])
+            return ["   " + what + (r.realApi ? ". \(words.realApi)" : "")] + r.spots.prefix(detail.spots).map { "      " + spot($0) }
+                + (r.spots.count > detail.spots ? ["      \(count(r.spots.count - detail.spots, "more place")) left out"] : [])
         }
     }
 
     private func spot(_ s: ScreenSpot) -> String {
-        let a = "“\(s.a ?? "")”", b = "“\(s.b ?? "")”"
+        let a = "“\(plain(s.a ?? "", 200))”", b = "“\(plain(s.b ?? "", 200))”"
         switch s.kind {
         case .focusMoved: return "focus is on \(b), was on \(a)"
         case .moved:
@@ -218,14 +302,14 @@ private extension ToolContext {
     /// What plays now, remembered for later calls without inputs.
     func progress() async throws -> RunProgress? {
         let now = try await scout.get("/api/run", as: RunNow.self).run
-        if let now { await queue.saw(now) }
+        await queue.saw(now)
         return now
     }
 
-    /// What still plays at `deadline`; nil when it ended.
-    func waitForQueue(until deadline: ContinuousClock.Instant, _ call: MCPCall) async throws -> RunProgress? {
+    /// What still plays at `deadline`; nil when it ended, or `test` has its result.
+    func waitForQueue(until deadline: ContinuousClock.Instant, for test: String? = nil, _ call: MCPCall) async throws -> RunProgress? {
         var nextReport = ContinuousClock.now
-        while let p = try await progress() {
+        while let p = try await progress(), test.map({ p.queue.contains($0) && p.finished[$0] == nil }) ?? true {
             guard ContinuousClock.now < deadline else { return p }
             if ContinuousClock.now >= nextReport {
                 nextReport += .seconds(5)
@@ -253,7 +337,7 @@ private extension ToolContext {
         }
         let left = p.queue.dropFirst(p.index + 1).filter { p.finished[$0] == nil }
         if !left.isEmpty { lines.append("Still to play: " + left.map(name).joined(separator: ", ")) }
-        return shorten(lines.joined(separator: "\n"), limit: 5_000)
+        return shorten(lines.joined(separator: "\n"))
     }
 
     func stillWorking(_ p: RunProgress) async throws -> String {
@@ -280,7 +364,7 @@ private extension ToolContext {
             return "Playing \(what). get_run shows how far it is, and waits for the results with `wait` true. A person can watch at \(page)."
         }
         if let p = try await waitForQueue(until: deadline, call) { return try await stillWorking(p) }
-        return "\(what.prefix(1).uppercased() + what.dropFirst()): done.\n\n" + (try await lastResults(until: deadline))
+        return try await lastResults(of: what, until: deadline)
     }
 
     func testsToPlay(_ args: MCPArguments) async throws -> (app: String, tests: [TestSummary]) {
@@ -328,10 +412,18 @@ private extension ToolContext {
         if let p = try await progress(), t.map({ p.bundleId == $0.test.bundleId && p.queue.contains($0.test.id) && p.finished[$0.test.id] == nil }) ?? true,
            runId == nil || runId == p.current?.id {
             guard wait else { return try await text(p) + "\nCall get_run with `wait` true for the results, or stop_run to stop it." }
-            if let p = try await waitForQueue(until: deadline, call) { return try await stillWorking(p) }
+            if let p = try await waitForQueue(until: deadline, for: t?.test.id, call) { return try await stillWorking(p) }
         }
         guard let t else { return try await lastResults(until: wait ? deadline : .now) }
-        return shorten(render(try await compared(run(runId, of: t), until: wait ? deadline : .now), of: t).text(whole: true))
+        // The screens are compared after the last test, however long that takes.
+        let isPlaying = try await progress() != nil
+        let result = render(try await compared(run(runId, of: t), until: wait && !isPlaying ? deadline : .now), of: t)
+        var before = ""
+        if runId == nil, let q = try await lastQueue(), q.app == t.test.bundleId, q.tests.contains(t.test.id), result.run.startedAt < q.since,
+           q.runs[t.test.id] != result.run.id {
+            before = "\(t.title) wasn't played in the last queue, from \(clock(q.since, "yyyy-MM-dd HH:mm")). Its last run, from before that:\n"
+        }
+        return before + text(of: [.run(result)], whole: true)
     }
 
     /// The run with this id, or the newest that ended.
@@ -339,7 +431,9 @@ private extension ToolContext {
         var id = id
         if id == nil { id = try await runs(of: t.test.bundleId, t.test.id).first { $0.status != .running }?.id }
         guard let id else { throw notPlayed(t) }
-        do { return try await scout.get("\(t.path)/runs/\(id)", as: TestRun.self) } catch is MCPToolError {
+        do { return try await scout.get("\(t.path)/runs/\(id)", as: TestRun.self) } catch let e as MCPToolError {
+            // The Host says this of a run too.
+            guard e.message == "Couldn't find this test" else { throw e }
             throw MCPToolError(message: "\(t.title) has no run \(id): SCOUT keeps the last \(TestStore.maxRuns) — get_run without `run` shows the newest")
         }
     }
@@ -359,30 +453,75 @@ private extension ToolContext {
         return run
     }
 
-    /// The run each test of the last queue made; nil for one that wasn't played.
-    func lastRuns() async throws -> (app: String, runs: [(test: String, run: RunSummary?)])? {
-        guard let q = await queue.queue else { return nil }
-        var all: [(String, RunSummary?)] = []
-        for id in q.tests { all.append((id, try await runs(of: q.app, id).last { $0.startedAt >= q.since && $0.status != .running })) }
+    func lastQueue() async throws -> LastQueue.Queue? {
+        if let q = await queue.unsure {
+            for id in q.tests where q.run(of: id, in: try await runs(of: q.app, id)) != nil {
+                await queue.began(q)
+                break
+            }
+        }
+        return await queue.queue
+    }
+
+    /// A test of the last queue: no name when it was deleted since, no run when it wasn't played.
+    struct LastTest { var id: String; var name: String?; var run: RunSummary? }
+
+    func lastTests() async throws -> (app: String, tests: [LastTest])? {
+        guard let q = try await lastQueue() else { return nil }
+        let names = Dictionary(try await scout.tests(of: q.app).map { ($0.id, $0.name) }) { $1 }
+        var all: [LastTest] = []
+        for id in q.tests {
+            all.append(LastTest(id: id, name: names[id], run: names[id] == nil ? nil : q.run(of: id, in: try await runs(of: q.app, id))))
+        }
         return (q.app, all)
     }
 
-    func lastResults(until deadline: ContinuousClock.Instant) async throws -> String {
-        guard let last = try await lastRuns() else {
+    /// `what` was played; found out when nil.
+    func lastResults(of what: String? = nil, until deadline: ContinuousClock.Instant) async throws -> String {
+        guard let last = try await lastTests() else {
             throw MCPToolError(message: "Nothing is playing, and nothing was played since these tools started — give `test` for its last run, "
                 + "or play tests with run_tests")
         }
-        var parts: [String] = []
-        for (id, summary) in last.runs {
-            let t = try await saved(last.app, id)
-            guard let summary else {
-                parts.append("\(t.title): not played")
+        var results: [Result] = []
+        for test in last.tests {
+            guard test.name != nil else {
+                results.append(.none("\(test.id): deleted since"))
                 continue
             }
-            parts.append(render(try await compared(run(summary.id, of: t), until: deadline), of: t).text(whole: last.runs.count == 1))
+            let t = try await saved(last.app, test.id)
+            guard let run = test.run else {
+                results.append(.none("\(t.title): not played"))
+                continue
+            }
+            results.append(.run(render(try await compared(self.run(run.id, of: t), until: deadline), of: t)))
         }
-        return shorten(parts.joined(separator: "\n\n"))
-            + (parts.count > 1 ? "\n\nget_run with `test` shows every step of one test; make_report makes a file of all." : "")
+        let isStopped = last.tests.contains { $0.name != nil && ($0.run == nil || $0.run?.status == .stopped) }
+        let what = what ?? "\(count(last.tests.count, "test")) of \(last.app)"
+        return "\(what.prefix(1).uppercased() + what.dropFirst()): \(isStopped ? "stopped before the end" : "done").\n\n"
+            + text(of: results, whole: results.count == 1)
+    }
+
+    enum Result { case run(RunText), none(String) }
+
+    /// How each ended and all that failed come first, so that no number of screens can cut them off.
+    func text(of results: [Result], whole: Bool) -> String {
+        let runs = results.compactMap { if case .run(let r) = $0 { r } else { nil } }, isOne = results.count == 1
+        let heads = results.map { switch $0 { case .run(let r): r.head; case .none(let s): s } }
+        func section(_ title: String, _ lines: (RunText) -> [String]) -> [String] {
+            let parts = runs.compactMap { r in
+                let lines = lines(r)
+                return lines.isEmpty ? nil : (isOne ? [] : ["\(r.title):"]) + lines
+            }
+            return parts.isEmpty ? [] : ["", title] + parts.joined()
+        }
+        var text = RunDetail.fitted(more: (isOne ? "" : "get_run with `test` shows more of one test, and ") + "make_report makes a file with all of it") { detail in
+            (heads + section("Failed:") { $0.failures(detail) } + section("Screens:") { $0.screens(detail) }
+                + section(whole ? "Steps:" : "Also:") { $0.steps(whole: whole) }).joined(separator: "\n")
+        }
+        if runs.contains(where: { $0.screens.contains { $0.result?.status == .differs } }) {
+            text += "\nIf the person says that the new look is right, accept_screens makes these screens the baseline; compare_screens compares them again."
+        }
+        return text + (isOne ? "" : "\n\nget_run with `test` shows every step of one test; make_report makes a file of all.")
     }
 }
 
@@ -415,50 +554,55 @@ private extension ToolContext {
             throw MCPToolError(message: "\(r.title) has no screens to accept: none differs from its baseline — compare_screens compares them again")
         }
         // The images themselves: an older run doesn't know that a newer one's screens were accepted since.
-        let key = TestStore(root: URL(fileURLWithPath: "/")).baselineKey(device: run.device, osVersion: run.osVersion)
-        var target = [t.path, run.id]
+        let key = TestStore.baselineKey(device: run.device, osVersion: run.osVersion)
+        var target = [t.path, run.id], names: [String] = []
         for s in screens {
-            let image = try? await scout.data("GET", "\(t.path)/baselines/\(key)/\(s.id)")
-            target.append(s.id + " " + (image.map { SHA256.hash(data: $0).description } ?? "none"))
-        }
-        let lines = screens.map { s in
-            // As of the last comparison; the baseline can have changed since.
-            let old = switch s.result?.baseline {
-            case nil: "which had no baseline"
-            case "recording": "compared with the recording"
-            case let id?: "compared with the screen accepted from run \(id)"
+            var image: Data?
+            do { image = try await scout.data("GET", "\(t.path)/baselines/\(key)/\(s.id)") } catch let e as MCPToolError {
+                guard e.message == "No baseline for this step" else { throw e }
             }
-            return ([s.name + ", " + old] + r.screen(s.result)).joined(separator: "\n")
+            target.append(s.id + " " + (image.map { SHA256.hash(data: $0).description } ?? "none"))
+            names.append(s.name + (image == nil ? ", which has no baseline yet" : ", in place of its baseline"))
+        }
+        let details = RunDetail.fitted(5_000, more: "get_run with `test` and `run` shows more, and make_report the pictures") { detail in
+            screens.flatMap { ["\($0.name):"] + r.screen($0.result, detail) }.joined(separator: "\n")
         }
         if let ask = await confirmations.check(tool: "accept_screens", target: target.joined(separator: "\n"), impact: """
             This makes \(count(screens.count, "screen")) of \(r.title), played \(clock(run.startedAt, "yyyy-MM-dd HH:mm")), the new baseline \
             for \(run.device) \(run.osVersion). Later runs pass when they look like these, and the old baseline can't be brought back:
-            \(shorten(lines.joined(separator: "\n"), limit: 5_000))
+            \(names.joined(separator: "\n"))
+            As last compared:
+            \(details)
             """, code: try? args.string("code")) { return ask }
 
         let body = try step.map { _ in try JSONEncoder().encode(["stepId": screens[0].id]) }
         let now: TestRun
         do {
             now = try JSONDecoder().decode(TestRun.self, from: await scout.data("POST", "\(t.path)/runs/\(run.id)/accept", body: body))
-        } catch { throw helped(error) }
+        } catch {
+            guard let message = (error as? MCPToolError)?.message, message != "A test is playing — stop it first" else { throw helped(error) }
+            throw MCPToolError(message: "\(message). Some of these screens may be the baseline already — compare_screens shows which still differ")
+        }
         let after = render(now, of: t), left = after.screens.filter(\.canAccept)
         let accepted = screens.filter { s in !left.contains { $0.id == s.id } }
-        return shorten("Accepted \(count(accepted.count, "screen")) of \(r.title) as the baseline. " + differing(after))
+        return "Accepted \(count(accepted.count, "screen")) of \(r.title) as the baseline. " + differing(after)
     }
 
     func compareScreens(_ args: MCPArguments) async throws -> String {
         let t = try await test(args), run = try await run(try? args.string("run"), of: t)
         do {
             let now = render(try await scout.send("POST", "\(t.path)/runs/\(run.id)/compare", body: nil, as: TestRun.self), of: t)
-            return shorten("Compared \(now.title). " + differing(now))
+            return "Compared \(now.title). " + differing(now)
         } catch { throw helped(error) }
     }
 
     func differing(_ r: RunText) -> String {
-        let results = r.screens.compactMap(\.result), differ = results.count { $0.status == .differs }
-        let lines = r.screens.filter { !r.screen($0.result).isEmpty }.map { ([$0.name + ":"] + r.screen($0.result)).joined(separator: "\n") }
-        return "\(count(differ, "screen")) differ\(differ == 1 ? "s" : "") from the baseline, \(results.count { $0.status == .match }) the same."
-            + lines.map { "\n" + $0 }.joined()
+        func with(_ status: ScreenStatus) -> Int { r.screens.count { $0.result?.status == status } }
+        let differ = with(.differs), without = with(.skipped) + r.uncompared.count
+        let counts = ["\(count(differ, "screen")) differ\(differ == 1 ? "s" : "") from the baseline", "\(with(.match)) the same"]
+            + [(without, "not compared"), (with(.noBaseline), "without a baseline"), (with(.newBaseline), "made the first baseline")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return RunDetail.fitted(more: "make_report makes a file with all of it") { ([counts.joined(separator: ", ") + "."] + r.screens($0)).joined(separator: "\n") }
             + (differ > 0 ? "\nIf the person says that the new look is right, accept_screens makes them the baseline." : "")
     }
 
@@ -466,7 +610,7 @@ private extension ToolContext {
         struct Wanted: Encodable { var testId: String; var runId: String? }
         struct Report: Encodable { var bundleId: String; var runs: [Wanted]; var title: String?; var lang: String }
         let ids = ((try? args.strings("runs")) ?? []).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        var app: String, wanted: [Wanted], notPlayed: [String] = []
+        var app: String, wanted: [Wanted], notPlayed: [String] = [], deleted: [String] = []
         if args.has("test") {
             let t = try await test(args)
             app = t.test.bundleId
@@ -492,19 +636,21 @@ private extension ToolContext {
             if let p = try await progress() {
                 throw MCPToolError(message: "Tests are still playing, so there is no report yet — call get_run with `wait` true first.\n" + (try await text(p)))
             }
-            guard let last = try await lastRuns() else {
+            guard let last = try await lastTests() else {
                 throw MCPToolError(message: "No tests were played since these tools started — give `test` or `runs`, or play tests with run_tests")
             }
             app = last.app
-            wanted = last.runs.compactMap { id, run in run.map { Wanted(testId: id, runId: $0.id) } }
-            let names = Dictionary(try await scout.tests(of: app).map { ($0.id, "“\($0.name)”") }) { $1 }
-            notPlayed = last.runs.filter { $0.run == nil }.map { names[$0.test] ?? $0.test }
+            wanted = last.tests.compactMap { test in test.run.map { Wanted(testId: test.id, runId: $0.id) } }
+            notPlayed = last.tests.filter { $0.run == nil }.compactMap { t in t.name.map { "“\($0)”" } }
+            deleted = last.tests.filter { $0.name == nil }.map(\.id)
             guard !wanted.isEmpty else { throw MCPToolError(message: "None of the last tests was played to a result — call run_tests again") }
         }
         let report = Report(bundleId: app, runs: wanted, title: try? args.string("title"), lang: (try? args.string("language")) ?? "en")
         let file: ReportFile
         do { file = try await scout.send("POST", "/api/reports", body: report, as: ReportFile.self) } catch { throw helped(error) }
-        return "Wrote a report of \(count(wanted.count, "run")) of \(app) to \(file.path) (\(max(1, file.size / 1000)) KB). It opens in any browser."
+        return "Wrote a report of \(count(wanted.count, "run")) of \(app) to \(file.path) (\(max(1, file.size / 1000)) KB). It opens in any browser. "
+            + "It holds each run's result, steps, checks, screens and API calls."
             + (notPlayed.isEmpty ? "" : "\nNot in it, as they weren't played: \(notPlayed.joined(separator: ", "))")
+            + (deleted.isEmpty ? "" : "\nNot in it, as deleted since: \(deleted.joined(separator: ", "))")
     }
 }
