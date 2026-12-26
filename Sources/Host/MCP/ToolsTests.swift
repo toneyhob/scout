@@ -551,7 +551,7 @@ extension ToolContext {
         }
         let fromStep = from.flatMap { old?.test.steps[$0 - 1].id }
         let title = old?.test.name ?? name!
-        try await opening.begin(app, "\(app) on \(sim.label) to record “\(title)”") { [self] in
+        try await opening.begin(app, "\(app) on \(sim.label) to record “\(title)”", hasRemote: true) { [self] in
             do {
                 let live = try await scout.get("/api/live", as: LiveState.self)
                 // The recording opens the app again by itself, but only an open session can press.
