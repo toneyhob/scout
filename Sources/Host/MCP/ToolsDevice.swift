@@ -58,9 +58,10 @@ actor Opening {
         }
     }
 
-    /// Another tool has used the app since it opened, so how that ended is old news. One still at work goes on.
+    /// Another tool has used the app since it opened, so that it did is old news. A failure is still to be told: the tool
+    /// may have used the app from before. One still at work goes on.
     func drop() {
-        guard result != nil else { return }
+        guard case .success? = result else { return }
         result = nil
         task = nil
     }
@@ -371,14 +372,17 @@ extension ScoutClient {
         try await get("/api/simulators/\(sim.udid)/status", ["bundleId": app], as: AppStatus.self).running
     }
 
-    /// False when it wasn't running. SCOUT refuses it during a recording.
+    /// False when it wasn't running. Asks SCOUT also then, as only its refusal tells that a recording runs.
     func terminate(_ app: String, on sim: Simulator) async throws -> Bool {
-        guard try await isRunning(app, on: sim) else { return false }
-        do { try await post("/api/terminate", LaunchRequest(udid: sim.udid, bundleId: app)) } catch { throw busy(error) ?? error }
-        return true
+        let wasRunning = try await isRunning(app, on: sim)
+        do { try await post("/api/terminate", LaunchRequest(udid: sim.udid, bundleId: app)) } catch {
+            if let busy = busy(error) { throw busy }
+            if wasRunning { throw error }
+        }
+        return wasRunning
     }
 
-    /// Asked first: between two tests the app isn't running, so `terminate` can't tell.
+    /// Changes nothing, unlike `terminate`, so it can be asked before a person is.
     func checkNotPlaying(on sim: Simulator) async throws {
         if try await get("/api/run", as: RunNow.self).run?.udid == sim.udid { throw busy(MCPToolError(message: Busy.playing))! }
     }
@@ -430,9 +434,11 @@ extension ToolContext {
                 + (screen.map { "\n\n" + screenText($0) } ?? "")
         }
         func failure(_ error: Error) async -> Error {
-            // Sent, and then no answer: the key may be in the app all the same.
-            let message = (error as? MCPToolError)?.message ?? ""
-            let isSure = message != LiveError.remoteGone.message && !message.hasPrefix("SCOUT didn't answer POST")
+            var error = error, isSure = true
+            if let message = (error as? MCPToolError)?.message {
+                if message.hasSuffix(keyWasSent) { error = MCPToolError(message: String(message.dropLast(keyWasSent.count))) }
+                isSure = !message.hasSuffix(keyWasSent) && !message.hasPrefix("SCOUT didn't answer POST")
+            }
             let e = await advised(error)
             return (e as? MCPToolError).map {
                 MCPToolError(message: stopped($0.message, isSure: isSure) + (isSure ? "" : ". The last press may have reached the app."))

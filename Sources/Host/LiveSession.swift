@@ -273,8 +273,9 @@ actor LiveSession: DriverFactory {
 
     // MARK: Press and read
 
-    /// Presses the key and answers the screen it led to, settled or not, in about `pressLimit`.
-    func press(_ key: RemoteKey) async throws -> LiveScreen {
+    /// Presses the key and answers the screen it led to, settled or not, in about `pressLimit`. `onSend` is called right
+    /// before the key goes out: what is thrown after that says nothing about whether the app got it.
+    func press(_ key: RemoteKey, onSend: @Sendable () -> Void = {}) async throws -> LiveScreen {
         let t = token
         try checkPressable(t)
         guard !pressing else { throw LiveError.pressing }
@@ -289,6 +290,7 @@ actor LiveSession: DriverFactory {
             defer { unanswered[udid, default: 0] -= 1 }
             steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
             try checkPressable(t)
+            onSend()
             let call = Task { await send(key, with: driver, t) }
             self.call = call
             if let error = await value(of: call) { throw error }

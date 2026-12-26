@@ -157,9 +157,23 @@ final class LiveRoutesTests: XCTestCase {
         _ = try await start(live)
         try await wait("ready") { await live.state.status == .ready }
         remotes.driver.set(onPress: { throw DriverError.noReply })
-        await expect(.badGateway, "The remote stopped answering — open the app again") { try await pressLive("up", live: live) }
+        await expect(.badGateway, "The remote stopped answering — open the app again" + keyWasSent) { try await pressLive("up", live: live) }
         let state = await live.state
         XCTAssertEqual(state.reason, "The remote stopped answering — open the app again")
+    }
+
+    /// The page opens the app while the key is on its way, so that nobody knows which of the two came first.
+    func testPressSaysWhetherTheKeyWasSent() async throws {
+        let live = makeLive(), gate = Gate(), driver = remotes.driver
+        await expect(.conflict, LiveError.notOpen.message) { try await pressLive("up", live: live) }
+        _ = try await start(live)
+        try await wait("ready") { await live.state.status == .ready }
+        driver.set(onPress: { await gate.pass() })
+        let press = Task { try await pressLive("up", live: live) }
+        try await wait("pressed") { driver.keys == [.up] }
+        await live.close()
+        gate.open()
+        await expect(.conflict, LiveError.notOpen.message + keyWasSent) { try await press.value }
     }
 
     func testScreenshotThatCannotBeRead() async throws {

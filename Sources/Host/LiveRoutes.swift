@@ -61,11 +61,19 @@ func startLive(_ r: LiveStartRequest, live: LiveSession, store: TestStore, runti
     }
 }
 
+/// Ends the message of a press that failed after its key was sent.
+let keyWasSent = ". The key was sent before this"
+
 func pressLive(_ key: String, live: LiveSession) async throws -> LiveScreen {
     guard let key = RemoteKey(rawValue: key) else {
         throw HTTPError(.badRequest, message: "Unknown key — use up, down, left, right, select, menu or playPause")
     }
-    return try await mapLiveError { try await live.press(key) }
+    let sent = OSAllocatedUnfairLock(initialState: false)
+    do {
+        return try await mapLiveError { try await live.press(key) { sent.withLock { $0 = true } } }
+    } catch let e as HTTPError where sent.withLock({ $0 }) {
+        throw HTTPError(e.status, message: (e.body ?? "") + keyWasSent)
+    }
 }
 
 func liveScreenshot(_ live: LiveSession) async throws -> Response {

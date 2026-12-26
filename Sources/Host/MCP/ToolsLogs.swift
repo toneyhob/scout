@@ -89,7 +89,15 @@ extension MCPTool {
                 ], asksFirst: true) { args, _ in
                 MCPResult(text: try await c.writeStorage(args))
             },
-        ]
+        ].map { tool in
+            var tool = tool
+            tool.run = { [run = tool.run] args, call in
+                let result = try await run(args, call)
+                await c.opening.drop()
+                return result
+            }
+            return tool
+        }
     }
 }
 
