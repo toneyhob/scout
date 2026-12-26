@@ -12,6 +12,8 @@ import UIKit
 /// They are user defaults too, for launches by SCOUT, which passes no arguments of a test's own.
 /// `header` and `cookie` play a stream that needs one: `Authorization: Bearer sample`, or the cookie `sample=yes`.
 /// `feed` plays nothing until `play` is pressed: it shows the text of the server's answer, `{"text": "…"}`.
+/// A stored `authToken` gives `feed` something to hide: it goes with each question to the server, and an analytics event
+/// tells of each answer. None of it is shown.
 /// `loader` gives its asset a scheme of its own and loads the playlists itself, as some player SDKs do. It also retries.
 /// A button is pressed with the remote, or with the Darwin notification `com.example.playersample.<identifier>`.
 @main
@@ -38,6 +40,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         self.window = window
     }
+}
+
+/// Stands in for Firebase's class, whose calls SCOUT reads by this name. It sends nothing.
+@objc(FIRAnalytics) final class Analytics: NSObject {
+    @objc(logEventWithName:parameters:) dynamic static func logEvent(_ name: String, parameters: [String: Any]?) {}
 }
 
 final class PlayerView: UIView {
@@ -239,12 +246,20 @@ final class PlayerScreen: UIViewController {
 
     private func ask() {
         struct Message: Decodable { var text: String }
-        guard let api = UserDefaults.standard.string(forKey: "api"), let url = URL(string: api + "/message") else { return }
-        session.dataTask(with: url) { [weak self] data, response, error in
+        let token = UserDefaults.standard.string(forKey: "authToken")
+        guard let api = UserDefaults.standard.string(forKey: "api"),
+              let url = URL(string: api + "/message" + (token.map { "?api_key=\($0)-query" } ?? "")) else { return }
+        var request = URLRequest(url: url)
+        if let token { request.setValue(token + "-header", forHTTPHeaderField: "X-Session-Id") }
+        session.dataTask(with: request) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let message = data.flatMap { try? JSONDecoder().decode(Message.self, from: $0) }
             let text = status >= 400 ? "Error \(status)" : message?.text ?? error?.localizedDescription ?? "No text"
-            DispatchQueue.main.async { self?.messageLabel.text = text }
+            DispatchQueue.main.async {
+                self?.messageLabel.text = text
+                guard let token else { return }
+                Analytics.logEvent("message_shown", parameters: ["status": status, "user_token": token + "-event"])
+            }
         }.resume()
     }
 
