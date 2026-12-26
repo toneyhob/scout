@@ -632,6 +632,21 @@ final class MCPTestToolTests: XCTestCase {
         assert(try await text("get_screen"), has: "Recording “New”", "stop_recording")
     }
 
+    func testStartRecordingTellsAnUntoldFailure() async throws {
+        let (script, _) = try await recorder()
+        context.limit = .milliseconds(50)
+        let starting = LiveState(status: .starting, udid: "TV-1", bundleId: Self.app)
+        await script.set("GET /api/live", [.json(starting)])
+        await script.set("POST /api/live/start", [.json(starting)])
+        let input: [String: Any] = ["name": "New", "app": Self.app]
+        assert(try await text("start_recording", input), has: "Still opening")
+        await script.set("GET /api/live", [.json(LiveState(status: .failed, reason: "The app didn't connect in time"))])
+        try await Task.sleep(for: .milliseconds(200))
+        await script.set("GET /api/live", [.json(ready)])
+        context.limit = .seconds(4)
+        assert(try await text("start_recording", input), has: "The app didn't connect in time", "Recording “New”")
+    }
+
     func testStopRecording() async throws {
         let (script, test) = try await recorder()
         await script.set("POST /api/record/stop", [.json(test)])

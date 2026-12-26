@@ -22,12 +22,15 @@ actor Opening {
     private var task: Task<Void, Never>?
     /// Until a call has told it.
     private var result: Result<Opened, Error>?
+    /// A failure that no call has told, and whose place another opening or a close has taken.
+    private var untold: String?
     private var number = 0
 
     func begin(_ app: String, _ what: String, hasRemote: Bool, _ work: @escaping @Sendable () async throws -> Opened) throws {
         if task != nil, result == nil {
             throw MCPToolError(message: "SCOUT is still opening \(self.what) — call get_screen to wait for it")
         }
+        keepFailure()
         self.app = app; self.what = what
         note = hasRemote ? " The first time, SCOUT builds its remote, which can take minutes." : ""
         result = nil
@@ -35,6 +38,17 @@ actor Opening {
         task = Task { [number] in
             do { finish(number, .success(try await work())) } catch { finish(number, .failure(error)) }
         }
+    }
+
+    private func keepFailure() {
+        guard case .failure(let error)? = result else { return }
+        untold = "Opening \(what) failed before this: \((error as? MCPToolError)?.message ?? error.localizedDescription)"
+    }
+
+    /// For the start of the next answer, once.
+    func takeUntold() -> String? {
+        defer { untold = nil }
+        return untold
     }
 
     private func finish(_ n: Int, _ r: Result<Opened, Error>) { if n == number { result = r } }
@@ -68,6 +82,7 @@ actor Opening {
 
     func forget(_ app: String) {
         guard app == self.app else { return }
+        keepFailure()
         task?.cancel()
         task = nil
         result = nil
@@ -372,14 +387,16 @@ extension ScoutClient {
         try await get("/api/simulators/\(sim.udid)/status", ["bundleId": app], as: AppStatus.self).running
     }
 
-    /// False when it wasn't running. Asks SCOUT also then, as only its refusal tells that a recording runs.
+    /// False when it wasn't running. Asks SCOUT also then: only its refusal tells that a recording runs, and the app can
+    /// have started since. simctl fails when there is nothing to close.
     func terminate(_ app: String, on sim: Simulator) async throws -> Bool {
         let wasRunning = try await isRunning(app, on: sim)
         do { try await post("/api/terminate", LaunchRequest(udid: sim.udid, bundleId: app)) } catch {
             if let busy = busy(error) { throw busy }
             if wasRunning { throw error }
+            return false
         }
-        return wasRunning
+        return true
     }
 
     /// Changes nothing, unlike `terminate`, so it can be asked before a person is.

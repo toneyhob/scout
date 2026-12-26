@@ -121,6 +121,9 @@ final class MCPDeviceToolTests: XCTestCase {
         XCTAssertFalse(text.contains(part), "“\(part)” in: \(text)", line: line)
     }
 
+    /// What SCOUT answers when simctl finds nothing to close.
+    private static let notRunning = Script.Answer.no(.badGateway, "simctl terminate failed: found nothing to terminate")
+
     private func asked(_ what: String) async -> [Script.Asked] { await script.asked.filter { $0.what == what } }
 
     private func body<T: Decodable>(_ what: String, as: T.Type, line: UInt = #line) async throws -> T {
@@ -314,14 +317,44 @@ final class MCPDeviceToolTests: XCTestCase {
         }
     }
 
-    /// The app from before is still there and answers, so nothing else would tell.
-    func testFailureOfOpeningIsToldAfterOtherTools() async throws {
+    /// An opening that fails when open_app has answered.
+    private func failOpening() async throws {
         context.limit = .milliseconds(50)
         await script.set("POST /api/live/start", [.json(starting)])
         await setLive(starting)
         assert(try await text("open_app", ["app": Self.app]), has: "Still opening")
         await setLive(LiveState(status: .failed, udid: "TV-1", bundleId: Self.app, reason: "The app didn't connect in time"))
         try await Task.sleep(for: .milliseconds(200))
+        context.limit = .seconds(4)
+    }
+
+    func testFailureOfOpeningIsToldByTheNextOpenOrClose() async throws {
+        let why = "The app didn't connect in time"
+        try await failOpening()
+        await setScreens(screen())
+        let opened = try await text("open_app", ["app": Self.app])
+        XCTAssertTrue(opened.hasPrefix("Opening com.example.app on Apple TV (tvOS 27.0, TV-1) failed before this: "), opened)
+        assert(opened, has: why, "Opened com.example.app")
+        assert(try await text("get_screen"), hasNot: why)
+
+        // Also when the next one is refused.
+        try await failOpening()
+        await script.set("POST /api/live/start", [.no(.conflict, Busy.recording)])
+        assert(try await refusal("open_app", ["app": Self.app]), has: why, "recording is running")
+
+        try await failOpening()
+        await script.set("GET /api/simulators/TV-1/status", [.json(AppStatus(booted: true, running: true, pid: 1, probeConnected: true))])
+        await script.set("POST /api/terminate", [.done])
+        await script.set("POST /api/live/stop", [.done])
+        let closed = try await text("close_app", ["app": Self.app])
+        assert(closed, has: why, "Closed com.example.app")
+        await setScreens(screen())
+        assert(try await text("get_screen"), hasNot: why)
+    }
+
+    /// The app from before is still there and answers, so nothing else would tell.
+    func testFailureOfOpeningIsToldAfterOtherTools() async throws {
+        try await failOpening()
         await setScreens(screen())
         await script.set("GET /api/live/screenshot", [.init(data: Data([0xFF, 0xD8]))])
         await script.set("GET /api/net", [.json(LogPage<Row>(items: [], more: false))])
@@ -360,12 +393,14 @@ final class MCPDeviceToolTests: XCTestCase {
         XCTAssertEqual([sent.udid, sent.bundleId], ["TV-1", Self.app])
         // Another app: the open one keeps its remote.
         await script.set("GET /api/simulators/TV-1/status", [.json(AppStatus(booted: true, running: false, pid: nil, probeConnected: false))])
+        await script.set("POST /api/terminate", [Self.notRunning])
         assert(try await text("close_app", ["app": "com.example.other"]), has: "wasn't running")
         let stops = await asked("POST /api/live/stop").count, ends = await asked("POST /api/terminate").count
         XCTAssertEqual([stops, ends], [1, 3])
-        // It isn't running, so simctl fails; a recording is noticed all the same.
-        await script.set("POST /api/terminate", [.no(.badGateway, "simctl terminate failed: found nothing to terminate")])
-        assert(try await text("close_app", ["app": "com.example.other"]), has: "wasn't running")
+        // It started after the look.
+        await script.set("POST /api/terminate", [.done])
+        assert(try await text("close_app", ["app": "com.example.other"]), has: "Closed com.example.other")
+        // A recording is noticed also when it isn't running.
         await script.set("POST /api/terminate", [.no(.conflict, Busy.recording)])
         assert(try await refusal("close_app"), has: "stop_recording")
         let after = await asked("POST /api/live/stop").count
@@ -378,7 +413,7 @@ final class MCPDeviceToolTests: XCTestCase {
     func testCloseAppThatIsBeingOpened() async throws {
         await setLive(starting)
         await script.set("POST /api/live/stop", [.done])
-        await script.set("POST /api/terminate", [.done])
+        await script.set("POST /api/terminate", [Self.notRunning, .done])
         await script.set("GET /api/simulators/TV-1/status", [false, true].map {
             .json(AppStatus(booted: true, running: $0, pid: nil, probeConnected: false))
         })
@@ -660,7 +695,7 @@ final class MCPDeviceToolTests: XCTestCase {
             PrefFileItem(id: "group:group.example:shared.plist", label: "group.example · shared.plist")]))])
         await script.set("GET /api/prefs", [.json(Items(items: entries))])
         await script.set("PUT /api/prefs", [.json(Items(items: entries))])
-        await script.set("POST /api/terminate", [.done])
+        await script.set("POST /api/terminate", [running ? .done : Self.notRunning])
         await script.set("GET /api/simulators/TV-1/status",
                          [.json(AppStatus(booted: true, running: running, pid: nil, probeConnected: running))])
     }
@@ -761,6 +796,11 @@ final class MCPDeviceToolTests: XCTestCase {
         var change: [String: Any] = ["app": Self.app, "set": ["volume": "7"]]
         change["code"] = try code(in: try await text("write_storage", change))
         assert(try await text("write_storage", change), hasNot: "closed")
+        // It started after the look.
+        await script.set("POST /api/terminate", [.done])
+        change["code"] = nil
+        change["code"] = try code(in: try await text("write_storage", change))
+        assert(try await text("write_storage", change), has: "was closed", "open_app")
         assert(try await refusal("write_storage", ["app": Self.app]), has: "`set`")
         assert(try await refusal("write_storage", ["app": Self.app, "set": ["nope": "1"]]), has: "nope", "read_storage")
     }

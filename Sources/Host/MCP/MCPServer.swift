@@ -262,17 +262,18 @@ actor MCPServer {
 extension MCPTool {
     /// Every tool, in the order an AI client lists them.
     static func all(_ c: ToolContext) -> [MCPTool] {
-        (device(c) + logs(c) + tests(c)).map { $0.telling(noticesOf: c.scout) }
+        (device(c) + logs(c) + tests(c)).map { $0.telling(newsOf: c) }
     }
 
-    /// The same tool; before its next answer it says, once, that a SCOUT of another version is running.
-    private func telling(noticesOf scout: ScoutClient) -> MCPTool {
+    /// The same tool; before its next answer it says, once, that a SCOUT of another version is running, or that an app
+    /// didn't open which no answer has told yet.
+    private func telling(newsOf c: ToolContext) -> MCPTool {
         var tool = self
         tool.run = { [run] arguments, call in
             @Sendable func told(_ text: String) async -> String {
                 // Nobody reads the answer of a cancelled call.
-                guard !Task.isCancelled, let notice = await scout.takeNotice() else { return text }
-                return notice + "\n\n" + text
+                guard !Task.isCancelled else { return text }
+                return [await c.scout.takeNotice(), await c.opening.takeUntold(), text].compactMap { $0 }.joined(separator: "\n\n")
             }
             do {
                 var result = try await run(arguments, call)
