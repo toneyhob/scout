@@ -16,6 +16,17 @@ final class ScreenTextTests: XCTestCase {
         XCTAssertEqual(list(nodes).map(\.text), ["Left", "Right", "Below"])
     }
 
+    /// SwiftUI labels `Image("name")`: a picture behind everything is no row.
+    func testFullScreenImageDoesNotTakeInTheRows() {
+        let image = node("Background", traits: 4, x: 0, y: 0, w: 1920, h: 1080)
+        let title = node("Title", x: 900, y: 60, h: 60)
+        let cards = [node("A2", x: 600, y: 200, h: 340), node("A1", x: 100, y: 200, h: 340),
+                     node("B2", x: 500, y: 600, h: 340), node("B1", x: 50, y: 600, h: 340)]
+        XCTAssertEqual(list([image, title] + cards).map(\.text), ["Background", "Title", "A1", "A2", "B1", "B2"])
+        XCTAssertEqual(list([image, image, node("Shade", x: 0, y: 0, w: 1920, h: 1080)] + cards).map(\.text),
+                       ["Background", "Shade", "A1", "A2", "B1", "B2"])
+    }
+
     func testSkipsEmptyAndOffScreen() {
         let nodes = [node(nil), node("  ", value: "\n"), node(nil, id: "unfocused", y: 200),
                      node("No width", w: 0), node("No height", h: 0),

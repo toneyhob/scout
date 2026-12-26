@@ -43,7 +43,7 @@ public enum ScreenText {
             source = made
         }
         var items: [ScreenElement] = []
-        for n in readingOrder(nodes) {
+        for n in readingOrder(nodes, tall: height / 2) {
             let label = text(n.label), value = text(n.value), identifier = nonEmpty(n.identifier)
             let focused = n == source
             guard focused || label != nil || value != nil else { continue }
@@ -67,11 +67,13 @@ public enum ScreenText {
         return (kept, items.count - limit)
     }
 
-    /// Rows from the top, each from the left. A node is in a row while its vertical centre is inside the row's first.
-    private static func readingOrder(_ nodes: [AXNode]) -> [AXNode] {
+    /// Rows from the top, each from the left. A node is in a row while its vertical centre is inside the row's first,
+    /// unless the first is taller by more than `tall`: a background is no row.
+    private static func readingOrder(_ nodes: [AXNode], tall: Double) -> [AXNode] {
         var rows: [[(offset: Int, element: AXNode)]] = []
         for n in nodes.enumerated().sorted(by: { ($0.element.frame.y, $0.offset) < ($1.element.frame.y, $1.offset) }) {
-            if let first = rows.last?.first?.element.frame, n.element.frame.center.1 <= first.y + first.h {
+            if let first = rows.last?.first?.element.frame, n.element.frame.center.1 <= first.y + first.h,
+               first.h - n.element.frame.h <= tall {
                 rows[rows.count - 1].append(n)
             } else {
                 rows.append([n])
