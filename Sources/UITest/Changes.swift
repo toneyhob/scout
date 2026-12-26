@@ -56,14 +56,21 @@ public enum TestChanges {
         }
         for screen in after {
             let was = before.first { $0.id == screen.id }?.checks ?? []
+            // A `textIs` can rename the focus the next press looks for (`StepTarget.renamed`).
+            let next = screen.number < new.steps.count ? new.steps[screen.number].target : nil
+            let renames = next?.renamed(by: screen.checks).label != next?.renamed(by: was).label
+            func renamesNext(_ check: Check?) -> Bool {
+                renames && check?.kind == .textIs && check?.element?.label == next?.label
+            }
             for check in screen.checks {
                 guard let old = was.first(where: { $0.id == check.id }) else {
-                    add(.checkAdded, weakens: false, on: screen, to: check.describe)
+                    add(.checkAdded, weakens: renamesNext(check), on: screen, to: check.describe)
                     continue
                 }
                 if old != check {
                     let (from, to) = texts(old, check)
-                    add(.checkChanged, weakens: loosens(old, check), on: screen, from: from, to: to)
+                    add(.checkChanged, weakens: loosens(old, check) || renamesNext(old) || renamesNext(check), on: screen,
+                        from: from, to: to)
                 }
             }
         }
@@ -78,10 +85,10 @@ public enum TestChanges {
                 add(removed, weakens: false, subject: item)
             }
         }
-        func number(_ key: String, _ path: KeyPath<TestSettings, Double>, higherWeakens: Bool) {
+        func number(_ key: String, _ path: KeyPath<TestSettings, Double>, higherWeakens: Bool, anyWeakens: Bool = false) {
             let x = a[keyPath: path], y = b[keyPath: path]
             guard x != y else { return }
-            add(.settingChanged, weakens: higherWeakens && y > x, subject: key,
+            add(.settingChanged, weakens: anyWeakens || higherWeakens && y > x, subject: key,
                 from: TestSettings.format(x), to: TestSettings.format(y))
         }
         func text(_ key: String, _ path: KeyPath<TestSettings, [String]>) {
@@ -95,11 +102,16 @@ public enum TestChanges {
 
         list(\.mockEndpoints, added: .mockOn, removed: .mockOff, addedWeakens: false)
         if video(a.player) != video(b.player) {
-            add(.videoChanged, weakens: false, from: describe(video(a.player)), to: describe(video(b.player)))
+            let from = describe(video(a.player))
+            var to = describe(video(b.player))
+            // Only what the text leaves out of the URL differs.
+            if from == to { to += " (URL changed)" }
+            add(.videoChanged, weakens: false, from: from, to: to)
         }
         number("stepTimeout", \.stepTimeout, higherWeakens: true)
         number("launchTimeout", \.launchTimeout, higherWeakens: true)
-        number("focusRecheck", \.focusRecheck, higherWeakens: true)
+        // The time of every check without a `within`, so as `within` it weakens either way.
+        number("focusRecheck", \.focusRecheck, higherWeakens: true, anyWeakens: true)
         number("screenMaxDiffPercent", \.screenMaxDiffPercent, higherWeakens: true)
         number("screenMinSpotPercent", \.screenMinSpotPercent, higherWeakens: true)
         number("quiet", \.quiet, higherWeakens: false)
@@ -127,8 +139,6 @@ public enum TestChanges {
             strict.kind = new.kind
             strict.text = new.text
         }
-        // Without a `within` a check gets `focusRecheck`, and an at-end check sees more with a longer one.
-        if let a = old.within, let b = new.within, b < a, !old.isAtEnd, !new.isAtEnd { strict.within = b }
         let usual = PlayerCheckEval.defaultTolerance
         if (new.tolerance ?? usual) < (old.tolerance ?? usual) { strict.tolerance = new.tolerance }
         if old.compare == .atLeast, new.compare == .atLeast {
@@ -138,8 +148,10 @@ public enum TestChanges {
         if old.compare == .atMost, new.compare == .atMost, let a = old.number, let b = new.number, b < a {
             strict.number = b
         }
-        // Only loads can be counted exactly; `at` a position also passes short of it.
-        if old.kind == .playerLoads, old.compare == .atLeast || old.compare == .atMost, new.compare == .exactly {
+        // Only loads can be counted exactly; `at` a position also passes short of it. Not from `atLeast`: `exactly` is
+        // not polled, which can shorten what `noApiErrors` sees. No `within` is stricter: a check is dropped at its limit
+        // with the result it had, and an at-end one sees less.
+        if old.kind == .playerLoads, old.compare == .atMost, new.compare == .exactly {
             strict.compare = .exactly
         }
         let had = old.params ?? [:], has = new.params ?? [:]

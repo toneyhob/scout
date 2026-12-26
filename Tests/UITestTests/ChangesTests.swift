@@ -113,6 +113,50 @@ final class ChangesTests: XCTestCase {
         XCTAssertEqual(diff(old, new).map(\.kind), [.checkRemoved, .checkAdded])
     }
 
+    // MARK: diff, renamed focus target
+
+    private func text(_ text: String, _ kind: CheckKind = .textIs, on label: String = "Play") -> Check {
+        Check(id: "c-00000001", kind: kind, element: StepTarget(label: label, frame: Rect(x: 0, y: 0, w: 1, h: 1)),
+              text: text)
+    }
+
+    /// Changes of the checks on the first screen of a test whose second step presses "Play".
+    private func renaming(_ old: [Check], _ new: [Check]) -> [Bool] {
+        diff(test([step("s1", "A", old), step("s2", "Play")]),
+             test([step("s1", "A", new), step("s2", "Play")])).map(\.weakens)
+    }
+
+    func testAddedCheckThatRenamesTheNextTargetWeakens() {
+        XCTAssertEqual(renaming([], [text("Pause")]), [true])
+    }
+
+    func testChangedCheckThatRenamesTheNextTargetWeakens() {
+        XCTAssertEqual(renaming([text("Pause")], [text("Stop")]), [true])
+    }
+
+    func testContainsToIsThatRenamesTheNextTargetWeakens() {
+        XCTAssertEqual(renaming([text("Pause", .textContains)], [text("Pause", .textIs)]), [true])
+    }
+
+    func testOpeningScreenRenamesTheFirstTarget() {
+        let steps = [step("s1", "Play")]
+        XCTAssertEqual(diff(test(steps), test(steps, launch: [text("Pause")])).map(\.weakens), [true])
+    }
+
+    func testCheckThatRenamesNothingStaysUnmarked() {
+        XCTAssertEqual(renaming([], [text("Play")]), [false])
+        XCTAssertEqual(renaming([], [text("Pause", on: "Other")]), [false])
+        XCTAssertEqual(renaming([text("Play", .textContains)], [text("Play")]), [false])
+        // No step follows.
+        XCTAssertEqual(diff(test([step("s1", "Play")]), test([step("s1", "Play", [text("Pause")])])).map(\.weakens),
+                       [false])
+    }
+
+    func testOnlyTheRenamingCheckIsMarked() {
+        let visible = Check(id: "c-00000002", kind: .visible)
+        XCTAssertEqual(renaming([], [text("Pause"), visible]), [true, false])
+    }
+
     // MARK: diff, settings
 
     func testMockEndpoints() {
@@ -130,6 +174,17 @@ final class ChangesTests: XCTestCase {
         XCTAssertEqual(settingsDiff { $0.player = PlayerSettings(video: .app) }, [])
     }
 
+    func testHiddenVideoURLChangeIsSaid() {
+        let base = "https://cdn.example.com/a.m3u8"
+        for url in [base + "?token=xyz", "https://xyz@cdn.example.com/a.m3u8?token=abc",
+                    "https://user:xyz@cdn.example.com/a.m3u8?token=abc"] {
+            let old = TestSettings(player: PlayerSettings(video: .url, url: base + "?token=abc"))
+            XCTAssertEqual(
+                settingsDiff({ $0.player = PlayerSettings(video: .url, url: url) }, from: old),
+                [change(.videoChanged, weakens: false, from: "url \(base)", to: "url \(base) (URL changed)")], url)
+        }
+    }
+
     func testVideoQueryIsLeftOut() {
         let url = "https://user:abc@cdn.example.com/a.m3u8?token=abc#abc"
         let changes = settingsDiff { $0.player = PlayerSettings(video: .url, url: url) }
@@ -139,8 +194,7 @@ final class ChangesTests: XCTestCase {
 
     func testLimitsWeakenWhenHigher() {
         let keys: [(String, WritableKeyPath<TestSettings, Double>)] = [
-            ("stepTimeout", \.stepTimeout), ("launchTimeout", \.launchTimeout), ("focusRecheck", \.focusRecheck),
-            ("screenMaxDiffPercent", \.screenMaxDiffPercent), ("screenMinSpotPercent", \.screenMinSpotPercent),
+            ("stepTimeout", \.stepTimeout), ("launchTimeout", \.launchTimeout), ("screenMaxDiffPercent", \.screenMaxDiffPercent), ("screenMinSpotPercent", \.screenMinSpotPercent),
         ]
         for (key, path) in keys {
             let base = TestSettings()
@@ -152,6 +206,14 @@ final class ChangesTests: XCTestCase {
             XCTAssertEqual(up.first?.to, "50", key)
             XCTAssertEqual(up.first?.weakens, true, key)
             XCTAssertEqual(diff(test(settings: higher), test(settings: base)).map(\.weakens), [false], key)
+        }
+    }
+
+    /// The time of every check without a `within`, so a shorter one can hide a failure too.
+    func testAnyFocusRecheckChangeWeakens() {
+        for (value, text) in [(5.0, "5"), (30.0, "30")] {
+            XCTAssertEqual(settingsDiff { $0.focusRecheck = value },
+                           [change(.settingChanged, weakens: true, subject: "focusRecheck", from: "15", to: text)])
         }
     }
 
@@ -274,23 +336,14 @@ final class ChangesTests: XCTestCase {
         assertLoosensBothWays(check(text: "Play"), check(text: "Play now"))
     }
 
-    func testWithin() {
-        let status = Check(id: "c", kind: .playerStatus, status: .playing, within: 10)
-        assertStricter(status, edited(status) { $0.within = 5 })
-    }
-
-    /// Without a `within` the runner waits `focusRecheck`, so removing one is not stricter.
-    func testWithinAddedOrRemovedLoosens() {
-        let text = check()
-        assertLoosensBothWays(text, edited(text) { $0.within = 5 })
-    }
-
-    /// Judged at the end of its time, so a shorter time sees fewer errors and loads.
-    func testWithinOfAtEndCheckLoosensBothWays() {
-        for c in [Check(id: "c", kind: .playerNoErrors, within: 10),
-                  Check(id: "c", kind: .playerLoads, number: 1, compare: .atMost, within: 10),
-                  Check(id: "c", kind: .playerLoads, number: 1, compare: .exactly, within: 10)] {
-            assertLoosensBothWays(c, edited(c) { $0.within = 5 })
+    /// A check is dropped at its limit with the result it had, so a shorter one can keep a pass that a later
+    /// poll would have taken back.
+    func testWithinLoosensBothWays() {
+        for c in [check(), Check(id: "c", kind: .playerStatus, status: .playing),
+                  Check(id: "c", kind: .playerNoErrors), Check(id: "c", kind: .playerLoads, number: 1, compare: .atMost)] {
+            let ten = edited(c) { $0.within = 10 }
+            assertLoosensBothWays(ten, edited(c) { $0.within = 5 })
+            assertLoosensBothWays(ten, c)
         }
     }
 
@@ -310,12 +363,16 @@ final class ChangesTests: XCTestCase {
         assertStricter(most, edited(most) { $0.number = 480 })
     }
 
-    func testToExactly() {
-        for compare in [CheckCompare.atLeast, .atMost] {
-            let loads = Check(id: "c", kind: .playerLoads, number: 2, compare: compare)
-            assertStricter(loads, edited(loads) { $0.compare = .exactly })
-            assertLoosensBothWays(loads, edited(loads) { $0.compare = .exactly; $0.number = 3 })
-        }
+    func testAtMostToExactly() {
+        let loads = Check(id: "c", kind: .playerLoads, number: 2, compare: .atMost)
+        assertStricter(loads, edited(loads) { $0.compare = .exactly })
+        assertLoosensBothWays(loads, edited(loads) { $0.compare = .exactly; $0.number = 3 })
+    }
+
+    /// `exactly` is judged once the step is over and not polled, which can shorten what `noApiErrors` sees.
+    func testAtLeastToExactlyLoosens() {
+        let loads = Check(id: "c", kind: .playerLoads, number: 2, compare: .atLeast)
+        assertLoosensBothWays(loads, edited(loads) { $0.compare = .exactly })
     }
 
     /// `at` passes on any sample within the tolerance, so also short of the position `atLeast` asks for.
@@ -345,7 +402,7 @@ final class ChangesTests: XCTestCase {
 
     func testOneLooserDifferenceAmongStricterOnesLoosens() {
         let error = Check(id: "c", kind: .playerError, within: 5)
-        XCTAssertTrue(TestChanges.loosens(error, edited(error) { $0.code = 404; $0.within = 9 }))
+        XCTAssertTrue(TestChanges.loosens(error, edited(error) { $0.code = 404; $0.within = 4 }))
         XCTAssertTrue(TestChanges.loosens(check(), edited(check()) { $0.onFocus = true }))
     }
 
