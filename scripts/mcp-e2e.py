@@ -34,6 +34,7 @@ HOME = WORK + "/home"
 MODERN, LEGACY = "2026-07-28", ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 META = "io.modelcontextprotocol/"
 ANSWERS_WITHIN = 50  # a tool answers after 45 s, done or not
+# The checks part tries each; it compares them with what add_check offers.
 KINDS = {"textIs", "textContains", "visible", "focusIs", "apiCalled", "noApiErrors", "eventSent", "apiMatchesRecording",
          "playerStatus", "playerPosition", "playerSkipped", "playerAudio", "playerSubtitles", "playerSubtitleText",
          "playerPicture", "playerLoads", "playerError", "playerNoErrors"}
@@ -74,14 +75,14 @@ class Answer:
 
 class Client:
     """One `scout mcp`. It has a home of its own, so a SCOUT that it starts can't reach the user's tests."""
-    number = 0
+    all = []
 
     def __init__(self, port, modern=False):
-        Client.number += 1
+        Client.all.append(self)
         self.modern, self.ids, self.got, self.notes, self.broken = modern, itertools.count(1), {}, [], []
         self.arrived = threading.Condition()
         os.makedirs(HOME, exist_ok=True)
-        path = "%s/%d" % (WORK, Client.number)
+        path = "%s/%d" % (WORK, len(Client.all))
         self.log = open(path + ".err", "wb")
         # Foundation finds the home folder by the second.
         env = {**os.environ, "HOME": HOME, "CFFIXED_USER_HOME": HOME}
@@ -97,11 +98,14 @@ class Client:
                 with self.arrived:
                     try:
                         message = json.loads(line)
+                        if message["jsonrpc"] != "2.0":
+                            raise ValueError
                         if "id" in message:
                             self.got[message["id"]] = message
                         else:
+                            message["method"]
                             self.notes.append(message)
-                    except ValueError:
+                    except (ValueError, KeyError, TypeError):
                         self.broken.append(line)
                     self.arrived.notify_all()
 
@@ -340,7 +344,7 @@ def record(name, *keys):
     check("record %s: each press is a step" % name, steps == list(keys) and
           all("Recording: %d step" % (i + 1) in p.text for i, p in enumerate(pressed)), (began, steps, pressed), "start_recording")
     check("record %s: it ends" % name, not stopped.failed and test in stopped.text and
-          press("left") and len(saved(test)["steps"]) == len(keys), stopped, "stop_recording")
+          not press("left").failed and len(saved(test)["steps"]) == len(keys), stopped, "stop_recording")
     return test
 
 
@@ -378,8 +382,10 @@ def broken_test():
     return test
 
 
-def ask_first(tool, state, done, then=lambda: None, **inputs):
-    """Without a code nothing changes; with it it does; the code works once. `then` runs before the code is used again."""
+def ask_first(tool, state, done, then=lambda: None, back=None, **inputs):
+    """Without a code nothing changes; with it it does; the same call once more changes nothing. `then` runs before that.
+    That shows only that the code is of no use for what is there now. `back` puts the first state back, where only the code
+    having been used can refuse it."""
     before, first = state(), call(tool, **inputs)
     code = re.search(r'code "([0-9a-f]{8})"', first.text)
     check(tool + " without a code: it asks, and nothing changes", not first.failed and code and state() == before, first)
@@ -388,9 +394,16 @@ def ask_first(tool, state, done, then=lambda: None, **inputs):
     second = opened(call(tool, code=code[1], **inputs))
     check(tool + " with the code: it does it", not second.failed and done(), second, tool)
     then()
+    if back:
+        back()
+        check(tool + ": the first state is back", state() == before, state())
     after, third = state(), call(tool, code=code[1], **inputs)
     asks = re.search(r'code "([0-9a-f]{8})"', third.text)
-    check(tool + " with the code again: refused", (third.failed or asks and asks[1] != code[1]) and state() == after, third)
+    if back:
+        check(tool + " with the used code, in the first state: refused, and it asks anew", not third.failed and asks and
+              asks[1] != code[1] and "code doesn't allow" in third.text and state() == after, third)
+    else:
+        check(tool + ", the same call again: nothing changes", (third.failed or asks and asks[1] != code[1]) and state() == after, third)
     return second
 
 
@@ -496,7 +509,10 @@ def app_part():
     answer = call("list_simulators")
     line = next((l for l in answer.text.splitlines() if UDID in l), "")
     check("list_simulators: this one is running", ", running" in line, line, "list_simulators")
-    check("list_apps: without the app", APP + "," not in call("list_apps", simulator=UDID).text.split("Builds on this Mac")[0])
+    # This SCOUT has the home folder of the user, so it lists their builds too: it only reads those. A home of its own would
+    # take Xcode's from it, which builds the remote.
+    answer = call("list_apps", simulator=UDID)
+    check("list_apps: without the app", not answer.failed and APP + "," not in answer.text.split("Builds on this Mac")[0], answer)
     began = time.time()
     screen = open_app(build=BUILD)
     print("      the first opening took %.0f s" % (time.time() - began))
@@ -555,13 +571,16 @@ def logs():
     listed = call("list_requests", text="/message", status="200", category="api", since_seconds=60, limit=5, **of_app)
     rows = re.findall(r"^#(\d+) .*$", listed.text, re.M)
     check("list_requests: the one request since", len(rows) == 1 and "/message?api_key=[masked]" in listed.text, listed, "list_requests")
-    check("list_requests: none that failed", "#" not in call("list_requests", status="error", **of_app).text)
+    answer = call("list_requests", status="error", **of_app)
+    check("list_requests: none that failed", not answer.failed and "#" not in answer.text, answer)
     whole = call("get_request", id=int(rows[0]))
     check("get_request: headers and body, secrets masked", "Asked once" in whole.text and
           re.search(r"X-Session-Id: \[masked\]", whole.text, re.I) and '"accessToken":"[masked]"' in whole.text.replace(" ", ""), whole)
     part = call("get_request", id=int(rows[0]), path="list[0].title")
     check("get_request: one part of the body", "First" in part.text and "title\":" not in part.text, part, "get_request")
     refused("get_request of an unknown id", call("get_request", id=999999), "list_requests")
+    raw = json.dumps(api("analytics?udid=" + UDID))
+    check("the event's secret reached SCOUT as it is", SECRET + "-event" in raw, raw)
     listed = call("list_events", text="message", **of_app)
     check("list_events: the event with its parameters, the secret masked", len(re.findall("^#", listed.text, re.M)) == 1 and
           "message_shown" in listed.text and "200" in listed.text and "[masked]" in listed.text, listed, "list_events")
@@ -582,7 +601,9 @@ def logs():
     refused("write_storage of the mask", call("write_storage", set={"authToken": "[masked]"}, **of_app), "[masked]")
     refused("write_storage of an unknown key", call("write_storage", set={"nothing": "1"}, **of_app), "nothing", "read_storage")
     ask_first("write_storage", stored, lambda: stored()["screen"] == "none" and "old" not in stored() and
-              stored()["authToken"] == SECRET, set={"screen": "none"}, delete=["old"], **of_app)
+              stored()["authToken"] == SECRET, back=lambda: store(screen="feed", old="unused"),
+              set={"screen": "none"}, delete=["old"], **of_app)
+    store(screen="none")
     screen = open_app()
     check("write_storage: the app reads the new value", "Forward" in screen.text and "Again" not in screen.text, screen)
 
@@ -630,7 +651,10 @@ def answers_part():
     check("mock_response: real asks the server", not answer.failed and "From the server" in screen.text and
           len(Web.asked) == asked + 1, (answer, screen))
     answer = call("mock_response", endpoint="/message", action="recorded", **of_test)
-    check("mock_response: recorded turns it on", not answer.failed and saved(test)["settings"]["mockEndpoints"] != [], answer)
+    asked = len(Web.asked)
+    screen = open_app(test=test)
+    check("mock_response: with recorded the app shows the recorded text, without asking the server", not answer.failed and
+          text in screen.text and len(Web.asked) == asked, (answer, len(Web.asked) - asked, screen))
 
 
 def entries(test):
@@ -815,6 +839,8 @@ def debug():
 
 def checks():
     """Each kind of check, passing once and failing once."""
+    offered = next(t for t in tools if t["name"] == "add_check")["inputSchema"]["properties"]["kind"]["enum"]
+    check("add_check offers the kinds that are tried here", set(offered) == KINDS and len(offered) == len(KINDS), set(offered) ^ KINDS)
     good = copy(feed_test(), "Feed, right")
     text = json.loads(bodies(good)[1]["body"])["text"]
     bad = copy(good, "Feed, wrong")
@@ -1022,6 +1048,7 @@ def runs_part():
     def screens(run):
         now = api("tests/%s/%s/runs/%s" % (APP, test, run["id"]))
         return [(p.get("screen") or {}).get("status") for p in places(now)]
+    wait_for(lambda: [r["screensPending"] for r in runs(test)], lambda p: not any(p), 30)
     check("get_run: says that the screens differ", "differs" in screens(newer) and "differ" in call("get_run", test=test, app=APP).text,
           screens(newer))
     ask_first("accept_screens", lambda: (screens(newer), screens(older)), lambda: "differs" not in screens(newer) and "match" in screens(newer),
@@ -1090,22 +1117,42 @@ for part in wanted:
     except Exception:
         # The next parts don't need what this one left.
         check("%s: played to its end" % part, False, traceback.format_exc())
-        for tool in ["stop_recording", "stop_run"]:
-            call(tool)
+        try:
+            for tool in ["stop_recording", "stop_run"]:
+                call(tool)
+        except Exception as error:
+            print("      the client is gone: %r" % error)
     print("      %.0f s" % (time.time() - began))
 
-ended = main.close()
+try:
+    ended = main.close()
+except OSError as error:  # it had ended before
+    ended = False
 check("end: the client ends, and SCOUT goes on", ended and listens(PORT), ended)
-check("stdout holds protocol messages only", not main.broken, main.broken)
+broken = [(i + 1, line) for i, client in enumerate(Client.all) for line in client.broken]
+check("stdout of all %d clients holds protocol messages only" % len(Client.all), not broken, broken)
+
+# A part of the secret would tell too much as well, and so would base64, which depends on where the secret starts in it.
+FORMS = [SECRET[:12]] + [base64.b64encode(b"x" * i + SECRET.encode()).decode()[4 if i else 0:24] for i in range(3)]
+
+
+def leak(text):
+    at = min([text.index(f) for f in FORMS if f in text], default=None)
+    return None if at is None else "…" + text[max(0, at - 60):][:120]
+
+
+leaks = ["%s %s: %s" % (tool, inputs, leak(a.text)) for tool, inputs, a in answers if leak(a.text)]
 # The .scout file is left out: it is a copy of the test for another SCOUT, which answers the app from it.
-leaks = ["%s %s: …%s" % (tool, inputs, a.text[max(0, a.text.index(SECRET) - 60):][:120]) for tool, inputs, a in answers if SECRET in a.text]
-written = files + [os.path.join(folder, f) for folder, _, all in os.walk(WORK) for f in all if not f.endswith(".scout")]
-leaks += [f for f in written if SECRET.encode() in open(f, "rb").read()]
+written = [os.path.join(folder, f) for folder, _, all in os.walk(WORK) for f in all if not f.endswith(".scout")]
+written += [f for f in files if os.path.exists(f)] + [os.path.dirname(ROOT) + "/host.log"]
+leaks += ["%s: %s" % (f, leak(text)) for f in written for text in [open(f, errors="replace").read()] if leak(text)]
 sent = {part for path, header in Web.asked for part in ["-query", "-header"] if SECRET + part in path + (header or "")}
 if set(wanted) - {"start"}:
     check("secrets: the app used them", sent == {"-query", "-header"}, sent)
 check("secrets: none is in an answer, a log, a HAR file or a report", not leaks, "\n".join(leaks))
-if wanted == list(PARTS):
+if set(wanted) == set(PARTS):
     check("every tool succeeded, and its effect was seen", not set(names) - proved, sorted(set(names) - proved))
+else:
+    print("skip  every tool succeeded, and its effect was seen: only with all parts")
 print("%d checks, %d FAIL" % (count, failures))
 sys.exit(1 if failures else 0)
