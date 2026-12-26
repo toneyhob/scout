@@ -278,6 +278,18 @@ final class MCPServerTests: XCTestCase {
             let e = try await error(bad)
             XCTAssertEqual(e.code, -32600, "\(bad)")
         }
+        // Read as infinity, which can't be written back.
+        await server.receive(line: Data(#"{"jsonrpc":"2.0","id":-1e400,"method":"ping"}"#.utf8))
+        let last = try await lines(4).last as? [String: Any]
+        XCTAssertTrue(last?["id"] is NSNull)
+        XCTAssertEqual((last?["error"] as? [String: Any])?["code"] as? Int, -32600)
+    }
+
+    func testUnusableProgressToken() async throws {
+        _ = try await initialize()
+        await server.receive(line: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"report","_meta":{"progressToken":-1e400}}}"#.utf8))
+        let last = try await lines(2).last as? [String: Any]
+        XCTAssertNotNil(last?["result"])
     }
 
     func testNotificationGetsNoAnswer() async throws {
@@ -399,6 +411,16 @@ final class MCPServerTests: XCTestCase {
         _ = try await result(call(2, "report", meta: Self.modern))
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertEqual(written.lines.count, 4)
+    }
+
+    func testLegacyProgress() async throws {
+        _ = try await initialize()
+        try await send(call(1, "report", meta: ["progressToken": 5]))
+        let sent = try await lines(4).dropFirst().compactMap { $0 as? [String: Any] }
+        XCTAssertEqual(sent.prefix(2).compactMap { ($0["params"] as? [String: Any])?["progressToken"] as? Int }, [5, 5])
+        let result = try XCTUnwrap(sent[2]["result"] as? [String: Any])
+        XCTAssertEqual(text(result), "done")
+        XCTAssertNil(result["resultType"])
     }
 
     // MARK: Input

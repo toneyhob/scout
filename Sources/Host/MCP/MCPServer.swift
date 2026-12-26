@@ -135,10 +135,11 @@ actor MCPServer {
         }
     }
 
-    /// A request id or progress token: a string or a number. True and false are numbers to Foundation.
+    /// A request id or progress token: a string or a number. True and false are numbers to Foundation, and so is a
+    /// number too big for a Double: infinity, which `encode` can't write.
     private static func id(_ value: Any) -> AnyHashable? {
         if let s = value as? String { return s }
-        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }
         return n
     }
 
@@ -253,7 +254,7 @@ actor MCPServer {
 
     /// Without line breaks, which JSON writes as \n inside strings.
     private static func encode(_ message: [String: Any]) -> Data {
-        // Only strings, numbers, lists and objects are put in, so this can't fail.
+        // Only strings, finite numbers, lists and objects are put in, so this can't fail.
         try! JSONSerialization.data(withJSONObject: message, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 }
