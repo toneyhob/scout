@@ -10,7 +10,7 @@ public enum PlayerReading: Sendable {
 
 public enum PlayerCheckEval {
     /// `playerPosition` at and `playerSkipped`, when the check gives none.
-    private static let defaultTolerance = 2.0
+    static let defaultTolerance = 2.0
 
     public static func evaluate(_ c: Check, _ reading: PlayerReading) -> CheckResult {
         let expected = expected(c)

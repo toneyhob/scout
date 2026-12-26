@@ -1,0 +1,304 @@
+import XCTest
+@testable import UITest
+
+final class ChangesTests: XCTestCase {
+    // MARK: Fixtures
+
+    private func check(_ id: String = "c-00000001", _ kind: CheckKind = .textIs, text: String? = "Play") -> Check {
+        Check(id: id, kind: kind, text: text)
+    }
+
+    private func step(_ id: String, _ label: String? = nil, _ checks: [Check] = []) -> Step {
+        Step(id: id, action: .press(.select), target: label.map { StepTarget(label: $0, frame: Rect(x: 0, y: 0, w: 1, h: 1)) },
+             checks: checks)
+    }
+
+    private func test(_ steps: [Step] = [], settings: TestSettings? = nil, launch: [Check] = []) -> UITestCase {
+        UITestCase(id: "t", name: "Test", bundleId: "com.example.app", platform: "tvOS", device: "Apple TV",
+                   osVersion: "18.0", createdAt: 1, updatedAt: 1, steps: steps, settings: settings, launchChecks: launch)
+    }
+
+    private func diff(_ old: UITestCase, _ new: UITestCase) -> [TestChange] {
+        TestChanges.diff(from: old, to: new, at: 100, by: .ai)
+    }
+
+    private func settingsDiff(_ edit: (inout TestSettings) -> Void, from base: TestSettings = TestSettings()) -> [TestChange] {
+        var s = base
+        edit(&s)
+        return diff(test(settings: base), test(settings: s))
+    }
+
+    private func change(_ kind: TestChange.Kind, weakens: Bool, step: Int? = nil, element: String? = nil,
+                        subject: String? = nil, from: String? = nil, to: String? = nil) -> TestChange {
+        TestChange(at: 100, by: .ai, kind: kind, step: step, element: element, subject: subject, from: from, to: to,
+                   weakens: weakens)
+    }
+
+    private func edited(_ c: Check, _ edit: (inout Check) -> Void) -> Check {
+        var c = c
+        edit(&c)
+        return c
+    }
+
+    /// `loosens` is false from `a` to `b`, and true the other way.
+    private func assertStricter(_ a: Check, _ b: Check, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(TestChanges.loosens(a, b), "stricter", file: file, line: line)
+        XCTAssertTrue(TestChanges.loosens(b, a), "looser", file: file, line: line)
+    }
+
+    private func assertLoosensBothWays(_ a: Check, _ b: Check, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(TestChanges.loosens(a, b), file: file, line: line)
+        XCTAssertTrue(TestChanges.loosens(b, a), file: file, line: line)
+    }
+
+    // MARK: diff, checks and steps
+
+    func testNoDifference() {
+        var renamed = test([step("s1", "A", [check()])], settings: TestSettings())
+        let old = test([step("s1", "A", [check()])])
+        renamed.name = "Other"; renamed.device = "Apple TV 4K"; renamed.updatedAt = 9
+        XCTAssertEqual(diff(old, renamed), [])
+        XCTAssertEqual(diff(renamed, old), [])
+    }
+
+    func testCheckRemoved() {
+        XCTAssertEqual(diff(test([step("s1", "A", [check()])]), test([step("s1", "A")])),
+                       [change(.checkRemoved, weakens: true, step: 1, element: "A", from: "Text is \"Play\"")])
+    }
+
+    func testCheckAdded() {
+        XCTAssertEqual(diff(test([step("s1", "A")]), test([step("s1", "A", [check()])])),
+                       [change(.checkAdded, weakens: false, step: 1, element: "A", to: "Text is \"Play\"")])
+    }
+
+    func testOpeningScreenIsStepZero() {
+        XCTAssertEqual(diff(test(launch: [check()]), test()),
+                       [change(.checkRemoved, weakens: true, step: 0, from: "Text is \"Play\"")])
+        XCTAssertEqual(diff(test(), test(launch: [check()])),
+                       [change(.checkAdded, weakens: false, step: 0, to: "Text is \"Play\"")])
+    }
+
+    func testExpectedTextReplacedIsMarked() {
+        XCTAssertEqual(
+            diff(test([step("s1", "A", [check(text: "Try again")])]),
+                 test([step("s1", "A", [check(text: "Something went wrong")])])),
+            [change(.checkChanged, weakens: true, step: 1, element: "A", from: "Text is \"Try again\"",
+                    to: "Text is \"Something went wrong\"")])
+    }
+
+    func testStricterCheckChangeIsNotMarked() {
+        XCTAssertEqual(
+            diff(test(launch: [check("c-00000001", .textContains, text: "Play")]),
+                 test(launch: [check(text: "Play now")])),
+            [change(.checkChanged, weakens: false, step: 0, from: "Text contains \"Play\"", to: "Text is \"Play now\"")])
+    }
+
+    func testStepDeletedDoesNotListItsChecks() {
+        let old = test([step("s1", "A"), step("s2", "B", [check()])])
+        XCTAssertEqual(diff(old, test([step("s1", "A")])),
+                       [change(.stepDeleted, weakens: true, step: 2, element: "B")])
+    }
+
+    func testStepNumbersAfterADeletion() {
+        let old = test([step("s1", "A"), step("s2", "B", [check()])])
+        XCTAssertEqual(diff(old, test([step("s2", "B")])), [
+            change(.stepDeleted, weakens: true, step: 1, element: "A"),
+            change(.checkRemoved, weakens: true, step: 2, element: "B", from: "Text is \"Play\""),
+        ])
+    }
+
+    func testCheckMovedToAnotherStepIsRemovedAndAdded() {
+        let old = test([step("s1", "A", [check()]), step("s2", "B")])
+        let new = test([step("s1", "A"), step("s2", "B", [check()])])
+        XCTAssertEqual(diff(old, new).map(\.kind), [.checkRemoved, .checkAdded])
+    }
+
+    // MARK: diff, settings
+
+    func testMockEndpoints() {
+        XCTAssertEqual(settingsDiff { $0.mockEndpoints = ["GET example.com/a"] },
+                       [change(.mockOn, weakens: false, subject: "GET example.com/a")])
+        XCTAssertEqual(settingsDiff({ $0.mockEndpoints = [] }, from: TestSettings(mockEndpoints: ["GET example.com/a"])),
+                       [change(.mockOff, weakens: false, subject: "GET example.com/a")])
+    }
+
+    func testVideoChanged() {
+        XCTAssertEqual(settingsDiff { $0.player = PlayerSettings(video: .scout, fail: .init(status: 404, loads: 2)) },
+                       [change(.videoChanged, weakens: false, from: "app", to: "scout, HTTP 404 for 2 loads")])
+        XCTAssertEqual(settingsDiff({ $0.player = nil }, from: TestSettings(player: PlayerSettings(video: .scout, fail: .init(status: 500)))),
+                       [change(.videoChanged, weakens: false, from: "scout, HTTP 500 every load", to: "app")])
+        XCTAssertEqual(settingsDiff { $0.player = PlayerSettings(video: .app) }, [])
+    }
+
+    func testVideoQueryIsLeftOut() {
+        let url = "https://user:abc@cdn.example.com/a.m3u8?token=abc#abc"
+        let changes = settingsDiff { $0.player = PlayerSettings(video: .url, url: url) }
+        XCTAssertEqual(changes, [change(.videoChanged, weakens: false, from: "app",
+                                        to: "url https://cdn.example.com/a.m3u8")])
+    }
+
+    func testLimitsWeakenWhenHigher() {
+        let keys: [(String, WritableKeyPath<TestSettings, Double>)] = [
+            ("stepTimeout", \.stepTimeout), ("launchTimeout", \.launchTimeout), ("focusRecheck", \.focusRecheck),
+            ("screenMaxDiffPercent", \.screenMaxDiffPercent), ("screenMinSpotPercent", \.screenMinSpotPercent),
+        ]
+        for (key, path) in keys {
+            let base = TestSettings()
+            var higher = base
+            higher[keyPath: path] = 50
+            let up = diff(test(settings: base), test(settings: higher))
+            XCTAssertEqual(up.map(\.kind), [.settingChanged], key)
+            XCTAssertEqual(up.first?.subject, key)
+            XCTAssertEqual(up.first?.to, "50", key)
+            XCTAssertEqual(up.first?.weakens, true, key)
+            XCTAssertEqual(diff(test(settings: higher), test(settings: base)).map(\.weakens), [false], key)
+        }
+    }
+
+    func testPacingSettingsDoNotWeaken() {
+        let keys: [(String, WritableKeyPath<TestSettings, Double>)] = [
+            ("quiet", \.quiet), ("selectGap", \.selectGap), ("stableFor", \.stableFor), ("idleHorizon", \.idleHorizon),
+        ]
+        for (key, path) in keys {
+            for value in [0.2, 2.5] {
+                var s = TestSettings()
+                s[keyPath: path] = value
+                let changes = diff(test(), test(settings: s))
+                XCTAssertEqual(changes.map(\.subject), [key])
+                XCTAssertEqual(changes.map(\.weakens), [false], key)
+            }
+        }
+        XCTAssertEqual(settingsDiff { $0.quiet = 0.5 },
+                       [change(.settingChanged, weakens: false, subject: "quiet", from: "0.3", to: "0.5")])
+    }
+
+    func testWaitIgnore() {
+        XCTAssertEqual(settingsDiff { $0.waitIgnore = ["example.com/poll"] },
+                       [change(.ignoreAdded, weakens: true, subject: "example.com/poll")])
+        XCTAssertEqual(settingsDiff({ $0.waitIgnore = [] }, from: TestSettings(waitIgnore: ["example.com/poll"])),
+                       [change(.ignoreRemoved, weakens: false, subject: "example.com/poll")])
+    }
+
+    func testBackgroundOverrides() {
+        let states: [Bool?] = [false, nil, true]
+        for (i, a) in states.enumerated() {
+            for (j, b) in states.enumerated() {
+                var old = TestSettings(), new = TestSettings()
+                old.backgroundOverrides["k"] = a
+                new.backgroundOverrides["k"] = b
+                let want: [TestChange] = i == j ? [] : [change(j > i ? .ignoreAdded : .ignoreRemoved, weakens: j > i, subject: "k")]
+                XCTAssertEqual(diff(test(settings: old), test(settings: new)), want, "\(String(describing: a)) to \(String(describing: b))")
+            }
+        }
+    }
+
+    func testDataListsDoNotWeaken() {
+        XCTAssertEqual(settingsDiff { $0.dataExcludeHosts = ["example.com", "example.org"] },
+                       [change(.settingChanged, weakens: false, subject: "dataExcludeHosts", from: "",
+                               to: "example.com, example.org")])
+        XCTAssertEqual(settingsDiff({ $0.volatileParams = [] }, from: TestSettings(volatileParams: ["ts"])),
+                       [change(.settingChanged, weakens: false, subject: "volatileParams", from: "ts", to: "")])
+    }
+
+    // MARK: loosens
+
+    func testContainsToIsOrLongerContains() {
+        let contains = check("c-00000001", .textContains, text: "Play")
+        assertStricter(contains, check(text: "Play"))
+        assertStricter(contains, check(text: "Play now"))
+        assertStricter(contains, check("c-00000001", .textContains, text: "Play now"))
+        assertLoosensBothWays(contains, check(text: "Pause"))
+        assertLoosensBothWays(check(text: "Play"), check(text: "Play now"))
+    }
+
+    func testWithin() {
+        let status = Check(id: "c", kind: .playerStatus, status: .playing, within: 10)
+        assertStricter(status, edited(status) { $0.within = 5 })
+    }
+
+    /// Without a `within` the runner waits `focusRecheck`, so removing one is not stricter.
+    func testWithinAddedOrRemovedLoosens() {
+        let text = check()
+        assertLoosensBothWays(text, edited(text) { $0.within = 5 })
+    }
+
+    /// Judged at the end of its time, so a shorter time sees fewer errors and loads.
+    func testWithinOfAtEndCheckLoosensBothWays() {
+        for c in [Check(id: "c", kind: .playerNoErrors, within: 10),
+                  Check(id: "c", kind: .playerLoads, number: 1, compare: .atMost, within: 10),
+                  Check(id: "c", kind: .playerLoads, number: 1, compare: .exactly, within: 10)] {
+            assertLoosensBothWays(c, edited(c) { $0.within = 5 })
+        }
+    }
+
+    func testTolerance() {
+        let skipped = Check(id: "c", kind: .playerSkipped, seconds: 10)
+        assertStricter(skipped, edited(skipped) { $0.tolerance = 1 })
+        assertStricter(edited(skipped) { $0.tolerance = 3 }, skipped)
+        assertStricter(edited(skipped) { $0.tolerance = 3 }, edited(skipped) { $0.tolerance = 1 })
+    }
+
+    func testAtLeastAndAtMost() {
+        let position = Check(id: "c", kind: .playerPosition, seconds: 10, compare: .atLeast)
+        assertStricter(position, edited(position) { $0.seconds = 20 })
+        let picture = Check(id: "c", kind: .playerPicture, number: 720, compare: .atLeast)
+        assertStricter(picture, edited(picture) { $0.number = 1080 })
+        let most = edited(picture) { $0.compare = .atMost }
+        assertStricter(most, edited(most) { $0.number = 480 })
+    }
+
+    func testToExactly() {
+        for compare in [CheckCompare.atLeast, .atMost] {
+            let loads = Check(id: "c", kind: .playerLoads, number: 2, compare: compare)
+            assertStricter(loads, edited(loads) { $0.compare = .exactly })
+            assertLoosensBothWays(loads, edited(loads) { $0.compare = .exactly; $0.number = 3 })
+        }
+    }
+
+    /// `at` passes on any sample within the tolerance, so also short of the position `atLeast` asks for.
+    func testAtLeastToAtLoosens() {
+        let position = Check(id: "c", kind: .playerPosition, seconds: 10, compare: .atLeast)
+        assertLoosensBothWays(position, edited(position) { $0.compare = .at })
+    }
+
+    /// A picture check knows only at least and at most; anything else is read as at most.
+    func testPictureToExactlyLoosens() {
+        let picture = Check(id: "c", kind: .playerPicture, number: 720, compare: .atLeast)
+        XCTAssertTrue(TestChanges.loosens(picture, edited(picture) { $0.compare = .exactly }))
+    }
+
+    func testParams() {
+        let event = Check(id: "c", kind: .eventSent, event: "play", params: ["a": "1"])
+        assertStricter(event, edited(event) { $0.params = ["a": "1", "b": "2"] })
+        assertStricter(edited(event) { $0.params = nil }, event)
+        assertLoosensBothWays(event, edited(event) { $0.params = ["a": "2", "b": "2"] })
+    }
+
+    func testCode() {
+        let error = Check(id: "c", kind: .playerError)
+        assertStricter(error, edited(error) { $0.code = 404 })
+        assertLoosensBothWays(edited(error) { $0.code = 403 }, edited(error) { $0.code = 404 })
+    }
+
+    func testOneLooserDifferenceAmongStricterOnesLoosens() {
+        let error = Check(id: "c", kind: .playerError, within: 5)
+        XCTAssertTrue(TestChanges.loosens(error, edited(error) { $0.code = 404; $0.within = 9 }))
+        XCTAssertTrue(TestChanges.loosens(check(), edited(check()) { $0.onFocus = true }))
+    }
+
+    // MARK: stored form
+
+    func testPlayedTestWithoutChangesDecodes() throws {
+        let played = PlayedTest(test: test(), mocked: [], appVersion: "1.0 (1)")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(played)) as? [String: Any])
+        XCTAssertNotNil(object.removeValue(forKey: "changes"))
+        let old = try JSONSerialization.data(withJSONObject: object)
+        XCTAssertEqual(try JSONDecoder().decode(PlayedTest.self, from: old), played)
+    }
+
+    func testPlayedTestKeepsChanges() throws {
+        let played = PlayedTest(test: test(), mocked: [], appVersion: nil,
+                                changes: [change(.stepDeleted, weakens: true, step: 1)])
+        XCTAssertEqual(try JSONDecoder().decode(PlayedTest.self, from: JSONEncoder().encode(played)), played)
+    }
+}

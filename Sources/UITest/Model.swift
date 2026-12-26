@@ -329,7 +329,7 @@ public struct TestSettings: Codable, Sendable, Equatable {
         return player?.validationError
     }
 
-    private static func format(_ v: Double) -> String {
+    static func format(_ v: Double) -> String {
         v == v.rounded() ? String(Int(v)) : String(v)
     }
 }
