@@ -66,7 +66,7 @@ extension MCPTool {
                 MCPField(name: "within", type: .number, description: "Player kinds: seconds from the press that it may take, 1 to 600."),
                 .ofApp,
             ]) { args, _ in
-            MCPResult(text: try await c.addCheck(args))
+            MCPResult(text: try await c.edits.run { try await c.addCheck(args) })
         }
     }
 }
@@ -101,7 +101,7 @@ private struct Candidate: Equatable {
     var target: StepTarget
     var focused: Bool
 
-    var line: String { text + (target.identifier.map { " (\($0))" } ?? "") }
+    var line: String { oneLine(text + (target.identifier.map { " (\($0))" } ?? "")) }
 
     /// As the page lists them, which also decides which one has focus.
     static func recorded(_ s: StepScreen) -> [Candidate] {
@@ -130,7 +130,7 @@ private struct Candidate: Equatable {
         func matching(_ s: String) -> [Candidate] {
             let byId = all.filter { $0.target.identifier == s }
             // The same element twice in a row of the snapshot is one for a person.
-            return (byId.isEmpty ? all.filter { $0.text == s } : byId).reduce(into: []) { found, c in
+            return (byId.isEmpty ? all.filter { $0.text == s || oneLine($0.text) == s } : byId).reduce(into: []) { found, c in
                 if !found.contains(where: { $0.text == c.text && $0.target == c.target }) { found.append(c) }
             }
         }
@@ -170,25 +170,34 @@ extension ToolContext {
 
         var check = Check(id: "", kind: kind), verdict: String?
         if let wanted = try? args.string("element") {
-            let (element, isLive) = try await find(wanted, on: screen, of: t.test, place)
+            let (element, live) = try await find(wanted, on: screen, of: t.test, place)
             check.element = element.target
             if kind == .textIs || kind == .textContains {
                 check.onFocus = element.focused
                 check.text = try args.string("text")
             }
-            if isLive { verdict = "“\(wanted)” isn't on the recorded screen of \(place). " + judge(check, element) }
+            if let live { verdict = "“\(wanted)” isn't on the recorded screen of \(place). " + judge(check, element) + caveat(live) }
             // A replay compares focus with the focused element as recorded, whose frame can be another than the text's.
-            if !isLive, kind == .focusIs, element.focused, let focused = screen.focused { check.element = focused }
+            if live == nil, kind == .focusIs, element.focused, let focused = screen.focused { check.element = focused }
         } else {
             try fill(&check, args, from: screen, place)
         }
         if let invalid = check.validationError { throw MCPToolError(message: invalid) }
 
-        let before = Set(t.checks(step).map(\.id)), json = try object(check)
+        let before = Set(t.checks(step).map(\.id)), all = { (t: UITestCase) in
+            step == 0 ? t.launchChecks : t.steps.first { $0.id == id }?.checks ?? []
+        }, json = try object(check)
         t.change(checksOf: step) { $0.append(json) }
         try await save(t)
-        let made = try? await saved(t.test.bundleId, t.test.id).checks(step).last { !before.contains($0.id) }
-        return "Added to \(place) of \(title): \(masked(check).describe)\(made.map { " (\($0.id))" } ?? "").\n"
+        guard let made = all(try await saved(t.test.bundleId, t.test.id).test).last(where: { new in
+            var same = check
+            same.id = new.id
+            return !before.contains(new.id) && new == same
+        }) else {
+            throw MCPToolError(message: "The new check wasn't kept in \(title): something else changed the test at the same time — "
+                + "get_test shows it as it is now")
+        }
+        return "Added to \(place) of \(title): \(oneLine(masked(check).describe)) (\(made.id)).\n"
             + (verdict ?? (recorded == nil ? "\(place.prefix(1).uppercased() + place.dropFirst()) has no recorded screen, so it wasn't tried."
                 : judge(check, on: screen)))
     }
@@ -210,15 +219,17 @@ extension ToolContext {
             + ((try? args.map("params")) ?? [:]).flatMap { [$0.key, $0.value] })
     }
 
-    private func find(_ wanted: String, on screen: StepScreen, of test: UITestCase, _ place: String) async throws -> (Candidate, isLive: Bool) {
+    private func find(_ wanted: String, on screen: StepScreen, of test: UITestCase, _ place: String) async throws
+        -> (Candidate, live: LiveScreen?) {
         let recorded = Candidate.recorded(screen)
-        if let found = try Candidate.pick(wanted, from: recorded) { return (found, false) }
+        if let found = try Candidate.pick(wanted, from: recorded) { return (found, nil) }
         var now = "No screen could be read now; open_app opens the app, to look there too."
         if let live = try? await scout.get("/api/live/screen", as: LiveScreen.self), live.answered {
+            await opening.drop()
             if live.app == test.bundleId {
                 let shown = Candidate.live(live)
-                if let found = try Candidate.pick(wanted, from: shown) { return (found, true) }
-                now = "On the screen now:\n" + Candidate.list(shown)
+                if let found = try Candidate.pick(wanted, from: shown) { return (found, live) }
+                now = "On the screen now:\n" + Candidate.list(shown) + caveat(live)
             } else { now = "The app that is open now is another one, \(live.app)." }
         }
         throw MCPToolError(message: "No element “\(wanted)”: give a whole text or identifier.\nOn the recorded screen of \(place):\n"
@@ -246,7 +257,7 @@ extension ToolContext {
         case .eventSent:
             guard !screen.events.isEmpty else { throw MCPToolError(message: "\(place) recorded no events, so eventSent can't be checked there") }
             let name = try args.string("event"), params = (try? args.map("params")) ?? [:], named = screen.events.filter { $0.name == name }
-            func names(_ all: [String]) -> String { Set(all).sorted().joined(separator: ", ") }
+            func names(_ all: [String]) -> String { oneLine(Set(all).sorted().joined(separator: ", ")) }
             guard !named.isEmpty else {
                 throw MCPToolError(message: "\(place) recorded no event “\(name)”; it recorded: \(names(screen.events.map(\.name)))")
             }
@@ -283,12 +294,18 @@ extension ToolContext {
         guard found.count == 1 else {
             throw MCPToolError(message: (found.isEmpty ? "The recording has no \(what) " : "Give both `text` and `language`: the recording has several \(what) ")
                 + "\([name, language].compactMap { $0 }.joined(separator: ", ")); it has: "
-                + (all.isEmpty ? "none" : all.map { $0.name + ($0.language.map { " (\($0))" } ?? "") }.joined(separator: ", ")))
+                + (all.isEmpty ? "none" : oneLine(all.map { $0.name + ($0.language.map { " (\($0))" } ?? "") }.joined(separator: ", "))))
         }
         return found[0]
     }
 
     // MARK: Trying
+
+    /// What can make an answer from the screen now wrong; empty for one that was at rest and read whole.
+    private func caveat(_ s: LiveScreen) -> String {
+        (s.settled ? "" : "\nThat screen was still changing, so it may be different now.")
+            + (s.left == 0 ? "" : "\n\(count(s.left, "more text")) of it \(s.left == 1 ? "was" : "were") left out.")
+    }
 
     /// Whether the check holds on the step's recording.
     private func judge(_ c: Check, on s: StepScreen) -> String {
@@ -315,9 +332,9 @@ extension ToolContext {
     }
 
     private func verdict(_ passed: Bool, _ place: String, expected: String, actual: String) -> String {
-        passed ? "It holds on \(place): \(actual)."
+        oneLine(passed ? "It holds on \(place): \(actual)."
             : "It doesn't hold on \(place): expected \(expected), found \(actual)\(expected == actual ? ", with another value behind \(Masking.mark)" : ""). "
-            + "If that isn't meant, call remove_check."
+            + "If that isn't meant, call remove_check.")
     }
 
     /// The recording keeps the player's last state and its events; a replay's window holds samples of it.

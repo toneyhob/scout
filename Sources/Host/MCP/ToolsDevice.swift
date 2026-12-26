@@ -6,6 +6,7 @@ struct ToolContext: Sendable {
     let scout: ScoutClient
     let confirmations = Confirmations()
     let opening = Opening()
+    let edits = EditLock()
     /// A call answers within this, done or not: some clients give up after a minute.
     var limit = Duration.seconds(45)
     var poll = Duration.milliseconds(500)
@@ -78,6 +79,14 @@ actor Opening {
         guard case .success? = result else { return }
         result = nil
         task = nil
+    }
+
+    /// Throws why the app didn't open, if that wasn't told yet.
+    func checkFailure() throws {
+        guard case .failure(let error)? = result else { return }
+        result = nil
+        task = nil
+        throw error
     }
 
     func forget(_ app: String) {
@@ -442,6 +451,8 @@ extension ToolContext {
               (1...50).contains(total) else {
             throw MCPToolError(message: "`steps` must hold 1 to 50 presses in all; for more, call press again")
         }
+        // A recording that couldn't start must not take these for its steps.
+        try await opening.checkFailure()
         // One press can take 10 s, so none starts late.
         let end = ContinuousClock.now + limit * 3 / 4
         var done = 0

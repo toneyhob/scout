@@ -11,6 +11,9 @@ extension MCPField {
     static let code = MCPField(name: "code", type: .string, description: "The code of the first call, once the person agreed.")
 }
 
+/// SCOUT's refusal to stop when nothing records.
+private let notRecording = "Not recording"
+
 /// What the settings dialog of the page offers; the video has a tool of its own.
 private let settingNumbers = [
     ("stepTimeout", "seconds a step may take to settle, 1–120"), ("quiet", "seconds of stillness that count as settled, 0.1–5"),
@@ -83,7 +86,7 @@ extension MCPTool {
                         + settingLists.map { "\($0.0) (\($0.1))" }.joined(separator: ", ") + "."),
                     app, code,
                 ], asksFirst: true) { args, _ in
-                MCPResult(text: try await c.editTest(args))
+                MCPResult(text: try await c.edits.run { try await c.editTest(args) })
             },
             addCheck(c, group),
             MCPTool(name: "remove_check", title: "Remove a check", group: group, description: """
@@ -91,7 +94,7 @@ extension MCPTool {
                 person agrees. get_test shows the ids.
                 """, input: [test, MCPField(name: "check", type: .string, description: "The check's id.", required: true), app, code],
                 asksFirst: true) { args, _ in
-                MCPResult(text: try await c.removeCheck(args))
+                MCPResult(text: try await c.edits.run { try await c.removeCheck(args) })
             },
             MCPTool(name: "set_video", title: "Choose the video", group: group, description: """
                 Chooses which video the app plays in a test, and whether loading it fails, to test error screens and retries. What \
@@ -106,7 +109,7 @@ extension MCPTool {
                     MCPField(name: "fail_loads", type: .integer, description: "Only the first so many loads fail. 0 means every load."),
                     app,
                 ]) { args, _ in
-                MCPResult(text: try await c.setVideo(args))
+                MCPResult(text: try await c.edits.run { try await c.setVideo(args) })
             },
             MCPTool(name: "duplicate_test", title: "Copy a test", group: group, description: """
                 Makes a copy of a test with its checks, settings and recorded answers, and answers the copy's id. Use it to try a \
@@ -118,7 +121,7 @@ extension MCPTool {
                 Deletes a test with its recordings and runs, for good. The first call changes nothing: it answers what would be lost \
                 and a code to use once a person agrees. export_test can keep a copy.
                 """, input: [test, app, code], asksFirst: true) { args, _ in
-                MCPResult(text: try await c.deleteTest(args))
+                MCPResult(text: try await c.edits.run { try await c.deleteTest(args) })
             },
             MCPTool(name: "export_test", title: "Export a test", group: group, description: """
                 Writes a test with its recorded screens and answers to a new .scout file, which import_test or SCOUT's page on \
@@ -136,7 +139,7 @@ extension MCPTool {
                     MCPField(name: "file", type: .string, description: "Full path of the .scout file.", required: true),
                     MCPField(name: "mode", type: .oneOf(["copy", "replace"]), description: "What to do when the test exists already."), code,
                 ], asksFirst: true) { args, _ in
-                MCPResult(text: try await c.importTest(args))
+                MCPResult(text: try await c.edits.run { try await c.importTest(args) })
             },
         ]
     }
@@ -183,6 +186,47 @@ struct SavedTest {
     }
 }
 
+/// Lets one tool at a time read, change and save a test, first come first served: a save writes the whole test, so of two at
+/// once the first would be lost. Not for work that waits long.
+actor EditLock {
+    private var isHeld = false
+    private var waiting: [(id: UUID, turn: CheckedContinuation<Void, Error>)] = []
+
+    /// Throws `CancellationError` when the call is cancelled before its turn.
+    nonisolated func run<T>(_ edit: () async throws -> T) async throws -> T {
+        try await lock()
+        do {
+            let result = try await edit()
+            await unlock()
+            return result
+        } catch {
+            await unlock()
+            throw error
+        }
+    }
+
+    private func lock() async throws {
+        try Task.checkCancellation()
+        guard isHeld else { isHeld = true; return }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (turn: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled { turn.resume(throwing: CancellationError()) } else { waiting.append((id, turn)) }
+            }
+        } onCancel: { Task { await self.leave(id) } }
+    }
+
+    /// It stays held when it goes to the next in line.
+    private func unlock() {
+        if waiting.isEmpty { isHeld = false } else { waiting.removeFirst().turn.resume() }
+    }
+
+    private func leave(_ id: UUID) {
+        guard let i = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: i).turn.resume(throwing: CancellationError())
+    }
+}
+
 extension MCPArguments {
     /// Whether any value but null was given.
     func has(_ name: String) -> Bool {
@@ -196,11 +240,27 @@ func canonical(_ json: [String: Any]) -> String {
     (try? JSONSerialization.data(withJSONObject: json, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
 }
 
+private func canonical(_ value: some Encodable) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return String(decoding: try encoder.encode(value), as: UTF8.self)
+}
+
 func object(_ value: some Encodable) throws -> [String: Any] {
     try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:]
 }
 
 func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+
+/// A text of the app, which must not look like a line of the answer.
+func oneLine(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: "\\n") }
+
+/// `all` is nil when SCOUT can't read the test's answers.
+private func count(answers all: [DataEntrySummary]?) -> String {
+    guard let all else { return "recorded answers, which can't be read now" }
+    let edited = all.filter(\.edited).count
+    return (all.isEmpty ? "no recorded answers" : count(all.count, "recorded answer")) + (edited == 0 ? "" : ", \(edited) of them edited")
+}
 
 func refuseMasked(_ given: [String]) throws {
     guard !given.contains(where: { $0.contains(Masking.mark) }) else {
@@ -235,6 +295,14 @@ extension ToolContext {
         do { _ = try await scout.data("PUT", t.path, body: try JSONSerialization.data(withJSONObject: t.json)) } catch { throw helped(error) }
     }
 
+    /// The test's recorded answers, which aren't part of the test itself; nil when SCOUT can't read them.
+    private func answers(_ t: SavedTest) async throws -> [DataEntrySummary]? {
+        do { return try await scout.get(t.path + "/data", as: Items<DataEntrySummary>.self).items } catch let e as MCPToolError {
+            guard e.message == Runner.dataNotRead else { throw e }
+            return nil
+        }
+    }
+
     /// No route has the tests of every app, so: those of the apps that are open or on running Simulators.
     fileprivate func testsOfApps() async throws -> [TestSummary] {
         var apps = [try await scout.get("/api/live", as: LiveState.self).bundleId].compactMap { $0 }
@@ -243,7 +311,8 @@ extension ToolContext {
             throw MCPToolError(message: "No app is open and no Simulator is running — give the bundle id of the tests' app as `app`")
         }
         var all: [TestSummary] = []
-        for app in Set(apps).sorted() { all += try await scout.tests(of: app) }
+        // SCOUT refuses other bundle ids, so those have no tests.
+        for app in Set(apps).sorted() where TestStore.isBundleId(app) { all += try await scout.tests(of: app) }
         return all
     }
 
@@ -298,10 +367,10 @@ extension ToolContext {
     private func line(_ s: Step, _ n: Int) -> String {
         guard case .press(let key) = s.action else { return "\(n)." }
         let id = s.target?.label == nil ? nil : s.target?.identifier
-        return "\(n). \(key.rawValue)" + (s.target.map { " on \($0.describe)" } ?? "") + (id.map { " (\($0))" } ?? "")
+        return oneLine("\(n). \(key.rawValue)" + (s.target.map { " on \($0.describe)" } ?? "") + (id.map { " (\($0))" } ?? ""))
     }
 
-    private func line(_ c: Check) -> String { "   \(c.id): \(masked(c).describe)" }
+    private func line(_ c: Check) -> String { oneLine("   \(c.id): \(masked(c).describe)") }
 
     private func recorded(_ t: SavedTest, _ step: Int, _ s: StepScreen) -> String {
         var lines = ["\(t.title), \(stepName(step)). Its recorded screen:"]
@@ -310,18 +379,18 @@ extension ToolContext {
         if left > 0 { lines.append("\(count(left, "more text")) left out.") }
         lines.append(s.requests.isEmpty ? "No requests." : "Requests:")
         lines += s.requests.map(masked).map { r in
-            [r.method ?? "GET", r.path ?? "", r.status.map(String.init), r.op.map { "(\($0))" }, r.error.map { "failed: \($0)" }]
-                .compactMap { $0 }.joined(separator: " ")
+            oneLine([r.method ?? "GET", r.path ?? "", r.status.map(String.init), r.op.map { "(\($0))" }, r.error.map { "failed: \($0)" }]
+                .compactMap { $0 }.joined(separator: " "))
         }
         lines.append(s.events.isEmpty ? "No events." : "Events:")
         lines += s.events.map(masked).map { e in
-            ([e.name] + e.params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }).joined(separator: "  ")
+            oneLine(([e.name] + e.params.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }).joined(separator: "  "))
         }
         if let p = s.player {
             func names(_ all: [PlayerOption]) -> String { all.isEmpty ? "none" : all.map(\.name).joined(separator: ", ") }
-            lines.append("Player: \(p.status.rawValue) at \(String(format: "%.1f", p.position)) s, audio \(p.audio?.name ?? "unknown") "
+            lines.append(oneLine("Player: \(p.status.rawValue) at \(String(format: "%.1f", p.position)) s, audio \(p.audio?.name ?? "unknown") "
                 + "of \(names(p.audioOptions)), subtitles \(p.subtitle?.name ?? "off") of \(names(p.subtitleOptions))"
-                + (p.videoHeight.map { ", \($0) lines" } ?? ""))
+                + (p.videoHeight.map { ", \($0) lines" } ?? "")))
         }
         return shorten(lines.joined(separator: "\n"))
     }
@@ -356,17 +425,18 @@ extension ToolContext {
 
         var t = try await test(args)
         let old = t
-        if let name { t.json["name"] = name; changes.append("name to “\(name)”") }
+        if let name, name != old.test.name { t.json["name"] = name; changes.append("name to “\(name)”") }
         if let given {
             try t.change { s in
                 for (key, _) in settingNumbers {
-                    guard let n = try? given.number(key) else { continue }
+                    guard let n = try? given.number(key), (s[key] as? NSNumber)?.doubleValue != n else { continue }
                     changes.append("\(key) from \(s[key] ?? "its default") to \(NSNumber(value: n))")
                     s[key] = n
                 }
                 for (key, _) in settingLists {
                     guard let lines = try? given.strings(key) else { continue }
                     let kept = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    guard kept != s[key] as? [String] ?? [] else { continue }
                     changes.append("\(key) to " + (kept.isEmpty ? "nothing" : kept.map(Masking.body).joined(separator: " ")))
                     s[key] = kept
                 }
@@ -382,15 +452,18 @@ extension ToolContext {
             t.json["steps"] = steps
             let gone = old.test.steps[step - 1]
             let what = ([line(gone, step)] + gone.checks.map(line)).joined(separator: "\n")
+            let answers = try await answers(old), lost = count(answers: answers?.filter { $0.step == gone.id })
             let also = changes.isEmpty ? "" : "\nIt also changes " + changes.joined(separator: ", ") + "."
             // The whole test as it is and as it would be.
-            if let ask = await confirmations.check(tool: "edit_test", target: old.state + t.state, impact: """
-                This deletes this step of \(old.title), with its screen and checks:
+            let target = try old.state + t.state + canonical(answers)
+            if let ask = await confirmations.check(tool: "edit_test", target: target, impact: """
+                This deletes this step of \(old.title), with its screen, checks, any accepted screens and \(lost):
                 \(what)
                 The steps after it then play without it.\(also)
                 """, code: try? args.string("code")) { return ask }
-            changes.append("deleted step \(what)")
+            changes.append("deleted step \(what)\nwith its screen, any accepted screens and \(lost)")
         }
+        guard !changes.isEmpty else { return "Nothing to change: \(old.title) is like that already." }
         try await save(t)
         return "Changed \(old.title): " + changes.joined(separator: ", ") + "."
     }
@@ -401,9 +474,10 @@ extension ToolContext {
         if url != nil, video != "url" { throw MCPToolError(message: "`url` goes with video url only") }
         try refuseMasked([url].compactMap { $0 })
         var t = try await test(args)
-        var player: [String: Any] = [:]
+        var player: [String: Any] = [:], isSame = false
         try t.change { s in
-            player = s["player"] as? [String: Any] ?? [:]
+            let old = s["player"] as? [String: Any]
+            player = old ?? [:]
             player["video"] = video
             if video != "url" { player["url"] = nil } else if let url { player["url"] = url }
             if video == "url", player["url"] == nil { throw MCPToolError(message: "Give the address of the video as `url`") }
@@ -415,10 +489,13 @@ extension ToolContext {
             }
             player["fail"] = fail
             // As the page saves a test without a video of its own.
-            s["player"] = video == "app" && fail == nil ? nil : player
+            let new = video == "app" && fail == nil ? nil : player
+            isSame = canonical(old ?? [:]) == canonical(new ?? [:])
+            s["player"] = new
         }
-        try await save(t)
         let now = try JSONDecoder().decode(PlayerSettings.self, from: JSONSerialization.data(withJSONObject: player))
+        if isSame { return "Nothing to change: \(t.title) plays \(describe(now)) already." }
+        try await save(t)
         return "\(t.title) now plays \(describe(now)). open_app with `test` shows it."
     }
 
@@ -429,7 +506,7 @@ extension ToolContext {
               let check = t.checks(step).first(where: { $0.id == id }) else {
             throw MCPToolError(message: "\(t.title) has no check \(id) — get_test shows them")
         }
-        let what = "“\(masked(check).describe)” (\(id)) from \(stepName(step)) of \(t.title)"
+        let what = "“\(oneLine(masked(check).describe))” (\(id)) from \(stepName(step)) of \(t.title)"
         if let ask = await confirmations.check(tool: "remove_check", target: id + t.state, impact: "This removes the check \(what).",
                                                code: try? args.string("code")) { return ask }
         t.change(checksOf: step) { $0.removeAll { $0["id"] as? String == id } }
@@ -452,9 +529,11 @@ extension ToolContext {
 
     fileprivate func deleteTest(_ args: MCPArguments) async throws -> String {
         let t = try await test(args), checks = (0...t.test.steps.count).reduce(0) { $0 + t.checks($1).count }
-        if let ask = await confirmations.check(tool: "delete_test", target: t.path + t.state, impact: """
+        let answers = try await answers(t), runs = try await scout.get(t.path + "/runs", as: Items<RunSummary>.self).items
+        let target = try t.path + t.state + canonical(answers) + canonical(runs)
+        if let ask = await confirmations.check(tool: "delete_test", target: target, impact: """
             This deletes \(t.title) of \(t.test.bundleId) for good: \(count(t.test.steps.count, "step")), \(count(checks, "check")), \
-            its recorded screens and answers, and its runs.
+            its recorded screens, any accepted screens, \(count(answers: answers)), and \(runs.isEmpty ? "no runs" : count(runs.count, "run")).
             """, code: try? args.string("code")) { return ask }
         do { _ = try await scout.data("DELETE", t.path) } catch { throw helped(error) }
         return "Deleted \(t.title)."
@@ -498,9 +577,9 @@ extension ToolContext {
                 if mode == "replace" {
                     let old = try await saved(p.bundleId, p.testId)
                     let content = SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: file))).description
-                    if let ask = await confirmations.check(tool: "import_test", target: content + old.path + old.state, impact: """
-                        This replaces \(old.title), \(count(old.test.steps.count, "step")), with its recorded screens and answers, by what \
-                        \(file) holds: \(inside).
+                    if let ask = await confirmations.check(tool: "import_test", target: "\(content) \(existing.changedAt) \(old.path)" + old.state, impact: """
+                        This replaces \(old.title), \(count(old.test.steps.count, "step")), by what \(file) holds: \(inside).
+                        It removes that test's steps, edited responses and accepted baselines, and can't be undone. Its run history stays.
                         """, code: try? args.string("code")) {
                         _ = try? await scout.data("DELETE", held)
                         return ask
@@ -541,10 +620,18 @@ extension ToolContext {
                     + "the first one to record again. For another test give `name`.")
             }
             let lost = (from...steps.count).flatMap { [line(steps[$0 - 1], $0)] + steps[$0 - 1].checks.map(line) }
-            if let ask = await confirmations.check(tool: "start_recording", target: "\(sim.udid) \(from) \(keepMocks) " + old.state, impact: """
-                This records \(old.title) again from step \(from). What is pressed then replaces these steps, their screens and checks:
+            let answers = try await answers(old), ids = Set(steps[(from - 1)...].map(\.id)), mocked = old.test.settings?.mockEndpoints ?? []
+            let gone = count(answers: answers?.filter { e in
+                ids.contains(e.step ?? "")
+                    && !(keepMocks && mocked.contains(Endpoint.key(method: e.method, host: e.host, path: e.path, op: e.op)))
+            })
+            let target = try "\(sim.udid) \(from) \(keepMocks) " + old.state + canonical(answers)
+            if let ask = await confirmations.check(tool: "start_recording", target: target, impact: """
+                This records \(old.title) again from step \(from). What is pressed then replaces these steps, their screens, any \
+                accepted screens and checks\(from == 1 ? ", and the opening screen with any accepted ones of it" : ""):
                 \(shorten(lost.joined(separator: "\n"), limit: 5_000))
-                \(keepMocks ? "Its mocked answers stay." : "Their recorded answers go too, also mocked and edited ones; keep_mocks keeps those.")
+                \(keepMocks ? "Its mocked answers stay, but those of these steps whose mock is off go: \(gone)."
+                    : "Their recorded answers go too, also mocked ones, which keep_mocks keeps: \(gone).")
                 """, code: try? args.string("code")) { return MCPResult(text: ask) }
         } else if from != nil, let old {
             throw MCPToolError(message: "\(old.title) has no steps yet — leave out `from_step`")
@@ -564,7 +651,7 @@ extension ToolContext {
                 }
                 let id = made?.id ?? old!.test.id
                 let notes: String
-                do { notes = try await record(app, sim, id, from: from, fromStep: fromStep, keepMocks: keepMocks) } catch {
+                do { notes = try await record(app, sim, id, title, from: from, fromStep: fromStep, keepMocks: keepMocks) } catch {
                     if made != nil {
                         // In a task of its own, as this one may be cancelled.
                         await Task { [scout] in _ = try? await scout.data("DELETE", "/api/tests/\(app)/\(id)") }.value
@@ -579,17 +666,27 @@ extension ToolContext {
     }
 
     /// Starts SCOUT's recording and returns how it began.
-    private func record(_ app: String, _ sim: Simulator, _ id: String, from: Int?, fromStep: String?, keepMocks: Bool) async throws -> String {
+    private func record(_ app: String, _ sim: Simulator, _ id: String, _ title: String, from: Int?, fromStep: String?,
+                        keepMocks: Bool) async throws -> String {
         struct Start: Encodable { var udid, bundleId, testId: String; var fromStepId: String?; var keepMocks: Bool }
         struct LeadFailed: Decodable { var leadFailed: String; var from: Int }
         let start = Start(udid: sim.udid, bundleId: app, testId: id, fromStepId: fromStep, keepMocks: keepMocks)
         let answer = try await scout.data("POST", "/api/record/start", body: try JSONEncoder().encode(start))
         guard let from else { return ", from the app's start." }
         if let failed = try? JSONDecoder().decode(LeadFailed.self, from: answer) {
-            return ". The steps before step \(from) couldn't all be played: \(Masking.body(failed.leadFailed)). So what is pressed now replaces "
-                + "the saved steps from step \(failed.from) on"
-                + (failed.from < from ? ", more than the person agreed to: ask again before the first press. " : ". ")
-                + "To keep the test as it was, call stop_recording before any press."
+            let why = "The steps before step \(from) couldn't all be played: \(oneLine(Masking.body(failed.leadFailed)))."
+            guard failed.from < from else {
+                return ". \(why) What is pressed now replaces the saved steps from step \(failed.from) on. "
+                    + "To keep the test as it was, call stop_recording before any press."
+            }
+            // More than was agreed. In a task of its own, as this one may be cancelled.
+            let stopped = await Task { [scout] in await Result { try await scout.data("POST", "/api/record/stop") } }.value
+            if case .failure(let error) = stopped, let message = (error as? MCPToolError)?.message, message != notRecording {
+                throw MCPToolError(message: "\(why) So the recording would replace the steps from step \(failed.from) on, more than was agreed, "
+                    + "but it couldn't be stopped: \(message). It still runs — call stop_recording before any press")
+            }
+            throw MCPToolError(message: "\(why) The recording was stopped before any press, so “\(title)” is as it was. Recording from step "
+                + "\(failed.from) on replaces more than was agreed: for that, call start_recording with `from_step` \(failed.from), which needs a new code")
         }
         // SCOUT answers the same when a person stopped it while it played the steps before.
         if let s = try? await scout.get("/api/live/screen", as: LiveScreen.self), s.recordedSteps == nil {
@@ -599,13 +696,25 @@ extension ToolContext {
     }
 
     fileprivate func stopRecording() async throws -> String {
+        // Only the screen tells; the saved test looks the same whether its steps are new or not.
+        let pressed = try? await scout.get("/api/live/screen", as: LiveScreen.self).recordedSteps
         let t: UITestCase
-        do { t = try await scout.send("POST", "/api/record/stop", body: nil, as: UITestCase.self) } catch { throw helped(error) }
+        do { t = try await scout.send("POST", "/api/record/stop", body: nil, as: UITestCase.self) } catch {
+            if (error as? MCPToolError)?.message == notRecording, case .working(let what) = try await opening.wait(until: .now, poll: poll) {
+                throw MCPToolError(message: "SCOUT is still opening \(what), so there is no recording to stop yet — call get_screen to wait for it")
+            }
+            throw helped(error)
+        }
+        await opening.drop()
         guard !t.steps.isEmpty else {
             return "Stopped. “\(t.name)” (\(t.id)) has no steps, as nothing was pressed. "
                 + "Record it with start_recording and `test`, or call delete_test."
         }
-        return shorten("Stopped. “\(t.name)” (\(t.id)) has \(count(t.steps.count, "step")):\n" + stepLines(t).joined(separator: "\n")
+        if pressed == 0 {
+            return "Stopped. Nothing was recorded, as nothing was pressed: “\(t.name)” (\(t.id)) is as it was, with \(count(t.steps.count, "step"))."
+        }
+        return shorten("Stopped. “\(t.name)” (\(t.id)) has \(count(t.steps.count, "step"))"
+            + (pressed == nil ? ". SCOUT couldn't tell whether any is new" : "") + ":\n" + stepLines(t).joined(separator: "\n")
             + "\nNow call add_check for what each step must show.")
     }
 
@@ -615,7 +724,7 @@ extension ToolContext {
         switch message {
         case "A test is playing — stop it first": return MCPToolError(message: "A test is playing — wait for it or call stop_run")
         case "Already recording": return MCPToolError(message: "Already recording — call stop_recording first")
-        case "Not recording": return MCPToolError(message: "Not recording — start_recording starts one")
+        case notRecording: return MCPToolError(message: "Not recording — start_recording starts one")
         default: return error
         }
     }

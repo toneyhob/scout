@@ -82,6 +82,7 @@ final class MCPTestToolTests: XCTestCase {
                 let query = Dictionary(req.uri.queryParameters.map { (String($0.key), String($0.value)) }) { $1 }
                 let body = Data(buffer: try await req.body.collect(upTo: 1 << 20))
                 let a = await script.answer(.init(what: "\(method) \(req.uri.path)", query: query, body: body))
+                if a.delay > 0 { try await Task.sleep(for: .seconds(a.delay)) }
                 return Response(status: a.status, body: .init(byteBuffer: ByteBuffer(data: a.data)))
             }
         }
@@ -100,7 +101,25 @@ final class MCPTestToolTests: XCTestCase {
         await script.set("GET /api/tests", [.json(Items(items: tests.map {
             TestSummary(id: $0.id, name: $0.name, bundleId: $0.bundleId, stepCount: $0.steps.count, updatedAt: 0)
         }))])
-        for t in tests { await script.set("GET /api/tests/\(Self.app)/\(t.id)", [.json(t)]) }
+        for t in tests {
+            await script.set("GET /api/tests/\(Self.app)/\(t.id)", [.json(t)])
+            await script.set("GET /api/tests/\(Self.app)/\(t.id)/data", [.json(Items(items: answers(of: t).map(DataEntrySummary.init)))])
+        }
+    }
+
+    /// One of the app's start, then two of each step: the first is mocked, the second edited.
+    private func answers(of t: UITestCase) -> [RecordedEntry] {
+        func entry(_ n: Int, _ step: String?, _ path: String, edited: Bool = false) -> RecordedEntry {
+            RecordedEntry(id: "d-0000000\(n)", step: step, method: "GET", url: "https://api.example.com\(path)", op: nil, vars: nil,
+                          status: 200, headers: [:], body: "{}", edited: edited)
+        }
+        return [entry(0, nil, "/start", edited: true)] + t.steps.enumerated().flatMap { i, step in
+            [entry(2 * i + 1, step.id, "/home"), entry(2 * i + 2, step.id, "/news", edited: true)]
+        }
+    }
+
+    private func saveAnswers(of t: UITestCase) throws {
+        try store.saveData(RecordedData(entries: answers(of: t)), bundleId: Self.app, testId: t.id)
     }
 
     private func text(_ name: String, _ arguments: [String: Any] = [:]) async throws -> String {
@@ -165,6 +184,10 @@ final class MCPTestToolTests: XCTestCase {
         let script = try await useScript()
         await show(UITestCase(id: "t-1", name: "Home", bundleId: Self.app, platform: "tvOS", device: "Apple TV", osVersion: "27.0",
                               createdAt: 0, updatedAt: 0, steps: []), in: script)
+        // SCOUT refuses to list the tests of a bundle id like the second.
+        await script.set("GET /api/simulators/TV-1/apps", [.json(Items(items: [Self.app, "com.example.my_app"].map {
+            InstalledApp(bundleId: $0, name: "Example", version: "1")
+        }))])
         assert(try await text("list_tests"), has: Self.app, "t-1")
         let lists = await script.asked.filter { $0.what == "GET /api/tests" }
         XCTAssertEqual(lists.map(\.query), [["bundleId": Self.app]], "the open app is also an installed one")
@@ -318,6 +341,88 @@ final class MCPTestToolTests: XCTestCase {
                    player: nil, state: ready, recordedSteps: steps)
     }
 
+    /// Scripts `test`, which has `check` at step 1 from the second time it is read.
+    private func show(_ test: UITestCase, with check: Check, in script: Script) async {
+        await show(test, in: script)
+        var saved = test
+        saved.steps[0].checks.append(check)
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)", [.json(test), .json(saved)])
+    }
+
+    func testAddCheckThatIsNotSavedFails() async throws {
+        let test = try saveTest(), script = try await useScript()
+        await show(test, in: script)
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)/steps/s-00000001/screen", [.json(StepScreen())])
+        await script.set("PUT /api/tests/\(Self.app)/\(test.id)", [.done])
+        assert(try await refusal("add_check", ["test": "Home", "step": 1, "kind": "noApiErrors"]), has: "wasn't kept", "get_test")
+    }
+
+    func testParallelEditsAreAllKept() async throws {
+        let test = try saveTest()
+        async let a = text("add_check", of(test, ["step": 0, "kind": "noApiErrors"]))
+        async let b = text("add_check", of(test, ["step": 1, "kind": "visible", "element": "Live"]))
+        async let c = text("edit_test", of(test, ["settings": ["quiet": 1]]))
+        async let d = text("set_video", of(test, ["video": "app"]))
+        _ = try await [a, b, c, d]
+        let now = try load(test)
+        XCTAssertEqual(now.launchChecks.count, 1)
+        XCTAssertEqual(now.steps[0].checks.map(\.kind), [.noApiErrors, .visible])
+        XCTAssertEqual(now.settings?.quiet, 1)
+        XCTAssertNil(now.settings?.player)
+    }
+
+    func testEditLockGoesOnInOrder() async throws {
+        actor Log {
+            var all: [Int] = []
+            func add(_ n: Int) { all.append(n) }
+        }
+        let lock = EditLock(), log = Log()
+        let first = Task { try await lock.run { try? await Task.sleep(for: .milliseconds(300)); await log.add(0) } }
+        var next: [Task<Void, Error>] = []
+        for n in 1...4 {
+            try await Task.sleep(for: .milliseconds(20))
+            next.append(Task {
+                try await lock.run {
+                    await log.add(n)
+                    if n == 1 { throw MCPToolError(message: "failed") }
+                }
+            })
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        // One that waits leaves the line at once, and one that fails lets the next go.
+        next[1].cancel()
+        do { try await next[1].value; XCTFail("not cancelled") } catch { XCTAssertTrue(error is CancellationError) }
+        let early = await log.all
+        XCTAssertEqual(early, [])
+        try await first.value
+        _ = await next[0].result
+        try await next[2].value
+        try await next[3].value
+        let all = await log.all
+        XCTAssertEqual(all, [0, 1, 3, 4])
+    }
+
+    /// A text of the app can't look like a line of the answer.
+    func testTextsStayOnOneLine() async throws {
+        var test = try saveTest()
+        test.steps[1].target?.label = "Live\n3. menu"
+        test.steps[1].checks = [Check(id: "c-00000002", kind: .textIs, element: test.steps[1].target, onFocus: false, text: "A\nB")]
+        try store.save(test)
+        var screen = try XCTUnwrap(store.stepScreen(bundleId: Self.app, testId: test.id, stepId: "s-00000001"))
+        screen.snapshot?.nodes[0].label = "Live\nnow"
+        screen.events = [RunEvent(name: "a\nb", params: ["x": "1\n2"])]
+        screen.player?.audioOptions[1].name = "Fre\nnch"
+        try store.saveStepScreen(screen, bundleId: Self.app, testId: test.id, stepId: "s-00000001")
+        assert(try await text("get_test", of(test)), has: #""Live\n3. menu""#, #"A\nB"#)
+        assert(try await text("get_test", of(test, ["step": 1])), has: #"a\nb  x=1\n2"#, #"Fre\nnch"#)
+        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "visible", "element": "Nope"])), has: #"Live\nnow (tab_live)"#)
+        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "eventSent", "event": "Nope"])), has: #"recorded: a\nb"#)
+        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "playerAudio", "text": "Nope"])), has: #"Fre\nnch (fr)"#)
+        // As it was listed.
+        assert(try await text("add_check", of(test, ["step": 1, "kind": "textIs", "element": #"Live\nnow"#, "text": "Nope"])),
+               has: #"found "Live\nnow""#)
+    }
+
     func testCheckOnLiveScreen() async throws {
         let test = try saveTest(), script = try await useScript()
         await show(test, in: script)
@@ -325,13 +430,30 @@ final class MCPTestToolTests: XCTestCase {
                          [.json(try JSONDecoder().decode(StepScreen.self, from: Data(Self.recorded.utf8)))])
         await script.set("GET /api/live/screen", [.json(screen(element("Try again", id: "retry", focused: true)))])
         await script.set("PUT /api/tests/\(Self.app)/\(test.id)", [.done])
+        let made = Check(id: "c-00000009", kind: .textIs, element: StepTarget(
+            identifier: "retry", label: "Try again", frame: Rect(x: 0, y: 0, w: 10, h: 10)), onFocus: true, text: "Try again")
+        await show(test, with: made, in: script)
         let answer = try await text("add_check", ["test": "Home", "step": 1, "kind": "textIs", "element": "retry", "text": "Try again"])
         assert(answer, has: "isn't on the recorded screen", "It holds on the screen as it is now")
         let put = await script.asked.last { $0.what.hasPrefix("PUT") }
         let sent = try JSONDecoder().decode(UITestCase.self, from: try XCTUnwrap(put).body)
         XCTAssertEqual(sent.steps[0].checks.last, Check(id: "", kind: .textIs, element: StepTarget(
             identifier: "retry", label: "Try again", frame: Rect(x: 0, y: 0, w: 10, h: 10)), onFocus: true, text: "Try again"))
+        // Not at rest, and with more texts than were read.
+        var moving = screen(element("Try again", id: "retry"))
+        moving.settled = false
+        moving.left = 5
+        await script.set("GET /api/live/screen", [.json(moving)])
+        await show(test, with: Check(id: "c-00000009", kind: .visible, element: moving.texts[0].element), in: script)
+        assert(try await text("add_check", ["test": "Home", "step": 1, "kind": "visible", "element": "retry"]),
+               has: "still changing", "5 more texts")
+        await show(test, in: script)
+        assert(try await refusal("add_check", ["test": "Home", "step": 1, "kind": "visible", "element": "Nope"]),
+               has: "still changing", "5 more texts")
+
         // The recorded screen comes first.
+        await show(test, with: Check(id: "c-00000009", kind: .visible, element: StepTarget(
+            identifier: "tab_live", label: "Live", frame: Rect(x: 0, y: 0, w: 100, h: 50))), in: script)
         let recorded = try await text("add_check", ["test": "Home", "step": 1, "kind": "visible", "element": "Live"])
         assert(recorded, has: "It holds on the recorded screen")
     }
@@ -379,6 +501,15 @@ final class MCPTestToolTests: XCTestCase {
         expected.updatedAt = try load(test).updatedAt
         XCTAssertEqual(try load(test), expected)
 
+        // Nothing of this is new.
+        let same = try await text("edit_test", of(expected, ["name": "Start", "settings": ["stepTimeout": 20, "dataExcludeHosts": ["ads.example.com"]]]))
+        assert(same, has: "Nothing to change", "Start")
+        let partly = try await text("edit_test", of(expected, ["settings": ["stepTimeout": 20, "quiet": 1]]))
+        assert(partly, has: "quiet")
+        assert(partly, hasNot: "stepTimeout")
+        expected.settings?.quiet = 1
+        expected.updatedAt = try load(test).updatedAt
+
         assert(try await refusal("edit_test", of(expected)), has: "`name`", "`settings`", "`delete_step`")
         assert(try await refusal("edit_test", of(expected, ["settings": [String: Any]()])), has: "Nothing to change")
         assert(try await refusal("edit_test", of(expected, ["settings": ["mockEndpoints": ["x"]]])), has: "settings.mockEndpoints", "stepTimeout")
@@ -423,6 +554,28 @@ final class MCPTestToolTests: XCTestCase {
         assert(try await refusal("edit_test", of(test, ["delete_step": 0])), has: "1 to 2")
     }
 
+    func testDeleteStepNamesItsAnswers() async throws {
+        let test = try saveTest()
+        try saveAnswers(of: test)
+        var input = of(test, ["delete_step": 2])
+        let ask = try await text("edit_test", input)
+        assert(ask, has: "2 recorded answers", "1 of them edited", "accepted screens")
+        // The one that was as recorded is edited now.
+        var data = try store.loadData(bundleId: Self.app, testId: test.id)
+        data.entries[3].edited = true
+        try store.saveData(data, bundleId: Self.app, testId: test.id)
+        input["code"] = try code(in: ask)
+        let again = try await text("edit_test", input)
+        assert(again, has: "That code doesn't allow this", "2 of them edited")
+        input["code"] = try code(in: again)
+        assert(try await text("edit_test", input), has: "2 recorded answers", "2 of them edited")
+        XCTAssertEqual(try store.loadData(bundleId: Self.app, testId: test.id).entries.map(\.step),
+                       [nil, "s-00000001", "s-00000001", "s-00000003", "s-00000003"])
+        // Data that can't be read is no reason to refuse.
+        try Data("no JSON".utf8).write(to: store.testDir(Self.app, test.id).appendingPathComponent("data.json"))
+        assert(try await text("edit_test", of(test, ["delete_step": 2])), has: "can't be read", "Ask the person")
+    }
+
     func testSetVideo() async throws {
         let test = try saveTest()
         func player() throws -> PlayerSettings? { try load(test).settings?.player }
@@ -433,6 +586,9 @@ final class MCPTestToolTests: XCTestCase {
         XCTAssertEqual(try player(), PlayerSettings(video: .url, url: "https://example.com/a.m3u8?token=s3cret", fail: .init(status: 404, loads: 2)))
         _ = try await text("set_video", of(test, ["video": "app"]))
         XCTAssertEqual(try player(), PlayerSettings(video: .app, fail: .init(status: 404, loads: 2)))
+        let before = try load(test).updatedAt
+        assert(try await text("set_video", of(test, ["video": "app", "fail_status": 404])), has: "Nothing to change")
+        XCTAssertEqual(try load(test).updatedAt, before)
         assert(try await text("set_video", of(test, ["video": "app", "fail_status": 0])), has: "own video")
         // As in a test that never had one.
         XCTAssertNil(try player())
@@ -462,6 +618,27 @@ final class MCPTestToolTests: XCTestCase {
         XCTAssertEqual(try store.list(bundleId: Self.app).count, 2)
         assert(try await text("delete_test", of(test, ["code": code])), has: "Deleted", "Home")
         XCTAssertEqual(try store.list(bundleId: Self.app).map(\.id), [other.id])
+    }
+
+    func testDeleteCodeEndsWithNewAnswersOrRuns() async throws {
+        let test = try saveTest()
+        try saveAnswers(of: test)
+        var input = of(test)
+        let ask = try await text("delete_test", input)
+        assert(ask, has: "7 recorded answers", "4 of them edited", "no runs", "accepted screens")
+        input["code"] = try code(in: ask)
+        var data = try store.loadData(bundleId: Self.app, testId: test.id)
+        data.entries[1].status = 500
+        try store.saveData(data, bundleId: Self.app, testId: test.id)
+        let edited = try await text("delete_test", input)
+        assert(edited, has: "That code doesn't allow this")
+        input["code"] = try code(in: edited)
+        try store.saveRun(TestRun(id: "r-00000001", testId: test.id, bundleId: Self.app, udid: "TV-1", device: "Apple TV", osVersion: "27.0",
+                                  startedAt: 1, status: .passed, steps: []))
+        let played = try await text("delete_test", input)
+        assert(played, has: "That code doesn't allow this", "1 run")
+        input["code"] = try code(in: played)
+        assert(try await text("delete_test", input), has: "Deleted")
     }
 
     func testChangesAreLoggedAsAI() async throws {
@@ -520,11 +697,16 @@ final class MCPTestToolTests: XCTestCase {
         _ = try await text("edit_test", of(test, ["name": "Changed"]))
         var input: [String: Any] = ["file": file, "mode": "replace"]
         let ask = try await text("import_test", input)
-        assert(ask, has: "Changed", "3 steps", "Ask the person")
+        assert(ask, has: "Changed", "3 steps", "Ask the person", "edited responses", "accepted baselines", "run history stays")
         XCTAssertEqual(try load(test).name, "Changed")
         input["code"] = try code(in: ask)
         _ = try await text("edit_test", of(test, ["test": test.id, "settings": ["quiet": 1]]))
-        let again = try await text("import_test", input)
+        var again = try await text("import_test", input)
+        assert(again, has: "That code doesn't allow this")
+        input["code"] = try code(in: again)
+        // The test itself is the same, its answers aren't.
+        try saveAnswers(of: test)
+        again = try await text("import_test", input)
         assert(again, has: "That code doesn't allow this")
         input["code"] = try code(in: again)
         assert(try await text("import_test", input), has: "Replaced", "Home")
@@ -591,11 +773,13 @@ final class MCPTestToolTests: XCTestCase {
         started = try await sent("POST /api/record/start", to: script)
         XCTAssertEqual(started, ["udid": "TV-1", "bundleId": Self.app, "testId": test.id, "fromStepId": "s-00000002", "keepMocks": true])
 
-        // The steps before failed, so more would be replaced than was agreed.
+        // A step before failed at its check alone, so what is replaced is what was agreed.
         input["code"] = nil
         input["code"] = try code(in: try await text("start_recording", input))
-        await script.set("POST /api/record/start", [.json(["leadFailed": JSONValue.string("step 1: no focus"), "from": .number(1)])])
-        assert(try await text("start_recording", input), has: "step 1: no focus", "from step 1", "ask again", "stop_recording")
+        await script.set("POST /api/record/start", [.json(["leadFailed": JSONValue.string("step 1: a check failed"), "from": .number(2)])])
+        assert(try await text("start_recording", input), has: "step 1: a check failed", "from step 2")
+        let stops = await script.asked.filter { $0.what == "POST /api/record/stop" }.count
+        XCTAssertEqual(stops, 0)
 
         // Someone stopped it on the page: answered like a success, but nothing records.
         input["code"] = nil
@@ -605,6 +789,72 @@ final class MCPTestToolTests: XCTestCase {
         assert(try await refusal("start_recording", input), has: "stopped")
         let deleted = await script.asked.contains { $0.what.hasPrefix("DELETE") }
         XCTAssertFalse(deleted)
+    }
+
+    func testRecordingSaysWhichAnswersGo() async throws {
+        _ = try await recorder()
+        let input: [String: Any] = ["app": Self.app, "test": "Home", "from_step": 2]
+        let all = try await text("start_recording", input)
+        assert(all, has: "4 recorded answers", "2 of them edited", "also mocked", "keep_mocks", "accepted screens")
+        assert(all, hasNot: "opening screen")
+        assert(try await text("start_recording", input.merging(["keep_mocks": true]) { $1 }),
+               has: "mocked answers stay", "mock is off", "2 recorded answers, 2 of them edited")
+        assert(try await text("start_recording", input.merging(["from_step": 1]) { $1 }), has: "opening screen", "6 recorded answers")
+    }
+
+    func testRecordingCodeEndsWithNewAnswers() async throws {
+        let (script, test) = try await recorder()
+        var input: [String: Any] = ["app": Self.app, "test": "Home", "from_step": 2]
+        input["code"] = try code(in: try await text("start_recording", input))
+        var changed = answers(of: test)
+        changed[1].status = 500
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)/data", [.json(Items(items: changed.map(DataEntrySummary.init)))])
+        assert(try await text("start_recording", input), has: "That code doesn't allow this")
+    }
+
+    private let leadFailed = Script.Answer.json(["leadFailed": JSONValue.string("step 1: no focus"), "from": .number(1)])
+
+    /// More would be replaced than was agreed.
+    func testRecordingFromAnEarlierStepIsStopped() async throws {
+        let (script, test) = try await recorder()
+        await script.set("POST /api/record/start", [leadFailed])
+        await script.set("POST /api/record/stop", [.json(test)])
+        var input: [String: Any] = ["app": Self.app, "test": "Home", "from_step": 3]
+        input["code"] = try code(in: try await text("start_recording", input))
+        assert(try await refusal("start_recording", input), has: "step 1: no focus", "stopped", "as it was", "`from_step` 1", "new code")
+        let stops = await script.asked.filter { $0.what == "POST /api/record/stop" }.count
+        XCTAssertEqual(stops, 1)
+
+        // Stopped on the page meanwhile, which is as good.
+        await script.set("POST /api/record/stop", [.no(.conflict, "Not recording")])
+        input["code"] = try code(in: try await text("start_recording", input))
+        assert(try await refusal("start_recording", input), has: "as it was")
+
+        await script.set("POST /api/record/stop", [.no(.internalServerError, "disk full")])
+        input["code"] = try code(in: try await text("start_recording", input))
+        assert(try await refusal("start_recording", input), has: "disk full", "still runs", "stop_recording", "before any press")
+    }
+
+    /// The call that began it has answered already.
+    func testLateFailureIsStoppedAndToldBeforeAPress() async throws {
+        let (script, test) = try await recorder()
+        var late = leadFailed
+        late.delay = 0.4
+        await script.set("POST /api/record/start", [late])
+        await script.set("POST /api/record/stop", [.json(test)])
+        await script.set("POST /api/live/press", [.json(screen(element("Live")))])
+        for tool in ["press", "get_screen"] {
+            var input: [String: Any] = ["app": Self.app, "test": "Home", "from_step": 3]
+            input["code"] = try code(in: try await text("start_recording", input))
+            context.limit = .milliseconds(100)
+            assert(try await text("start_recording", input), has: "Still opening")
+            context.limit = .seconds(4)
+            if tool == "press" { try await Task.sleep(for: .milliseconds(800)) }
+            assert(try await refusal(tool, tool == "press" ? ["steps": [["key": "up"]]] : [:]), has: "step 1: no focus", "`from_step` 1")
+        }
+        let asked = await script.asked.map(\.what)
+        XCTAssertEqual(asked.filter { $0 == "POST /api/record/stop" }.count, 2)
+        XCTAssertFalse(asked.contains("POST /api/live/press"))
     }
 
     func testNewRecordingThatFailsLeavesNoTest() async throws {
@@ -650,13 +900,51 @@ final class MCPTestToolTests: XCTestCase {
     func testStopRecording() async throws {
         let (script, test) = try await recorder()
         await script.set("POST /api/record/stop", [.json(test)])
-        assert(try await text("stop_recording"), has: "Home", test.id, "1. down", "2. select", "add_check")
+        // Steps are there, but none is of this recording.
+        let none = try await text("stop_recording")
+        assert(none, has: "Nothing was recorded", "Home", "as it was", "3 steps")
+        assert(none, hasNot: "add_check")
+        await script.set("GET /api/live/screen", [.no(.conflict, LiveError.notOpen.message)])
+        assert(try await text("stop_recording"), has: "Home", "1. down", "couldn't tell")
+        await script.set("GET /api/live/screen", [.json(screen(element("Live"), steps: 2))])
+        let some = try await text("stop_recording")
+        assert(some, has: "Home", test.id, "1. down", "2. select", "add_check")
+        assert(some, hasNot: "couldn't tell")
         var empty = test
         empty.steps = []
         await script.set("POST /api/record/stop", [.json(empty)])
         assert(try await text("stop_recording"), has: "no steps", "start_recording")
         await script.set("POST /api/record/stop", [.no(.conflict, "Not recording")])
         assert(try await refusal("stop_recording"), has: "Not recording", "start_recording")
+    }
+
+    func testStopWhileStillStarting() async throws {
+        let (script, test) = try await recorder()
+        await script.set("POST /api/record/start", [.init(status: .noContent, delay: 0.5)])
+        await script.set("POST /api/record/stop", [.no(.conflict, "Not recording")])
+        context.limit = .milliseconds(100)
+        assert(try await text("start_recording", ["name": "New", "app": Self.app]), has: "Still opening")
+        let early = try await refusal("stop_recording")
+        assert(early, has: "still opening", "“New”", "get_screen")
+
+        // Stopped before anyone was told that it started: no news any more.
+        try await Task.sleep(for: .milliseconds(700))
+        await script.set("POST /api/record/stop", [.json(test)])
+        context.limit = .seconds(4)
+        _ = try await text("stop_recording")
+        assert(try await text("get_screen"), hasNot: "Recording “New”")
+    }
+
+    /// add_check has used the screen since, so that the app opened is old news.
+    func testAddCheckOnLiveScreenDropsTheOpening() async throws {
+        let (script, test) = try await recorder()
+        await script.set("POST /api/record/start", [.init(status: .noContent, delay: 0.3)])
+        context.limit = .milliseconds(100)
+        assert(try await text("start_recording", ["name": "New", "app": Self.app]), has: "Still opening")
+        try await Task.sleep(for: .milliseconds(500))
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)/steps/s-00000001/screen", [.json(StepScreen())])
+        _ = try await refusal("add_check", ["test": "Home", "step": 1, "kind": "visible", "element": "Nope"])
+        assert(try await text("get_screen"), hasNot: "Recording “New”")
     }
 
     func testWhatAsksFirst() {
