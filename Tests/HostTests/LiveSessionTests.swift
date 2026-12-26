@@ -446,13 +446,65 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001"))
 
         await (try await live.start(udid: udid, bundleId: bundle)).stop()
-        await live.appLaunched(udid: udid, bundleId: "com.example.other")
-        state = await live.state
-        XCTAssertTrue(state.needsOpen)
         await live.appLaunched(udid: udid, bundleId: bundle)
         state = await live.state
         XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle))
         XCTAssertEqual(remotes.drivers.map(\.stops), [0])
+    }
+
+    /// The remote presses whatever is in front.
+    func testLaunchOfAnotherAppEndsSession() async throws {
+        let live = makeLive(), remotes = remotes!, gate = Busy(true), launcher = launcher!
+        try await open(live)
+        let ready = await live.state
+        try await live.willLaunch(udid: "SIM-2", bundleId: "com.example.other")
+        try await live.willLaunch(udid: "SIM-2", bundleId: bundle)
+        var state = await live.state
+        XCTAssertEqual(state, ready)
+        try await live.willLaunch(udid: udid, bundleId: "com.example.other")
+        state = await live.state
+        XCTAssertEqual(state, LiveState(status: .idle, reason: "Another app was opened"))
+        try await wait("driver stopped") { remotes.drivers.map(\.stops) == [1] }
+        // Also while the session's own app is opening.
+        launcher.set(onRelaunch: { while gate.ask() { try? await Task.sleep(for: .milliseconds(1)) } })
+        try await live.open(udid: udid, bundleId: bundle, test: nil, firebaseDebug: false)
+        try await wait("app opens") { launcher.calls == 2 }
+        do { try await live.willLaunch(udid: udid, bundleId: bundle); XCTFail("expected starting") } catch LiveError.starting {}
+        try await live.willLaunch(udid: udid, bundleId: "com.example.other")
+        gate.set(false)
+        try await wait("second driver stopped") { remotes.drivers.map(\.stops) == [1, 1] }
+        state = await live.state
+        XCTAssertEqual(state.status, .idle)
+    }
+
+    /// From before the launch until the app is known to be open.
+    func testPressDuringLaunchIsRefused() async throws {
+        let live = makeLive()
+        try await openHome(live)
+        try await live.willLaunch(udid: udid, bundleId: bundle)
+        await expect(LiveError.needsOpen) { try await live.press(.down) }
+        XCTAssertEqual(remotes.drivers[0].keys, [])
+        await live.appLaunched(udid: udid, bundleId: bundle)
+        try await live.willLaunch(udid: udid, bundleId: bundle)
+        await expect(LiveError.needsOpen) { try await live.press(.down) }
+        await live.recordingBegan(udid: udid, bundleId: bundle, testId: nil)
+        let state = await live.state
+        XCTAssertFalse(state.needsOpen)
+        XCTAssertEqual(remotes.starts, 1)
+    }
+
+    /// The screen a press waits for is gone.
+    func testLaunchDuringSettleEndsPress() async throws {
+        let live = makeLive()
+        try await openHome(live)
+        signals.set(inFlight: 1)
+        let press = Task { try await live.press(.down) }
+        let driver = remotes.drivers[0], udid = udid, bundle = bundle
+        try await wait("pressed") { driver.keys == [.down] }
+        let started = Date()
+        try await wait("answered") { (try? await live.willLaunch(udid: udid, bundleId: bundle)) != nil }
+        await expect(LiveError.needsOpen) { try await press.value }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
     }
 
     func testRecordingAnotherAppEndsSession() async throws {
@@ -760,13 +812,14 @@ final class LiveSessionTests: XCTestCase {
         }
         let live = makeLive(recorder: recorder)
         try await openHome(live)
-        try await live.checkAnswered()
         let press = Task { try await live.press(.down) }
         try await wait("asked") { asked.ask() }
-        do { try await live.checkAnswered(); XCTFail("expected pressing") } catch LiveError.pressing {}
+        do { try await live.willLaunch(udid: udid, bundleId: bundle); XCTFail("expected pressing") } catch LiveError.pressing {}
+        try await live.willLaunch(udid: "SIM-2", bundleId: bundle)
+        // A refused launch leaves the app as it is.
         held.set(false)
         _ = try await press.value
-        try await live.checkAnswered()
+        try await live.willLaunch(udid: udid, bundleId: bundle)
     }
 
     func testReplayAfterFailedKeyGetsNewDriver() async throws {

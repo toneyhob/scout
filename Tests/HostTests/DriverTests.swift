@@ -103,6 +103,19 @@ final class DriverTests: XCTestCase {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]) ?? [:]
     }
 
+    /// SCOUT quits only when this returns: a stop under way must have ended the process by then.
+    func testSecondStopWaitsForTheFirst() async throws {
+        let process = FakeProcess()
+        let (driver, spawner) = try await makeDriver(process, exitWait: .milliseconds(300))
+        let stream = try await startConnected(driver, spawner)
+        let first = Task { await driver.stop() }
+        for await frame in stream where json(frame)["cmd"] as? String == "bye" { break }
+        await driver.disconnected()
+        await driver.stop()
+        XCTAssertTrue(process.terminated)
+        await first.value
+    }
+
     func testStartReturnsWhenDriverConnects() async throws {
         let (driver, spawner) = try await makeDriver(FakeProcess())
         _ = try await startConnected(driver, spawner)

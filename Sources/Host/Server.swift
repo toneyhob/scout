@@ -588,11 +588,7 @@ enum Server {
         }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            try await checkNoKeyPending(live)
-            let launched = try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
-                                                     playerServer: playerServer)
-            await live.appLaunched(udid: r.udid, bundleId: launched.bundleId)
-            return launched
+            return try await launchApp(r, live: live, launch: launcher.launch)
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
@@ -765,12 +761,14 @@ enum Server {
                 guard let k = test.steps.firstIndex(where: { $0.id == fromStepId }) else {
                     throw HTTPError(.badRequest, message: "Couldn't find this step")
                 }
+                // The replay writes its own; this answers a test without data before anything opens.
+                if keepMocks { _ = try keptMocks(test, store: store) }
                 guard let sim = try await Simctl.devices().first(where: { $0.udid == r.udid }) else {
                     throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
                 }
                 let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
                 try await checkNotOpening(live)
-                try await checkNoKeyPending(live)
+                try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
                 let lead = try await mapRunError {
                     try await runner.lead(test: test, steps: k, udid: r.udid, device: sim.name,
                                           osVersion: parts.count > 1 ? parts[1] : "",
@@ -801,10 +799,10 @@ enum Server {
                 try await mapTestError {
                     let test = try store.load(bundleId: r.bundleId, id: r.testId)
                     try await checkNotOpening(live)
-                    try await checkNoKeyPending(live)
                     if keepMocks, await recorder.state != nil { throw RecorderError.alreadyRecording }
                     let dataFile = keepMocks ? try keptMocks(test, store: store) : nil
                     try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keepMocks: keepMocks) { player in
+                        try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
                         do {
                             _ = try await Launcher.launch(
                                 LaunchRequest(recording: r, player: player, dataFile: dataFile),
@@ -1005,6 +1003,8 @@ enum Server {
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
         try await app.runService()
         await firebaseLog.stopAll()
+        // So that no start waiting for the driver's stop follows it.
+        await live.close()
         await driver.stop()
     }
 }

@@ -80,7 +80,7 @@ actor Driver {
         let outbound: AsyncStream<String>.Continuation
         var connected = false
         var closed = false
-        var stopping = false
+        var stopping: Task<Void, Never>?
         var nextId = 1
         var pending: [Int: CheckedContinuation<Int, Error>] = [:]
 
@@ -152,9 +152,9 @@ actor Driver {
     /// A session is open, connected, and its process has not ended.
     var isConnected: Bool {
         get async {
-            guard let s = session, s.connected, !s.closed, !s.stopping else { return false }
+            guard let s = session, s.connected, !s.closed, s.stopping == nil else { return false }
             let exited = await s.process.exited
-            return !exited && !s.closed && !s.stopping
+            return !exited && !s.closed && s.stopping == nil
         }
     }
 
@@ -177,9 +177,15 @@ actor Driver {
 
     /// Sends `bye`, gives the runner 5 s to close the link and xcodebuild `exitWait` to finish, then
     /// terminates it. Interrupting xcodebuild during test teardown shuts the simulator down.
+    /// A second caller waits for the stop under way.
     func stop() async {
-        guard let s = session, !s.stopping else { return }
-        s.stopping = true
+        guard let s = session else { return }
+        let stopping = s.stopping ?? Task { await finish(s) }
+        s.stopping = stopping
+        await stopping.value
+    }
+
+    private func finish(_ s: Session) async {
         if s.connected && !s.closed {
             s.outbound.yield(Self.frame(["id": s.nextId, "cmd": "bye"]))
             s.nextId += 1

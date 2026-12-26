@@ -185,21 +185,62 @@ final class LiveRoutesTests: XCTestCase {
         try await checkNotOpening(live)
     }
 
-    func testRecordAndLaunchRefusedWhileKeyIsUnanswered() async throws {
-        let live = makeLive(), gate = Gate(), driver = remotes.driver
+    private func open(_ live: LiveSession) async throws {
         _ = try await start(live)
         try await wait("ready") { await live.state.status == .ready }
+    }
+
+    func testLaunchKeepsPressesOut() async throws {
+        let live = makeLive(), udid = udid, bundle = bundle
+        try await open(live)
+        let needsOpen = "The app is in the state a test left it in — open it again first"
+        let request = LaunchRequest(udid: udid, bundleId: bundle)
+        struct Failed: Error {}
+        do {
+            _ = try await launchApp(request, live: live) { _ in throw Failed() }
+            XCTFail("expected throw")
+        } catch is Failed {}
+        await expect(.conflict, needsOpen) { try await pressLive("up", live: live) }
+        let result = try await launchApp(request, live: live) { r in
+            do { _ = try await live.press(.up); XCTFail("expected needsOpen") } catch LiveError.needsOpen {}
+            return LaunchResult(bundleId: r.bundleId ?? "", pid: 1)
+        }
+        XCTAssertEqual(result.bundleId, bundle)
+        XCTAssertEqual(remotes.driver.keys, [])
+        let state = await live.state
+        XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle))
+    }
+
+    func testLaunchRefusedWhileKeyIsUnanswered() async throws {
+        let live = makeLive(), gate = Gate(), driver = remotes.driver
+        try await open(live)
         driver.set(onPress: { await gate.pass() })
-        signals.set(inFlight: 1)
         let press = Task { try await live.press(.down) }
         try await wait("pressed") { driver.keys == [.down] }
-        await expect(.conflict, "The last press isn't done yet") { try await checkNoKeyPending(live) }
-        // Answered, though the screen has not settled.
-        gate.open()
-        try await wait("answered") { (try? await checkNoKeyPending(live)) != nil }
-        await expect(.conflict, "The last press isn't done yet") { try await pressLive("up", live: live) }
+        await expect(.conflict, "The last press isn't done yet") {
+            try await launchApp(LaunchRequest(udid: udid, bundleId: bundle), live: live) { _ in
+                XCTFail("launched")
+                return LaunchResult(bundleId: "", pid: nil)
+            }
+        }
         await live.close()
+        gate.open()
         _ = try? await press.value
+    }
+
+    /// A build is installed and opened under its own id, whatever the request says.
+    func testLaunchOfABuildGoesByItsOwnId() async throws {
+        let live = makeLive()
+        try await open(live)
+        let app = root.appendingPathComponent("Other.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": "com.example.other"], format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Info.plist"))
+        _ = try await launchApp(LaunchRequest(udid: udid, bundleId: bundle, appPath: app.path), live: live) { _ in
+            LaunchResult(bundleId: "com.example.other", pid: 1)
+        }
+        let state = await live.state
+        XCTAssertEqual(state, LiveState(status: .idle, reason: "Another app was opened"))
     }
 
     // MARK: Recording with mocks on

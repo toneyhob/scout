@@ -60,9 +60,16 @@ func checkNotOpening(_ live: LiveSession) async throws {
     try await mapLiveError { if await live.state.status == .starting { throw LiveError.starting } }
 }
 
-/// A key on its way could land in the app that is about to open.
-func checkNoKeyPending(_ live: LiveSession) async throws {
-    try await mapLiveError { try await live.checkAnswered() }
+/// Opens the app with no live press landing in it. A build has its own bundle id, whatever the request says.
+func launchApp(_ r: LaunchRequest, live: LiveSession,
+               launch: (LaunchRequest) async throws -> LaunchResult) async throws -> LaunchResult {
+    let build = r.appPath.flatMap { $0.isEmpty ? nil : $0 }
+    if let bundleId = build.map({ Simctl.appInfo(at: $0)?.bundleId }) ?? r.bundleId {
+        try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: bundleId) }
+    }
+    let launched = try await launch(r)
+    await live.appLaunched(udid: r.udid, bundleId: launched.bundleId)
+    return launched
 }
 
 /// The served file of a recording that keeps the test's mocked answers on; nil when the test mocks nothing.

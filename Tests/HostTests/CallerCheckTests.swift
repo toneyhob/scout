@@ -1,4 +1,5 @@
 import Network
+import UITest
 import XCTest
 @testable import Host
 
@@ -183,6 +184,22 @@ final class CallerCheckTests: XCTestCase {
                                              ("POST", "live/stop", nil, 204)] {
             let answer = try await call(method, path, body)
             XCTAssertEqual(answer.status, status, path)
+        }
+    }
+
+    /// Refused before anything is asked of a Simulator, from the start and from a step.
+    func testRecordWithMocksButNoData() async throws {
+        let store = TestStore(root: root.appendingPathComponent("tests"))
+        var test = try store.create(name: "Home", bundleId: "com.example.app", platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        test.steps = [Step(id: "s-00000001", action: .press(.down), target: nil)]
+        test.settings = TestSettings(mockEndpoints: ["GET example.com/x"])
+        try store.save(test)
+        for from in ["", #","fromStepId":"s-00000001""#] {
+            let answer = try await call("POST", "record/start", """
+            {"udid":"SIM-1","bundleId":"com.example.app","testId":"\(test.id)","keepMocks":true\(from)}
+            """)
+            XCTAssertEqual(answer.status, 409, from)
+            XCTAssertEqual((answer.json?["error"] as? [String: Any])?["message"] as? String, Runner.noMockData, from)
         }
     }
 

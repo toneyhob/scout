@@ -79,8 +79,8 @@ actor LiveSession: DriverFactory {
     private var idle: Task<Void, Never>?
     /// A press of this session is not answered yet.
     private var pressing = false
-    /// Keys no driver has answered yet, those of ended sessions too.
-    private var unanswered = 0
+    /// Keys no driver has answered yet, those of ended sessions too, by Simulator.
+    private var unanswered: [String: Int] = [:]
     /// The key that this session's driver has not answered yet, and what became of it.
     private var call: Task<Error?, Never>?
     /// A press's wait for its screen; cancelled when the session ends or a replay takes the driver.
@@ -196,6 +196,21 @@ actor LiveSession: DriverFactory {
         return LentDriver(driver: try await startDriver(udid: udid, bundleId: bundleId), owner: self, token: nil)
     }
 
+    /// Asked right before anyone but the session opens an app. Throws `.pressing` while a key is on its way: it could land
+    /// in that app. Presses are refused until `appLaunched` or `recordingBegan` says that the session's own app is open.
+    func willLaunch(udid: String, bundleId: String) throws {
+        if unanswered[udid, default: 0] > 0 { throw LiveError.pressing }
+        guard state.udid == udid, state.status == .starting || state.status == .ready else { return }
+        guard state.bundleId == bundleId else {
+            // The remote presses whatever is in front.
+            end(reason: "Another app was opened")
+            return
+        }
+        guard state.status == .ready else { throw LiveError.starting }
+        settling?.cancel()
+        needOpen()
+    }
+
     /// The app was opened to record it, with the mocks and video of `testId`, or of no test.
     func recordingBegan(udid: String, bundleId: String, testId: String?) {
         guard state.status == .ready else { return }
@@ -208,7 +223,7 @@ actor LiveSession: DriverFactory {
     }
 
     /// The page opened the app, with no test's mocks or video.
-    func appLaunched(udid: String, bundleId: String) async {
+    func appLaunched(udid: String, bundleId: String) {
         guard state.status == .ready, isOpen(udid, bundleId) else { return }
         opened(testId: nil)
     }
@@ -227,8 +242,8 @@ actor LiveSession: DriverFactory {
         restartIdle()
         let steps: Int?
         do {
-            unanswered += 1
-            defer { unanswered -= 1 }
+            unanswered[udid, default: 0] += 1
+            defer { unanswered[udid, default: 0] -= 1 }
             steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
             try checkPressable(t)
             let call = Task { await send(key, with: driver, t) }
@@ -244,11 +259,6 @@ actor LiveSession: DriverFactory {
         let screen = try await read(t, udid: udid, bundleId: bundleId, settled: settled)
         try checkPressable(t)
         return screen
-    }
-
-    /// Throws `.pressing` while a key is on its way: it could land in an app that opens now.
-    func checkAnswered() throws {
-        if unanswered > 0 { throw LiveError.pressing }
     }
 
     /// Returns what the press throws; nil when the driver pressed the key. A dead driver has ended the session by then.
@@ -377,6 +387,12 @@ actor LiveSession: DriverFactory {
         set(s)
     }
 
+    private func needOpen() {
+        var s = state
+        s.needsOpen = true
+        set(s)
+    }
+
     private func set(_ s: LiveState) {
         guard s != state else { return }
         state = s
@@ -404,9 +420,7 @@ actor LiveSession: DriverFactory {
     fileprivate func returned(_ remote: Remote, token t: Int?) async {
         guard t == token else { return await discard(remote).value }
         lent = false
-        var s = state
-        s.needsOpen = true
-        set(s)
+        needOpen()
         restartIdle()
     }
 
