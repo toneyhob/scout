@@ -177,6 +177,7 @@ final class TestArchiveReadTests: XCTestCase {
             ("no test.json", "test.json", nil),
             ("no manifest.json", "manifest.json", nil),
             ("bad data.json", "data.json", Data("{".utf8)),
+            ("bad changes.json", "changes.json", Data("{".utf8)),
             ("bad launch.json", "launch.json", Data("{".utf8)),
             ("bad step screen", "steps/a.json", Data("{".utf8)),
             ("bad baseline snapshot", "baselines/k/a.json", Data("{".utf8)),

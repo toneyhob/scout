@@ -70,6 +70,9 @@ struct TestArchive: Sendable {
                 let from = testDir.appendingPathComponent(entry), to = folder.appendingPathComponent(entry)
                 let attributes = try fm.attributesOfItem(atPath: from.path)
                 guard attributes[.type] as? FileAttributeType == .typeRegular else { continue }
+                // The test works without a list it can't read, but an import would refuse it.
+                if entry == "changes.json",
+                   (try? JSONDecoder().decode([TestChange].self, from: Data(contentsOf: from))) == nil { continue }
                 try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
                 // Clones on APFS and keeps the modification date.
                 try fm.copyItem(at: from, to: to)

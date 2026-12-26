@@ -8,7 +8,7 @@ public struct TestChange: Codable, Sendable, Equatable {
         case checkAdded, checkChanged, checkRemoved, stepDeleted, rerecorded
         case mockOn, mockOff, answerEdited, answerRemoved
         case videoChanged, settingChanged, ignoreAdded, ignoreRemoved
-        case screenAccepted, comparedAgain
+        case screenAccepted
     }
 
     public var at: Double
@@ -23,7 +23,7 @@ public struct TestChange: Codable, Sendable, Equatable {
     /// `Check.describe`, number or video, before.
     public var from: String?
     public var to: String?
-    /// screenAccepted, comparedAgain.
+    /// screenAccepted.
     public var run: String?
     /// Whether the change can hide a failure.
     public var weakens: Bool

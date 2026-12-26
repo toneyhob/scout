@@ -231,16 +231,12 @@ final class TestImportsTests: XCTestCase {
         XCTAssertEqual(b.loadChanges(bundleId: bundle, testId: t.id), [])
     }
 
-    func testDamagedChangesInArchive() async throws {
+    func testUnreadableChangesAreLeftOutOfAnExport() async throws {
         let t = try make()
         try write(a, t.id, "changes.json", "{")
-        let file = try await export(t)
-        do {
-            _ = try await upload(file)
-            XCTFail("expected damaged")
-        } catch {
-            XCTAssertEqual(error as? TestArchiveError, .damaged)
-        }
+        let copy = try imports.confirm(token: try await upload(try await export(t)).token, mode: .copy)
+        XCTAssertEqual(copy.steps, t.steps)
+        XCTAssertFalse(fm.fileExists(atPath: dir(b, copy.id).appendingPathComponent("changes.json").path))
     }
 
     func testReplaceWithoutALocalTestInstallsIt() async throws {

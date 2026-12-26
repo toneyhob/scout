@@ -274,6 +274,44 @@ final class ChangeLogTests: XCTestCase {
         XCTAssertEqual(store.loadPlayed(bundleId: bundle, testId: t.id, runId: run.id)?.changes, [change("before")])
     }
 
+    /// Asks the real server, as the page and `scout mcp` do.
+    func testPutLogsWhoAsked() async throws {
+        var opt = ServerOptions()
+        opt.port = try CallerCheckTests.freePort()
+        opt.webDir = root.path
+        opt.testRoot = root
+        let server = Task { [opt] in try await Server.run(opt) }
+        func put(_ t: UITestCase, client: String?) async throws -> Int? {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(opt.port)/api/tests/\(bundle)/\(t.id)")))
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(client, forHTTPHeaderField: "X-Scout-Client")
+            request.httpBody = try JSONEncoder().encode(t)
+            let deadline = ContinuousClock.now + .seconds(10)
+            while true {
+                do {
+                    return (try await URLSession.shared.data(for: request).1 as? HTTPURLResponse)?.statusCode
+                } catch let e as URLError where e.code == .cannotConnectToHost && ContinuousClock.now < deadline {
+                    // Still starting.
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
+        let result = await Task {
+            for (client, author) in [("mcp", ChangeAuthor.ai), (nil, .page)] {
+                var t = try makeTest()
+                t.steps[0].checks = []
+                let status = try await put(t, client: client)
+                XCTAssertEqual(status, 204)
+                XCTAssertEqual(changes(t).map(\.kind), [.checkRemoved])
+                XCTAssertEqual(changes(t).map(\.by), [author])
+            }
+        }.result
+        server.cancel()
+        _ = await server.result
+        try result.get()
+    }
+
     func testAuthorFromHeader() throws {
         func author(_ client: String?) throws -> ChangeAuthor {
             var head = HTTPRequest(method: .put, scheme: "http", authority: "127.0.0.1", path: "/")
