@@ -158,9 +158,9 @@ final class RecorderTests: XCTestCase {
     }
 
     /// Starts a session and delivers the hello.
-    private func startRecording() async throws {
+    private func startRecording(keepMocks: Bool = false) async throws {
         let r = recorder!, b = bundle, u = udid, t = test.id
-        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, launch: { _ in }) }
+        let starting = Task { try await r.start(udid: u, bundleId: b, testId: t, keepMocks: keepMocks, launch: { _ in }) }
         let ok = await poll { await r.state != nil }
         XCTAssertTrue(ok)
         await r.probeHello(udid: u, bundleId: b, supportsCommands: true)
@@ -433,8 +433,8 @@ final class RecorderTests: XCTestCase {
         try store.save(t)
     }
 
-    private func takeOver(keep: Int) async throws {
-        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: keep)
+    private func takeOver(keep: Int, keepMocks: Bool = false) async throws {
+        try await recorder.takeOver(udid: udid, bundleId: bundle, testId: test.id, keep: keep, keepMocks: keepMocks)
     }
 
     private func screenFile(_ stepId: String) -> URL {
@@ -1180,10 +1180,11 @@ final class RecorderTests: XCTestCase {
 
 extension RecorderTests {
     private func capture(_ path: String, ts: Double, body: String = "{}", status: Int? = 200, host: String = "a.com",
-                         mime: String? = "application/json", query: String = "", headers: [String: String] = [:]) async {
+                         mime: String? = "application/json", query: String = "", headers: [String: String] = [:],
+                         served: Bool = false) async {
         await recorder.response(udid: udid, CapturedResponse(
             ts: ts, method: "GET", url: "https://\(host)\(path)\(query)", host: host, path: path, mime: mime, status: status,
-            reqBody: nil, respHeaders: headers, respBody: body))
+            reqBody: nil, respHeaders: headers, respBody: body, served: served))
     }
 
     private func dataPaths() throws -> [String] {
@@ -1286,6 +1287,95 @@ extension RecorderTests {
         await capture("/x", ts: 0.5)
         _ = try await recorder.stop()
         XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id), old)
+    }
+
+    // MARK: Recording with mocks on
+
+    private func mock(_ endpoints: String...) throws {
+        var t = try store.load(bundleId: bundle, id: test.id)
+        t.settings?.mockEndpoints = endpoints
+        try store.save(t)
+    }
+
+    private func editedEntry(_ id: String, step: String?, path: String) -> RecordedEntry {
+        var e = oldEntry(id, step: step, path: path)
+        e.status = 500
+        e.edited = true
+        return e
+    }
+
+    func testKeepMocksLeavesDataOn() async throws {
+        try await takeOver(keep: 0, keepMocks: true)
+        XCTAssertEqual(link.sent, ["cmd.player.start", "cmd.ax.enable", "cmd.record.start"])
+        _ = try await recorder.stop()
+        try await takeOver(keep: 0)
+        XCTAssertTrue(link.sent.contains("cmd.data.off"))
+    }
+
+    /// The answer of a replaced step moves to the step it was served in. A mocked endpoint's request that had no
+    /// answer reached the real API: it is recorded, after the old ones.
+    func testServedAnswersAreNotRecordedAgain() async throws {
+        try saveSteps(2)
+        try mock("GET a.com/page")
+        let mocked = editedEntry("d-00000002", step: "old1", path: "/page")
+        try store.saveData(RecordedData(entries: [oldEntry("d-00000001", step: "old0", path: "/old0"), mocked,
+                                                   oldEntry("d-00000003", step: "old1", path: "/old1")]), bundleId: bundle, testId: test.id)
+        try await takeOver(keep: 1, keepMocks: true)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        await capture("/new", ts: 10.5)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 11)
+        await capture("/page", ts: 11.1, status: 500, served: true)
+        await capture("/page", ts: 11.2, query: "?id=2")
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 12)
+        await capture("/page", ts: 12.1, status: 500, served: true)
+        let saved = try await recorder.stop()
+        let entries = try store.loadData(bundleId: bundle, testId: test.id).entries
+        XCTAssertEqual(try dataPaths(), ["/old0", "/page", "/new", "/page"])
+        var moved = mocked
+        moved.step = saved.steps[2].id
+        XCTAssertEqual(entries[1], moved)
+        XCTAssertEqual(entries[3].url, "https://a.com/page?id=2")
+        XCTAssertFalse(entries[3].edited)
+    }
+
+    func testReplacedStepsLoseTheirMockedAnswersWithoutKeepMocks() async throws {
+        try saveSteps(1)
+        try mock("GET a.com/page")
+        try store.saveData(RecordedData(entries: [editedEntry("d-00000001", step: "old0", path: "/page")]), bundleId: bundle, testId: test.id)
+        try await takeOver(keep: 0)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), [])
+    }
+
+    /// A plain recording forgets edits of answers, unless it keeps the answers.
+    func testKeepMocksKeepsAnswerChanges() async throws {
+        try mock("GET a.com/page")
+        let old = editedEntry("d-00000001", step: nil, path: "/page")
+        try store.saveData(RecordedData(entries: [old]), bundleId: bundle, testId: test.id)
+        let answer = change(.answerEdited, subject: "GET a.com/page")
+        try store.addChanges([answer] + undone, bundleId: bundle, testId: test.id)
+        try await startRecording(keepMocks: true)
+        await capture("/page", ts: 0.5, status: 500, served: true)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        _ = try await recorder.stop()
+        XCTAssertEqual(try store.loadData(bundleId: bundle, testId: test.id).entries, [old])
+        XCTAssertEqual(logged, [answer])
+    }
+
+    /// The Hub passes on that an answer came from the test's data.
+    func testHubTellsServedAnswers() async throws {
+        let hub = Hub(logPath: nil)
+        await hub.attach(recorder)
+        let (conn, _) = await hub.probeConnected()
+        try await takeOver(keep: 0, keepMocks: true)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 10)
+        for (path, served) in [("/page", #","served":true"#), ("/real", "")] {
+            let data = #"{"method":"GET","url":"https://a.com\#(path)","host":"a.com","path":"\#(path)","mime":"application/json","status":200,"startTs":11\#(served)}"#
+            await hub.probeMessage(conn, text: #"{"v":1,"udid":"\#(udid)","type":"net.response","ts":11,"data":\#(data)}"#)
+        }
+        _ = try await recorder.stop()
+        XCTAssertEqual(try dataPaths(), ["/real"])
     }
 
     // MARK: Settled flag and previous frame of the kept recording frame

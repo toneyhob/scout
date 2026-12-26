@@ -46,6 +46,8 @@ struct CapturedResponse: Sendable {
     var reqBody: String?
     var respHeaders: [String: String]
     var respBody: String?
+    /// Answered by the probe from the test's recorded data.
+    var served = false
 }
 
 /// Turns probe events into test steps. Every step gets a screenshot: the latest one once the
@@ -118,6 +120,8 @@ actor Recorder {
     private var openingScreen = false
     /// The session began with `takeOver` (re-record), not `start`.
     private var tookOver = false
+    /// Mocked endpoints answer from the test's data during this session, and keep those answers.
+    private var keepMocks = false
 
     init(store: TestStore, link: ProbeLink, shots: Screenshotter, screens: ScreenSource,
          settle: Duration = .milliseconds(300), helloTimeout: Duration = .seconds(15),
@@ -129,8 +133,8 @@ actor Recorder {
         self.helloTimeout = helloTimeout; self.now = now; self.onChange = onChange
     }
 
-    /// `launch` gets the test's saved choice of video.
-    func start(udid: String, bundleId: String, testId: String,
+    /// `launch` gets the test's saved choice of video. With `keepMocks` it also starts the app on the test's data.
+    func start(udid: String, bundleId: String, testId: String, keepMocks: Bool = false,
                launch: @Sendable (PlayerSettings?) async throws -> Void) async throws {
         guard state == nil else { throw RecorderError.alreadyRecording }
         let mine = UUID()
@@ -140,6 +144,7 @@ actor Recorder {
         captured = []
         openingScreen = true
         tookOver = false
+        self.keepMocks = keepMocks
         let saved = try? store.load(bundleId: bundleId, id: testId)
         settings = saved?.settings ?? TestSettings()
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: false, steps: [],
@@ -217,9 +222,10 @@ actor Recorder {
     /// Takes over an app that is already running and connected (re-record after a replay): the
     /// probe said hello long ago, so there is no hello to wait for. With `openingScreen` (a take-over from step 1,
     /// whose lead-in has just relaunched the app) it captures the opening screen too, from `launchStart`; its cut is
-    /// `launchSettledAt`, when the lead-in saw it settle.
+    /// `launchSettledAt`, when the lead-in saw it settle. `keepMocks` leaves the lead-in's mocked answers on.
     func takeOver(udid: String, bundleId: String, testId: String, keep: Int,
-                  openingScreen: Bool = false, launchStart: Double? = nil, launchSettledAt: Double? = nil) async throws {
+                  openingScreen: Bool = false, launchStart: Double? = nil, launchSettledAt: Double? = nil,
+                  keepMocks: Bool = false) async throws {
         guard state == nil else { throw RecorderError.alreadyRecording }
         session = UUID()
         probeOld = false
@@ -227,6 +233,7 @@ actor Recorder {
         captured = []
         self.openingScreen = openingScreen
         tookOver = true
+        self.keepMocks = keepMocks
         self.launchStart = openingScreen ? launchStart : nil
         launchShot = false
         launchPlayer = nil
@@ -237,7 +244,7 @@ actor Recorder {
         state = RecordingState(udid: udid, bundleId: bundleId, testId: testId, connected: true, steps: [], keep: keep)
         onChange(state)
         // The lead-in may have played on recorded data; record what the real API answers.
-        _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.data.off")
+        if !keepMocks { _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.data.off") }
         // Read from now on, if the app was launched without.
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.player.start")
         _ = await link.send(udid: udid, bundleId: bundleId, type: "cmd.ax.enable")
@@ -319,12 +326,15 @@ actor Recorder {
                 try store.saveLaunchScreen(launchScreen, bundleId: final.bundleId, testId: final.testId)
                 test.launchScreenshot = launchShot
             }
+            // Saving the test drops the answers of replaced steps; the mocked ones are to stay.
+            let before = keepMocks ? try? store.loadData(bundleId: final.bundleId, testId: final.testId) : nil
             try store.save(test)
             // Failing to log must not lose the recording.
             if !final.steps.isEmpty {
                 if final.keep == 0 {
-                    // A take-over keeps the launch's recorded answers, edited ones too (`recordedData`).
-                    try? store.removeUndoneChanges(bundleId: final.bundleId, testId: final.testId, keepAnswers: tookOver)
+                    // A take-over keeps the launch's recorded answers, `keepMocks` the mocked ones; edited ones
+                    // too (`recordedData`).
+                    try? store.removeUndoneChanges(bundleId: final.bundleId, testId: final.testId, keepAnswers: tookOver || keepMocks)
                 } else {
                     let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .rerecorded, step: final.keep + 1,
                                             weakens: replaced.contains { !$0.checks.isEmpty })
@@ -333,7 +343,7 @@ actor Recorder {
             }
             // The data follows the steps: saved only once the test is, and untouched when nothing was recorded.
             if !final.steps.isEmpty {
-                let old = try store.loadData(bundleId: final.bundleId, testId: final.testId)
+                let old = try before ?? store.loadData(bundleId: final.bundleId, testId: final.testId)
                 try store.saveData(recordedData(old: old, test: test, session: final),
                                    bundleId: final.bundleId, testId: final.testId)
             }
@@ -372,18 +382,26 @@ actor Recorder {
     /// Each belongs to the last session step pressed before its request started; earlier ones are the launch,
     /// taken only by a plain recording of a test without steps (else the test's first launch data stays). A take-over
     /// keeps it even from step 1: the launch's responses came during the lead-in, before this session.
+    /// With `keepMocks`, answers served from the old data are not captures: the old entries of mocked endpoints stay.
     private func recordedData(old: RecordedData, test: UITestCase, session: RecordingState) -> RecordedData {
         let exclude = test.settings?.dataExcludeHosts ?? []
         var ids = Set(old.entries.map(\.id))
+        let volatile = settings.volatileParams.isEmpty ? DataRules.defaultVolatileParams : settings.volatileParams
         var launch: [RecordedEntry] = [], new: [RecordedEntry] = []
+        var served: [String: String] = [:]
         let ordered = captured.enumerated().sorted { ($0.element.ts, $0.offset) < ($1.element.ts, $1.offset) }.map(\.element)
         for c in ordered {
+            let step = session.steps.last(where: { $0.ts <= c.ts })?.id
+            if keepMocks, c.served {
+                if let step, let key = DataMatch.key(method: c.method, url: c.url, body: c.reqBody.map { Data($0.utf8) }, volatile: volatile),
+                   served[key] == nil { served[key] = step }
+                continue
+            }
             guard let status = c.status, Classifier.category(host: c.host, path: c.path, mime: c.mime) == "api",
                   !DataRules.isExcluded(host: c.host, list: exclude) else { continue }
             var id: String
             repeat { id = "d-" + String(format: "%08x", UInt32.random(in: .min ... .max)) } while ids.contains(id)
             ids.insert(id)
-            let step = session.steps.last(where: { $0.ts <= c.ts })?.id
             let gql = DataMatch.graphQL(body: c.reqBody.map { Data($0.utf8) })
             let e = RecordedEntry(id: id, step: step, method: c.method, url: Scrub.url(c.url), op: gql?.op, vars: gql?.vars,
                                   status: status, headers: Scrub.headers(c.respHeaders), body: Scrub.json(c.respBody ?? ""),
@@ -392,7 +410,10 @@ actor Recorder {
         }
         let kept = test.steps.prefix(session.keep).map(\.id)
         let takeLaunch = !tookOver && session.keep == 0
-        return RecordedData.merged(old: old, keptSteps: kept, launch: takeLaunch ? launch : nil, new: new)
+        guard keepMocks else { return RecordedData.merged(old: old, keptSteps: kept, launch: takeLaunch ? launch : nil, new: new) }
+        // The mocks of the session's start: the ones the app was answered with.
+        return RecordedData.merged(old: old, keptSteps: kept, launch: takeLaunch ? launch : nil, new: new,
+                                   mocked: Set(settings.mockEndpoints), served: served, volatile: volatile)
     }
 
     private func abort(_ mine: UUID) {

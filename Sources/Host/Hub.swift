@@ -231,7 +231,8 @@ actor Hub {
                     ts: d["startTs"]?.number ?? m.ts, method: d["method"]?.string ?? "GET", url: d["url"]?.string ?? "",
                     host: d["host"]?.string ?? "", path: d["path"]?.string ?? "", mime: d["mime"]?.string,
                     status: d["status"]?.number.map { Int($0) }, reqBody: d["reqBody"]?.string,
-                    respHeaders: d["respHeaders"]?.stringMap ?? [:], respBody: d["respBody"]?.string))
+                    respHeaders: d["respHeaders"]?.stringMap ?? [:], respBody: d["respBody"]?.string,
+                    served: d["served"].flatMap { if case .bool(let b) = $0 { return b } else { return nil } } ?? false))
             }
             addNet(m, bundleId: probes[conn]?.bundleId)
         case "probe.dropped":

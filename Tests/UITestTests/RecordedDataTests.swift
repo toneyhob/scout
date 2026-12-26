@@ -141,4 +141,60 @@ final class RecordedDataTests: XCTestCase {
         let served = ServedData.make(from: data, excludeHosts: [], volatileParams: [], mocked: ["GET api.example.com/a", "gql:getContent"])
         XCTAssertEqual(served.entries.count, 3)
     }
+
+    // MARK: Merge with mocks on
+
+    private let page = "https://api.example.com/page"
+
+    private func edited(_ id: String, step: String?, status: Int) -> RecordedEntry {
+        var e = entry(id, step: step, url: page, status: status)
+        e.edited = true
+        return e
+    }
+
+    /// Step `s1` is kept, `/page` is mocked.
+    private func mergeMocked(_ old: [RecordedEntry], launch: [RecordedEntry]? = nil, new: [RecordedEntry] = [],
+                             served: [String: String] = [:]) -> RecordedData {
+        RecordedData.merged(old: RecordedData(entries: old), keptSteps: ["s1"], launch: launch, new: new,
+                            mocked: ["GET api.example.com/page"], served: served, volatile: DataRules.defaultVolatileParams)
+    }
+
+    func testMockedEntriesSurviveReplacedSteps() {
+        var old = edited("d-1", step: "s2", status: 500)
+        old.url += "?t=1"
+        let data = mergeMocked([old], served: ["GET " + page: "s9"])
+        old.step = "s9"
+        XCTAssertEqual(data.entries, [old])
+    }
+
+    func testUnservedMockMovesToLaunch() {
+        let data = mergeMocked([edited("d-1", step: "s2", status: 500)], served: ["GET https://api.example.com/other": "s9"])
+        XCTAssertEqual(data.entries, [edited("d-1", step: nil, status: 500)])
+    }
+
+    /// Only an entry whose step is gone moves.
+    func testMockedEntriesOfKeptStepsAndLaunchStay() {
+        let old = [edited("d-1", step: nil, status: 500), edited("d-2", step: "s1", status: 404)]
+        XCTAssertEqual(mergeMocked(old, launch: [], served: ["GET " + page: "s9"]).entries, old)
+    }
+
+    func testOtherEndpointsAreReplaced() {
+        let old = [entry("d-1", step: nil), entry("d-2", step: "s1"), entry("d-3", step: "s2")]
+        XCTAssertEqual(mergeMocked(old, new: [entry("d-4", step: "s9")]).entries.map(\.id), ["d-1", "d-2", "d-4"])
+        XCTAssertEqual(mergeMocked(old, launch: [entry("d-5", step: nil)]).entries.map(\.id), ["d-2", "d-5"])
+    }
+
+    func testOrderOfRepeatsKept() {
+        let data = mergeMocked([edited("d-1", step: "s2", status: 500), entry("d-2", step: nil, url: page)],
+                               launch: [entry("d-3", step: nil, url: page, status: 201)],
+                               new: [entry("d-4", step: "s9", url: page, status: 202)], served: ["GET " + page: "s9"])
+        XCTAssertEqual(data.entries.map(\.status), [500, 200, 201, 202])
+    }
+
+    func testServedDataStillAnswers() {
+        let data = mergeMocked([edited("d-1", step: "s2", status: 500), entry("d-2", step: "s2", url: page)],
+                               served: ["GET " + page: "s9"])
+        let server = DataServer(ServedData.make(from: data, excludeHosts: [], volatileParams: [], mocked: ["GET api.example.com/page"]))
+        XCTAssertEqual((0..<3).map { _ in server.answer(method: "GET", url: page, body: nil)?.status }, [500, 200, 200])
+    }
 }

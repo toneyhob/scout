@@ -19,6 +19,11 @@ public struct RecordedEntry: Codable, Sendable, Equatable {
         self.id = id; self.step = step; self.method = method; self.url = url; self.op = op; self.vars = vars
         self.status = status; self.headers = headers; self.body = body; self.edited = edited
     }
+
+    /// `DataMatch.key` of the request this answers.
+    func matchKey(volatile: [String]) -> String {
+        DataMatch.key(method: method, url: url, graphQL: op.map { ($0, vars ?? "{}") }, volatile: volatile)
+    }
 }
 
 /// A test's recorded responses, in the order their requests started.
@@ -38,6 +43,24 @@ public struct RecordedData: Codable, Sendable, Equatable {
         let launchEntries = launch ?? old.entries.filter { $0.step == nil }
         let keptEntries = old.entries.filter { $0.step.map(kept.contains) ?? false }
         return RecordedData(schema: old.schema, entries: launchEntries + keptEntries + new)
+    }
+
+    /// `merged`, but every old entry of an endpoint in `mocked` stays, in its old order, before new entries of that endpoint.
+    /// `served`: match key → the new step that first got that answer; an old entry whose step is gone moves there, else to
+    /// the launch.
+    public static func merged(old: RecordedData, keptSteps: [String], launch: [RecordedEntry]?, new: [RecordedEntry],
+                              mocked: Set<String>, served: [String: String], volatile: [String]) -> RecordedData {
+        let kept = Set(keptSteps)
+        let stay = old.entries.compactMap { e -> RecordedEntry? in
+            let inPlace = e.step.map(kept.contains) ?? true
+            guard mocked.contains(Endpoint.key(method: e.method, url: e.url, op: e.op)) else {
+                return inPlace && (e.step != nil || launch == nil) ? e : nil
+            }
+            var e = e
+            if !inPlace { e.step = served[e.matchKey(volatile: volatile)] }
+            return e
+        }
+        return RecordedData(schema: old.schema, entries: stay + (launch ?? []) + new)
     }
 }
 
@@ -190,9 +213,7 @@ public struct ServedData: Codable, Sendable {
             let host = URLComponents(string: e.url)?.host ?? ""
             guard !DataRules.isExcluded(host: host, list: exclude),
                   mocked.contains(Endpoint.key(method: e.method, url: e.url, op: e.op)) else { return nil }
-            let gql = e.op.map { ($0, e.vars ?? "{}") }
-            return ServedEntry(key: DataMatch.key(method: e.method, url: e.url, graphQL: gql, volatile: volatile),
-                               status: e.status, headers: e.headers, body: e.body)
+            return ServedEntry(key: e.matchKey(volatile: volatile), status: e.status, headers: e.headers, body: e.body)
         }
         return ServedData(entries: entries, excludeHosts: exclude, volatileParams: volatile)
     }
