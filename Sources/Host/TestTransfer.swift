@@ -79,14 +79,14 @@ func attachment(_ fileName: String) -> String {
     return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
 }
 
-/// Streams `file` as a download and removes it from disk at once; the open handle still reads it.
-func fileResponse(_ file: URL, name: String) throws -> Response {
+/// Streams `file` as a download. With `remove` it goes from disk at once; the open handle still reads it.
+func fileResponse(_ file: URL, name: String, type: String = "application/zip", remove: Bool = true) throws -> Response {
     let handle = try FileHandle(forReadingFrom: file)
     let size = try handle.seekToEnd()
     try handle.seek(toOffset: 0)
-    try FileManager.default.removeItem(at: file)
+    if remove { try FileManager.default.removeItem(at: file) }
     var headers = HTTPFields()
-    headers[.contentType] = "application/zip"
+    headers[.contentType] = type
     headers[.contentDisposition] = attachment(name)
     return Response(status: .ok, headers: headers, body: .init(contentLength: Int(size)) { writer in
         defer { try? handle.close() }

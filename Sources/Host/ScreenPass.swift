@@ -113,9 +113,12 @@ struct ScreenPass: Sendable {
 
     /// Whether the test has a run whose screens are still to be compared, or being compared or accepted now.
     func isBusy(bundleId: String, testId: String) -> Bool {
-        comparing.contains("\(bundleId)/\(testId)")
+        isComparing(bundleId: bundleId, testId: testId)
             || store.pendingScreenRuns().contains { $0.bundleId == bundleId && $0.testId == testId }
     }
+
+    /// Whether screens of the test are being compared or accepted now. Reads no files.
+    func isComparing(bundleId: String, testId: String) -> Bool { comparing.contains("\(bundleId)/\(testId)") }
 
     /// Counts the comparisons in progress per `bundleId/testId`; `accept` compares inside its own count.
     private final class Comparing: @unchecked Sendable {

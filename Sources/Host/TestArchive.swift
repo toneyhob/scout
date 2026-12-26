@@ -50,12 +50,17 @@ struct TestArchive: Sendable {
     /// `<name>.scout`, at most 200 bytes of UTF-8.
     static func fileName(for testName: String) -> String {
         let ext = ".scout"
-        var name = String(String.UnicodeScalarView(testName.unicodeScalars.map {
+        return cleanName(testName, maxBytes: 200 - ext.utf8.count) + ext
+    }
+
+    /// `text` as a file name without its extension; whole characters, at most `maxBytes` of UTF-8.
+    static func cleanName(_ text: String, maxBytes: Int) -> String {
+        var name = String(String.UnicodeScalarView(text.unicodeScalars.map {
             $0 == "/" || $0 == ":" || $0.properties.generalCategory == .control ? "-" : $0
         })).trimmingCharacters(in: .whitespaces)
-        while name.utf8.count > 200 - ext.utf8.count { name.removeLast() }
+        while name.utf8.count > maxBytes { name.removeLast() }
         name = name.trimmingCharacters(in: .whitespaces)
-        return (name.allSatisfy { $0 == "." } ? "test" : name) + ext
+        return name.allSatisfy { $0 == "." } ? "test" : name
     }
 
     /// Zips the allowed files of `testDir` with a manifest into `file`.

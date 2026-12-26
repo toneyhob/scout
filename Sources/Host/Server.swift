@@ -403,6 +403,9 @@ enum Server {
         let store = TestStore(root: opt.testRoot)
         let imports = TestImports(store: store)
         imports.reset()
+        let reports = Reports(store: store, scoutVersion: version, appName: { udid, bundleId in
+            (try? await Simctl.installedApps(udid))?.first { $0.bundleId == bundleId }?.name
+        })
         // Recorder changes reach the Hub through one stream, so the Web sees them in order.
         let (recordingChanges, recordingSink) = AsyncStream<RecordingState?>.makeStream()
         let recorder = Recorder(store: store, link: hub, shots: SnapshotScreenshotter(), screens: hub,
@@ -848,6 +851,20 @@ enum Server {
             let runId = try ctx.parameters.require("runId")
             return try await compareScreens(store: store, pass: pass, queued: await isQueued(bundleId: bundleId, id: id),
                                             bundleId: bundleId, testId: id, runId: runId)
+        }
+
+        // MARK: Reports
+        api.post("reports") { req, ctx in
+            let r: ReportRequest
+            do { r = try await req.decode(as: ReportRequest.self, context: ctx) }
+            catch { throw HTTPError(.badRequest, message: "Invalid data") }
+            return try await reports.make(r, playing: { await isQueued(bundleId: r.bundleId, id: $0) },
+                                          comparing: { pass.isComparing(bundleId: r.bundleId, testId: $0) })
+        }
+        api.get("reports/:id") { _, ctx in
+            let file = try reports.file(id: try ctx.parameters.require("id"))
+            return try fileResponse(file, name: file.lastPathComponent.precomposedStringWithCanonicalMapping,
+                                    type: "text/html; charset=utf-8", remove: false)
         }
 
         // Debug route for the command channel.
