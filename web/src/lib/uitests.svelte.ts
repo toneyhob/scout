@@ -548,6 +548,8 @@ class UITests {
     if (p) {
       this.lastPlayed = null
       if (!before) this.compared.clear()
+      // The news of these may have come before this connection, and is not sent again.
+      if (snapshot) for (const r of Object.values(p.finished)) this.compared.add(r.id)
     } else if (before) {
       const runs = justPlayed(before)
       const comparing = new Set(runs.map((r) => r.runId!).filter((r) => !this.compared.has(r)))

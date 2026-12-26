@@ -533,3 +533,22 @@ test('a queue still running at a reconnect offers all its tests when it ends', a
   await endQueue(queue(['t-1', 't-2', 't-3']))
   assert.deepEqual(u.lastPlayed?.runs, [...playedRuns, { testId: 't-3', runId: 'r-3' }])
 })
+
+test('a run finished before a snapshot mid-queue is not waited for, one finished after it is', async () => {
+  for (const seenBefore of [false, true]) {
+    if (seenBefore) u.setRun(queue([]))
+    await reconnect(queue(['t-1']))
+    await endQueue()
+    assert.deepEqual(u.lastPlayed?.runs, playedRuns)
+    assert.deepEqual([...u.lastPlayed!.comparing], ['r-2'])
+    await u.runScreens('com.example.app', 't-2', 'r-2')
+    assert.equal(u.lastPlayed!.comparing.size, 0)
+  }
+})
+
+test('a queue found running after another one ended unseen offers only its own tests', async () => {
+  u.setRun(queue(['t-1'], ['t-1', 't-2']))
+  await reconnect(queue([], ['t-3']))
+  await endQueue(queue(['t-3'], ['t-3']))
+  assert.deepEqual(u.lastPlayed, { bundleId: 'com.example.app', runs: [{ testId: 't-3', runId: 'r-3' }], comparing: new Set(['r-3']) })
+})
