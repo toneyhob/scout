@@ -568,6 +568,16 @@ export interface RunProgress {
   finished: Record<string, RunSummary>
 }
 
+/** The app an AI or a script controls through the Host. */
+export interface LiveState {
+  status: 'idle' | 'starting' | 'ready' | 'failed'
+  udid?: string
+  bundleId?: string
+  testId?: string
+  needsOpen: boolean
+  reason?: string
+}
+
 export type PrefType = 'string' | 'integer' | 'real' | 'bool' | 'date' | 'data' | 'array' | 'dict'
 
 /** One UserDefaults key. `value` is the text shown and edited, `json` the pretty-printed form of data, arrays and dicts. */

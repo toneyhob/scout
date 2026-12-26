@@ -16,6 +16,9 @@ export const common = {
   'common.hostDownBefore': { en: "Can't reach the SCOUT Host — reconnecting. Check that", th: 'ติดต่อ SCOUT Host ไม่ได้ — กำลังเชื่อมต่อใหม่ ตรวจว่า' },
   'common.hostDownAfter': { en: 'is still running', th: 'ยังรันอยู่' },
   'common.launchFailed': { en: "Couldn't open the app: {error}", th: 'เปิดแอปไม่สำเร็จ: {error}' },
+  'common.liveOpening': { en: 'An AI or script is opening the app…', th: 'AI หรือสคริปต์กำลังเปิดแอป…' },
+  'common.liveControlling': { en: 'An AI or script is controlling the app', th: 'AI หรือสคริปต์กำลังควบคุมแอปอยู่' },
+  'common.liveStop': { en: 'Stop', th: 'หยุด' },
   'common.notConnectedTitle': { en: 'The app is not connected', th: 'แอปยังไม่เชื่อมต่อ' },
   'common.notConnectedBody': { en: "— it was opened without SCOUT, so Network and Firebase data won't show", th: '— แอปถูกเปิดโดยไม่ผ่าน SCOUT ข้อมูล Network และ Firebase จะไม่ขึ้น' },
 

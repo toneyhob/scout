@@ -5,6 +5,7 @@
   import { session as s } from './lib/session.svelte'
   import { uitests as u } from './lib/uitests.svelte'
   import Header from './components/Header.svelte'
+  import LiveBanner from './components/LiveBanner.svelte'
   import FirebaseView from './components/FirebaseView.svelte'
   import StorageView from './components/StorageView.svelte'
   import NetworkView from './components/NetworkView.svelte'
@@ -59,6 +60,7 @@
           <button class="btn relaunch" onclick={() => s.launch()} disabled={s.busy}>{t(s.busy ? 'common.opening' : 'common.reopen')}</button>
         </div>
       {/if}
+      <LiveBanner />
 
       <div class="body" id="tabpanel" role="tabpanel" aria-labelledby="tab-{nav.tab}">
         {#if nav.tab === 'network'}

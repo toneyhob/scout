@@ -118,6 +118,9 @@ export const api = {
     start: (body: { udid: string; bundleId: string; testIds?: string[]; firebaseDebug: boolean }) => request<void>('/api/run/start', post(body)),
     stop: () => request<void>('/api/run/stop', { method: 'POST' }),
   },
+  live: {
+    stop: () => request<void>('/api/live/stop', { method: 'POST' }),
+  },
   reports: {
     /** Takes seconds, more with many runs. */
     make: (bundleId: string, runs: ReportRun[], lang: Lang) => request<ReportFile>('/api/reports', post({ bundleId, runs, lang })),
