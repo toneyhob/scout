@@ -36,6 +36,24 @@ struct Items<T: Codable & Sendable>: ResponseEncodable {
     var items: [T]
 }
 
+/// What tells a client that this is SCOUT, and which one.
+struct VersionInfo: Codable, Sendable, ResponseEncodable {
+    var name = "SCOUT"
+    var version: String
+}
+
+/// The running queue; `run` is written as null when nothing is playing.
+struct RunNow: Encodable, ResponseEncodable {
+    var run: RunProgress?
+
+    private enum CodingKeys: String, CodingKey { case run }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(run, forKey: .run)
+    }
+}
+
 struct LaunchRequest: Decodable {
     var udid: String
     var bundleId: String?
@@ -356,11 +374,13 @@ struct ScreenBaselines: Codable, Sendable, ResponseEncodable { var ids: [String]
 struct AcceptRequest: Decodable { var stepId: String? }
 
 /// The step an accept request names; nil (accept all) only for an empty body or one without `stepId`.
-/// A body that can't be read is refused, as accepting every screen can't be undone.
+/// A body that can't be read, or has any other key, is refused: accepting every screen can't be undone.
 func decodeAcceptStep(_ req: Request) async throws -> String? {
     let buffer = try await req.body.collect(upTo: 64 * 1024)
     if buffer.readableBytes == 0 { return nil }
     do {
+        let keys = try JSONDecoder().decode([String: JSONValue].self, from: buffer).keys
+        guard keys.allSatisfy({ $0 == "stepId" }) else { throw HTTPError(.badRequest, message: "Invalid data") }
         return try JSONDecoder().decode(AcceptRequest.self, from: buffer).stepId
     } catch {
         throw HTTPError(.badRequest, message: "Invalid data")
@@ -502,6 +522,7 @@ enum Server {
 
         // MARK: Simulators / apps (F-SIM-01..03, F-SIM-12)
         let api = router.group("api")
+        api.get("version") { _, _ in VersionInfo(version: version) }
         api.get("simulators") { _, _ in Items(items: try await Simctl.devices()) }
         api.get("simulators/:udid/apps") { _, ctx in
             Items(items: try await Simctl.installedApps(try ctx.parameters.require("udid")))
@@ -800,6 +821,7 @@ enum Server {
             }
             return HTTPResponse.Status.noContent
         }
+        api.get("run") { _, _ in RunNow(run: await runner.progress) }
         api.post("run/stop") { _, _ in
             try await mapRunError { try await runner.stop() }
             return HTTPResponse.Status.noContent
@@ -889,6 +911,8 @@ enum Server {
         }
 
         // MARK: Network (F-NET-09/10/18)
+        api.get("net") { req, _ in try LogQuery(req.uri.queryParameters).rows(await hub.rows) }
+        api.get("analytics") { req, _ in try LogQuery(req.uri.queryParameters).events(await hub.events) }
         api.get("net/:id") { _, ctx in
             guard let d = await hub.detail(try ctx.parameters.require("id", as: Int.self)) else {
                 throw HTTPError(.notFound, message: "This entry was dropped from the buffer")

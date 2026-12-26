@@ -520,6 +520,10 @@ actor Hub {
         clients.removeValue(forKey: id)?.finish()
     }
 
+    var rows: [Row] { store.rows }
+
+    var events: [AnaEvent] { ana.events }
+
     func detail(_ id: Int) -> Detail? { store.detail(id) }
 
     func details(_ ids: [Int]) -> [Detail] { ids.compactMap { store.detail($0) } }

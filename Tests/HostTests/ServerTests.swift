@@ -277,4 +277,19 @@ final class ServerTests: XCTestCase {
         await expectStatus(.badRequest) { _ = try await acceptBody(#"{"stepId":5}"#) }
         await expectStatus(.badRequest) { _ = try await acceptBody("not json") }
     }
+
+    /// A misspelled key read as "no step" would overwrite every baseline.
+    func testAcceptRefusesUnknownField() async {
+        for body in [#"{"stepid":"s-1"}"#, #"{"stepId":"s-1","all":true}"#, "[]", "null", #""s-1""#] {
+            await expectStatus(.badRequest) { _ = try await acceptBody(body) }
+        }
+    }
+
+    // MARK: - Run progress
+
+    func testNoRunningQueueIsNullNotMissing() throws {
+        XCTAssertEqual(String(decoding: try JSONEncoder().encode(RunNow(run: nil)), as: UTF8.self), #"{"run":null}"#)
+        let now = RunNow(run: RunProgress(udid: "SIM-1", bundleId: "com.example.app", queue: ["t-00000001"]))
+        XCTAssertTrue(String(decoding: try JSONEncoder().encode(now), as: UTF8.self).contains(#""queue":["t-00000001"]"#))
+    }
 }
