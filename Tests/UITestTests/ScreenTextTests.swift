@@ -76,6 +76,43 @@ final class ScreenTextTests: XCTestCase {
         XCTAssertEqual(out.items[198].text, "Item 198")
     }
 
+    let card = Rect(x: 600, y: 400, w: 200, h: 340)
+    let poster = Rect(x: 600, y: 400, w: 200, h: 200)
+
+    func testFocusedCardWithLabelInside() {
+        let nodes = [node("Caption", id: "caption", traits: 64, x: 650, y: 616, w: 99), node("Next", x: 900, y: 616)]
+        let shown = list(nodes, focus: card)
+        XCTAssertEqual(shown.map(\.focused), [true, false])
+        XCTAssertEqual(shown[0].kind, "text")
+        XCTAssertEqual(shown[0].element, StepTarget(identifier: "caption", label: "Caption", frame: card))
+    }
+
+    func testFocusedCardWithLabelBelow() {
+        let caption = node("Caption", x: 650, y: 616, w: 99)
+        let shown = list([caption, caption], focus: poster)
+        XCTAssertEqual(shown.map(\.focused), [true])
+        XCTAssertEqual(shown.map(\.element), [StepTarget(label: "Caption", frame: poster)])
+    }
+
+    func testTwoCardsWithSameLabelMarksTheFocusedOne() {
+        let nodes = [node("Caption", x: 350, y: 616, w: 99), node("Caption", x: 650, y: 616, w: 99)]
+        let shown = list(nodes, focus: poster)
+        XCTAssertEqual(shown.map(\.focused), [false, true])
+        XCTAssertEqual(shown[0].element.frame, nodes[0].frame)
+        XCTAssertEqual(shown[1].element.frame, poster)
+    }
+
+    func testFocusWithoutListedSourceIsAdded() {
+        let low = Rect(x: 600, y: 870, w: 200, h: 200)
+        let nodes = [node("Left", x: 100, y: 880), node("Off screen", x: 650, y: 1090, w: 99),
+                     node("Right", x: 900, y: 880), node("Top", y: 0)]
+        let shown = list(nodes, focus: low)
+        XCTAssertEqual(shown.map(\.text), ["Top", "Left", "Off screen", "Right"])
+        XCTAssertEqual(shown.map(\.focused), [false, false, true, false])
+        XCTAssertEqual(shown[2].kind, "other")
+        XCTAssertEqual(shown[2].element, StepTarget(label: "Off screen", frame: low))
+    }
+
     func testNoFocus() {
         let snapshot = AXSnapshot(nodes: [node("Title")], focus: nil)
         XCTAssertNil(ScreenText.focus(snapshot))

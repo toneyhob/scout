@@ -26,23 +26,35 @@ public enum ScreenText {
     public static func elements(_ s: AXSnapshot, width: Double = 1920, height: Double = 1080)
         -> (items: [ScreenElement], left: Int) {
         let focus = focus(s)
+        var source = s.focus.flatMap { AXMatch.source(forFocus: $0, in: s.nodes) }
+        var nodes = s.nodes.filter { onScreen($0.frame, width, height) }
+        // A focus whose source would not be listed (off screen, no text) is listed as the target itself.
+        if let target = focus, let n = source, !(onScreen(n.frame, width, height)
+            && (text(n.label) != nil || text(n.value) != nil || nonEmpty(n.identifier) != nil)) {
+            let made = AXNode(label: target.label, value: nil, identifier: target.identifier, traits: 0,
+                              frame: target.frame)
+            nodes.append(made)
+            source = made
+        }
         var items: [ScreenElement] = []
-        for n in readingOrder(s.nodes.filter { onScreen($0.frame, width, height) }) {
+        for n in readingOrder(nodes) {
             let label = text(n.label), value = text(n.value), identifier = nonEmpty(n.identifier)
-            let element = StepTarget(identifier: identifier, label: nonEmpty(n.label), frame: n.frame)
-            let focused = focus.map {
-                $0.identifier == element.identifier && $0.label == element.label && $0.frame.approxEquals(n.frame)
-            } ?? false
-            guard label != nil || value != nil || (identifier != nil && focused) else { continue }
+            let focused = n == source
+            guard focused || label != nil || value != nil else { continue }
             let shown = label ?? value ?? ""
-            if items.contains(where: { $0.text == shown && $0.identifier == identifier && $0.element.frame == n.frame }) {
+            if let i = items.firstIndex(where: {
+                $0.text == shown && $0.identifier == identifier && $0.element.frame == n.frame
+            }) {
+                if focused { items[i].focused = true }
                 continue
             }
             items.append(ScreenElement(
                 text: shown, value: label != nil && value != label ? value : nil, identifier: identifier,
-                kind: kind(n.traits), focused: focused && !items.contains { $0.focused },
-                selected: n.traits & 8 != 0, element: element))
+                kind: kind(n.traits), focused: focused, selected: n.traits & 8 != 0,
+                element: StepTarget(identifier: identifier, label: nonEmpty(n.label), frame: n.frame)))
         }
+        // A Check saves the focus target: on a card, the card's frame, not its caption's.
+        if let focus, let i = items.firstIndex(where: \.focused) { items[i].element = focus }
         guard items.count > limit else { return (items, 0) }
         var kept = Array(items.prefix(limit))
         if let cut = items.dropFirst(limit).first(where: \.focused) { kept[limit - 1] = cut }
