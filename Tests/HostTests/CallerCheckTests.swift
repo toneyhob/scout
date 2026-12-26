@@ -187,6 +187,14 @@ final class CallerCheckTests: XCTestCase {
         }
     }
 
+    /// There is no such Simulator, so simctl fails.
+    func testTerminateSaysWhyItFailed() async throws {
+        let answer = try await call("POST", "terminate", #"{"udid":"SIM-1","bundleId":"com.example.app"}"#)
+        XCTAssertEqual(answer.status, 502)
+        let message = (answer.json?["error"] as? [String: Any])?["message"] as? String ?? ""
+        XCTAssertTrue(message.contains("simctl terminate failed") && message.contains("SIM-1"), message)
+    }
+
     /// Refused before anything is asked of a Simulator, from the start and from a step.
     func testRecordWithMocksButNoData() async throws {
         let store = TestStore(root: root.appendingPathComponent("tests"))

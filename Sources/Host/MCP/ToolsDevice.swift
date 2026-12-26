@@ -17,16 +17,19 @@ actor Opening {
     enum State { case none, working(String), opened(Opened) }
 
     private var app = "", what = ""
+    /// Why it can take long; empty on iOS, which has no remote.
+    private(set) var note = ""
     private var task: Task<Void, Never>?
     /// Until a call has told it.
     private var result: Result<Opened, Error>?
     private var number = 0
 
-    func begin(_ app: String, _ what: String, _ work: @escaping @Sendable () async throws -> Opened) throws {
+    func begin(_ app: String, _ what: String, hasRemote: Bool, _ work: @escaping @Sendable () async throws -> Opened) throws {
         if task != nil, result == nil {
             throw MCPToolError(message: "SCOUT is still opening \(self.what) — call get_screen to wait for it")
         }
         self.app = app; self.what = what
+        note = hasRemote ? " The first time, SCOUT builds its remote, which can take minutes." : ""
         result = nil
         number += 1
         task = Task { [number] in
@@ -49,10 +52,17 @@ actor Opening {
             guard ContinuousClock.now < deadline else { return .working(what) }
             if ContinuousClock.now >= nextReport {
                 nextReport += .seconds(5)
-                await call.progress("Opening \(what). The first time, SCOUT builds its remote, which can take minutes.")
+                await call.progress("Opening \(what).\(note)")
             }
             try await Task.sleep(for: poll)
         }
+    }
+
+    /// Another tool has used the app since it opened, so how that ended is old news. One still at work goes on.
+    func drop() {
+        guard result != nil else { return }
+        result = nil
+        task = nil
     }
 
     func forget(_ app: String) {
@@ -102,7 +112,7 @@ extension MCPTool {
                 events and storage are available.
                 """, input: [
                     app, .simulator,
-                    MCPField(name: "build", type: .string, description: "Path of a build from list_apps, which is installed first."),
+                    MCPField(name: "build", type: .string, description: "Full path of a build from list_apps, which is installed first."),
                     MCPField(name: "test", type: .string, description: """
                         Id or exact name of a test of this app: opens it with the test's mocked answers and video. tvOS only.
                         """),
@@ -132,6 +142,7 @@ extension MCPTool {
                 """, input: [], readOnly: true) { _, _ in
                 do {
                     let image = try await c.scout.data("GET", "/api/live/screenshot")
+                    await c.opening.drop()
                     return MCPResult(text: "The screen as it is now.", image: (image, "image/jpeg"))
                 } catch { throw await c.advised(error) }
             },
@@ -209,7 +220,8 @@ extension ScoutClient {
 
     /// Opens a live session and returns once the app is connected.
     func openLive(_ r: LiveStartRequest, poll: Duration) async throws {
-        var state = try await send("POST", "/api/live/start", body: r, as: LiveState.self)
+        var state: LiveState
+        do { state = try await send("POST", "/api/live/start", body: r, as: LiveState.self) } catch { throw busy(error) ?? error }
         while state.status == .starting {
             try await Task.sleep(for: poll)
             state = try await get("/api/live", as: LiveState.self)
@@ -218,6 +230,22 @@ extension ScoutClient {
             throw MCPToolError(message: "\(r.bundleId) didn't open. \(state.reason ?? "Another app was opened, or this one closed"). "
                 + "Call open_app again; list_apps shows the installed apps and the builds.")
         }
+    }
+}
+
+/// `path` with its `~` written out. A relative one would count from wherever the AI client runs.
+func fullPath(_ path: String, for input: String, like example: String) throws -> String {
+    let full = (path as NSString).expandingTildeInPath
+    guard full.hasPrefix("/") else { throw MCPToolError(message: "`\(input)` must be a full path, like \(example)") }
+    return full
+}
+
+/// SCOUT's refusals during a recording or a test, with the tool that ends it; nil for any other error.
+func busy(_ error: Error) -> MCPToolError? {
+    switch (error as? MCPToolError)?.message {
+    case Busy.recording: MCPToolError(message: "A recording is running, so this can't be done now — end it with stop_recording first")
+    case Busy.playing: MCPToolError(message: "A test is playing, so this can't be done now — wait for it or call stop_run")
+    default: nil
     }
 }
 
@@ -256,6 +284,7 @@ extension ToolContext {
         let deadline = ContinuousClock.now + limit
         let sim = try await scout.simulator(simulator)
         if !sim.isTV, wanted != nil { throw MCPToolError(message: "`test` works on tvOS only, and \(sim.label) isn't") }
+        let build = try build.map { try fullPath($0, for: "build", like: "/Users/me/Example.app") }
         if let build {
             // Its own id wins over the one asked for, so check before it is installed.
             guard let id = Simctl.appInfo(at: build)?.bundleId else {
@@ -270,16 +299,16 @@ extension ToolContext {
         let live = LiveStartRequest(udid: sim.udid, bundleId: app, testId: test?.id, firebaseDebug: firebaseDebug)
         let text = "Opened \(app) on \(sim.label)\(test.map { ", with the mocked answers and video of “\($0.name)”" } ?? ""). "
             + "A person can watch at \(page)."
-        try await opening.begin(app, "\(app) on \(sim.label)") { [scout, poll] in
+        try await opening.begin(app, "\(app) on \(sim.label)", hasRemote: sim.isTV) { [scout, poll] in
             if build != nil || !sim.isTV {
                 // `live/start` refuses this by itself.
                 guard try await scout.get("/api/run", as: RunNow.self).run == nil else {
-                    throw MCPToolError(message: "A test is playing — wait for it or call stop_run")
+                    throw busy(MCPToolError(message: Busy.playing))!
                 }
                 do {
                     try await scout.post("/api/launch", LaunchRequest(udid: sim.udid, bundleId: app, appPath: build, firebaseDebug: firebaseDebug))
                 } catch let e as MCPToolError {
-                    throw MCPToolError(message: "\(app) couldn't be \(build == nil ? "" : "installed or ")opened on \(sim.label): \(e.message) — "
+                    throw busy(e) ?? MCPToolError(message: "\(app) couldn't be \(build == nil ? "" : "installed or ")opened on \(sim.label): \(e.message) — "
                         + "list_apps shows the installed apps and the builds")
                 }
             }
@@ -297,7 +326,7 @@ extension ToolContext {
     func screen(until deadline: ContinuousClock.Instant, _ call: MCPCall) async throws -> MCPResult {
         switch try await opening.wait(until: deadline, poll: poll, call: call) {
         case .working(let what):
-            return MCPResult(text: "Still opening \(what). The first time, SCOUT builds its remote, which can take minutes. "
+            return MCPResult(text: "Still opening \(what).\(await opening.note) "
                 + "Call get_screen to go on waiting. A person can watch at \(page).")
         case .opened(let opened) where !opened.hasScreen:
             return MCPResult(text: opened.text)
@@ -324,17 +353,34 @@ extension ToolContext {
         guard let app = wanted ?? open else {
             throw MCPToolError(message: "SCOUT has no app open on \(sim.label) — give its bundle id as `app`")
         }
+        try await scout.checkNotPlaying(on: sim)
+        // First: SCOUT refuses it during a recording, and then nothing may be closed.
+        var closed = try await scout.terminate(app, on: sim)
         await opening.forget(app)
-        if app == open { _ = try await scout.data("POST", "/api/live/stop") }
-        guard try await scout.isRunning(app, on: sim) else { return "\(app) wasn't running on \(sim.label)." }
-        try await scout.post("/api/terminate", LaunchRequest(udid: sim.udid, bundleId: app))
-        return "Closed \(app) on \(sim.label)."
+        if app == open {
+            _ = try await scout.data("POST", "/api/live/stop")
+            // It can have started since.
+            if live.status == .starting, try await scout.terminate(app, on: sim) { closed = true }
+        }
+        return closed ? "Closed \(app) on \(sim.label)." : "\(app) wasn't running on \(sim.label)."
     }
 }
 
 extension ScoutClient {
     func isRunning(_ app: String, on sim: Simulator) async throws -> Bool {
         try await get("/api/simulators/\(sim.udid)/status", ["bundleId": app], as: AppStatus.self).running
+    }
+
+    /// False when it wasn't running. SCOUT refuses it during a recording.
+    func terminate(_ app: String, on sim: Simulator) async throws -> Bool {
+        guard try await isRunning(app, on: sim) else { return false }
+        do { try await post("/api/terminate", LaunchRequest(udid: sim.udid, bundleId: app)) } catch { throw busy(error) ?? error }
+        return true
+    }
+
+    /// Asked first: between two tests the app isn't running, so `terminate` can't tell.
+    func checkNotPlaying(on sim: Simulator) async throws {
+        if try await get("/api/run", as: RunNow.self).run?.udid == sim.udid { throw busy(MCPToolError(message: Busy.playing))! }
     }
 }
 
@@ -361,7 +407,7 @@ extension ToolContext {
             return MCPToolError(message: "No tvOS app is open\(reason.map { ": \($0)" } ?? "") — call open_app")
         case LiveError.needsOpen.message, LiveError.remoteGone.message:
             return MCPToolError(message: message + ", with open_app")
-        default: return error
+        default: return busy(error) ?? error
         }
     }
 
@@ -379,13 +425,18 @@ extension ToolContext {
         let end = ContinuousClock.now + limit * 3 / 4
         var done = 0
         var screen: LiveScreen?
-        func stopped(_ why: String, _ screen: LiveScreen? = nil) -> String {
-            (done == 0 ? "Nothing was pressed: " : "Stopped after \(done) of \(total) presses: ") + why
+        func stopped(_ why: String, _ screen: LiveScreen? = nil, isSure: Bool = true) -> String {
+            (done == 0 ? (isSure ? "Nothing was pressed: " : "The first press failed: ") : "Stopped after \(done) of \(total) presses: ") + why
                 + (screen.map { "\n\n" + screenText($0) } ?? "")
         }
         func failure(_ error: Error) async -> Error {
+            // Sent, and then no answer: the key may be in the app all the same.
+            let message = (error as? MCPToolError)?.message ?? ""
+            let isSure = message != LiveError.remoteGone.message && !message.hasPrefix("SCOUT didn't answer POST")
             let e = await advised(error)
-            return (e as? MCPToolError).map { MCPToolError(message: stopped($0.message)) } ?? e
+            return (e as? MCPToolError).map {
+                MCPToolError(message: stopped($0.message, isSure: isSure) + (isSure ? "" : ". The last press may have reached the app."))
+            } ?? e
         }
         for step in steps {
             if let wanted = step.focus, !wanted.isEmpty {
@@ -409,6 +460,7 @@ extension ToolContext {
                 do { s = try await scout.send("POST", "/api/live/press", body: LivePressRequest(key: step.key), as: LiveScreen.self) }
                 catch { throw await failure(error) }
                 done += 1
+                await opening.drop()
                 screen = s
                 await call.progress("Pressed \(step.key) (\(done) of \(total))")
                 guard s.answered else { throw MCPToolError(message: stopped(lost(s))) }

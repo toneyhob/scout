@@ -113,7 +113,7 @@ private func line(_ r: Row, hasApp: Bool, whole: Bool = false) -> String {
     let url = Masking.url(r.url ?? "")
     var parts = ["#\(r.id)", clock(r.ts), "\(r.method ?? "GET") \(r.status.map(String.init) ?? "no answer")"]
     if let ms = r.durationMs { parts.append("\(ms) ms") }
-    parts.append(whole || url.count <= 300 ? url : url.prefix(300) + "…")
+    parts.append(whole ? shorten(url) : url.count <= 300 ? url : url.prefix(300) + "…")
     if let op = r.op { parts.append("(\(op))") }
     if let cat = r.cat { parts.append("[\(cat)]") }
     if r.served == true { parts.append("answered by a test's mock") }
@@ -152,14 +152,15 @@ private extension ToolContext {
             throw MCPToolError(message: "Request #\(id): \(e.message) — list_requests shows the ones there are")
         }
         let type = d.reqHeaders.first { $0.key.lowercased() == "content-type" }?.value
-        let request = Body(text: d.reqBody, type: type, size: d.row.bytesOut, isCut: false)
+        let request = Body(text: d.reqBody, type: type, size: d.row.bytesOut,
+                           isCut: d.row.bytesOut ?? 0 > d.reqBody?.utf8.count ?? 0)
         let response = Body(text: d.respBody, type: d.row.mime, size: d.row.bytesIn, isCut: d.row.truncated == true)
         if let path {
             let isRequest = part == "request"
             return "\(isRequest ? "Request" : "Response") body, \(path): " + (try (isRequest ? request : response).value(at: path))
         }
         func headers(_ h: [String: String]) -> String {
-            h.isEmpty ? " none" : Masking.headers(h).sorted { $0.key < $1.key }.map { "\n\($0.key): \($0.value)" }.joined()
+            h.isEmpty ? " none" : shorten(Masking.headers(h).sorted { $0.key < $1.key }.map { "\n\($0.key): \($0.value)" }.joined())
         }
         var parts = [line(d.row, hasApp: true, whole: true)]
         if part != "response" { parts += ["Request headers:" + headers(d.reqHeaders), "Request body: " + request.shown] }
@@ -209,8 +210,7 @@ private struct Body {
 
 private extension ToolContext {
     func exportHAR(to path: String, _ args: MCPArguments) async throws -> String {
-        let file = (path as NSString).expandingTildeInPath
-        guard file.hasPrefix("/") else { throw MCPToolError(message: "`file` must be a full path, like /Users/me/Desktop/app.har") }
+        let file = try fullPath(path, for: "file", like: "/Users/me/Desktop/app.har")
         let taken = MCPToolError(message: "\(file) already exists — give another name")
         guard !FileManager.default.fileExists(atPath: file) else { throw taken }
         var (sim, query) = try await query(args)
@@ -223,10 +223,15 @@ private extension ToolContext {
         } while page.more && !page.items.isEmpty
         guard !ids.isEmpty else { throw MCPToolError(message: "No requests on \(sim.label) match, so no file was made — see list_requests") }
         let har = try Masking.har(try await scout.data("POST", "/api/har", body: try JSONEncoder().encode(HARRequest(ids: ids))))
+        // SCOUT drops the oldest requests, also since they were listed.
+        struct File: Decodable { struct Log: Decodable { struct Entry: Decodable {}; var entries: [Entry] }; var log: Log }
+        let count = try JSONDecoder().decode(File.self, from: har).log.entries.count, dropped = ids.count - count
+        guard count > 0 else { throw MCPToolError(message: "SCOUT has dropped these requests by now, so no file was made — see list_requests") }
         do { try har.write(to: URL(fileURLWithPath: file), options: .withoutOverwriting) } catch CocoaError.fileWriteFileExists { throw taken } catch {
             throw MCPToolError(message: "Couldn't write \(file): \(error.localizedDescription)")
         }
-        return "Wrote \(ids.count) request\(ids.count == 1 ? "" : "s") of \(sim.label) to \(file), secrets masked."
+        return "Wrote \(count) request\(count == 1 ? "" : "s") of \(sim.label) to \(file), secrets masked."
+            + (dropped > 0 ? " \(dropped) more \(dropped == 1 ? "was" : "were") dropped from SCOUT's list meanwhile." : "")
     }
 }
 
@@ -241,6 +246,38 @@ private extension PrefEntry {
     /// In a list, where one value must not hide the others.
     var brief: String { maskedValue.count <= 300 ? maskedValue : maskedValue.prefix(300) + "… [cut]" }
     var name: String { "\(maskedKey) (\(type.rawValue))" }
+
+    /// This entry with `text` as its value, read as SCOUT will when it writes. Throws what SCOUT would refuse.
+    func with(_ text: String) throws -> PrefEntry {
+        // Only the type of the old value counts.
+        let like: Any = switch type {
+        case .string: ""
+        case .integer: 0
+        case .real: 0.5
+        case .bool: true
+        case .date: Date()
+        case .data: Data("[]".utf8)
+        case .array: [Any]()
+        case .dict: [String: Any]()
+        }
+        do {
+            guard editable else { throw PrefsError.notEditable(key) }
+            let old = try PropertyListSerialization.data(fromPropertyList: [key: like], format: .xml, options: 0)
+            return try PrefsCodec.entries(fromPlist: PrefsCodec.apply(PrefChange(set: [key: text], delete: []), toPlist: old))[0]
+        } catch let e as PrefsError {
+            throw MCPToolError(message: "\(e.description), so nothing was changed — read_storage shows its type and value")
+        }
+    }
+}
+
+/// Two values in brief: from shortly before they differ when that is far in, or they could look the same.
+private func brief(_ a: String, _ b: String) -> (String, String) {
+    let same = zip(a, b).prefix { $0 == $1 }.count
+    let start = same > 200 && a != b ? same - 100 : 0
+    func part(_ s: String) -> String {
+        (start > 0 ? "[cut] …" : "") + s.dropFirst(start).prefix(300) + (s.count > start + 300 ? "… [cut]" : "")
+    }
+    return (part(a), part(b))
 }
 
 private extension ToolContext {
@@ -279,7 +316,11 @@ private extension ToolContext {
         guard !(change.set.flatMap { [$0.key, $0.value] } + change.delete).contains(where: { $0.contains(Masking.mark) }) else {
             throw MCPToolError(message: "\(Masking.mark) stands for a hidden value and can't be written — ask the person for the real one")
         }
+        if let key = change.delete.first(where: { change.set[$0] != nil }) {
+            throw MCPToolError(message: "“\(key)” is in both `set` and `delete` — give it in one of them")
+        }
         let s = try await storage(args)
+        try await scout.checkNotPlaying(on: s.sim)
         func entry(_ key: String) throws -> PrefEntry {
             guard let e = s.entries.first(where: { $0.key == key }) else {
                 throw MCPToolError(message: "\(s.file.label) has no key “\(key)”, and only existing keys can be changed — see read_storage")
@@ -287,22 +328,23 @@ private extension ToolContext {
             return e
         }
         let lines = try change.set.sorted { $0.key < $1.key }.map { key, value in
-            let old = try entry(key)
-            var new = old
-            // Text that isn't JSON is masked as text, so the kind doesn't matter here.
-            new.value = value
-            return "Change `\(old.maskedKey)` from \(old.brief) to \(new.brief)"
+            let old = try entry(key), (from, to) = brief(old.maskedValue, try old.with(value).maskedValue)
+            return "Change `\(old.maskedKey)` from \(from) to \(to)"
         } + change.delete.map { let old = try entry($0); return "Delete `\(old.maskedKey)`, now \(old.brief)" }
 
-        // Holds both whole and unmasked: the code must not allow a change that only looks the same.
+        // Holds both whole and unmasked: the code must not allow a change that only looks the same. The app may save its
+        // other keys meanwhile.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let details = String(decoding: try encoder.encode(change) + encoder.encode(s.entries), as: UTF8.self)
+        let named = s.entries.filter { change.set[$0.key] != nil || change.delete.contains($0.key) }
+        let details = String(decoding: try encoder.encode(change) + encoder.encode(named), as: UTF8.self)
         let impact = "In \(s.file.label) of \(s.app) on \(s.sim.label):\n" + lines.joined(separator: "\n")
             + "\nThe app is closed for this if it runs."
         if let ask = await confirmations.check(tool: "write_storage", target: [s.sim.udid, s.app, s.file.id, details].joined(separator: "\n"),
                                                impact: impact, code: try? args.string("code")) { return ask }
-        let wasRunning = try await scout.isRunning(s.app, on: s.sim)
+        // SCOUT closes it to write in any case, but refuses this during a recording.
+        let wasRunning = try await scout.terminate(s.app, on: s.sim)
+        await opening.drop()
         _ = try await scout.data("PUT", "/api/prefs", query: s.query, body: try encoder.encode(change))
         return "Saved \(lines.count) change\(lines.count == 1 ? "" : "s") in \(s.file.label) of \(s.app) on \(s.sim.label)."
             + (wasRunning ? " The app was closed for it; open_app opens it again." : "")

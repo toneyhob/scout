@@ -622,11 +622,13 @@ enum Server {
         }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            return try await launchApp(r, live: live, launch: launcher.launch)
+            try checkIdle(changeAuthor(req), udid: r.udid, isRecording: await recorder.state != nil, playing: await runner.progress)
+            return try await mapCommandError { try await launchApp(r, live: live, launch: launcher.launch) }
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            try await Simctl.simctl(["terminate", r.udid, r.bundleId ?? ""])
+            try checkIdle(changeAuthor(req), udid: r.udid, isRecording: await recorder.state != nil, playing: await runner.progress)
+            _ = try await mapCommandError { try await Simctl.simctl(["terminate", r.udid, r.bundleId ?? ""]) }
             return HTTPResponse.Status.noContent
         }
 

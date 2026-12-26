@@ -219,6 +219,8 @@ final class MCPDeviceToolTests: XCTestCase {
 
         assert(try await refusal("open_app", ["app": "com.example.other", "build": build.path]), has: Self.app)
         assert(try await refusal("open_app", ["app": Self.app, "build": "/nowhere.app"]), has: "list_apps")
+        assert(try await refusal("open_app", ["app": Self.app, "build": "Example.app"]), has: "`build` must be a full path")
+        assert(try await refusal("open_app", ["app": Self.app, "build": "~/nowhere.app"]), has: NSHomeDirectory() + "/nowhere.app isn't")
         let launches = await asked("POST /api/launch").count
         XCTAssertEqual(launches, 1)
     }
@@ -232,8 +234,13 @@ final class MCPDeviceToolTests: XCTestCase {
         let started = await asked("POST /api/live/start").count
         XCTAssertEqual(started, 0)
         assert(try await refusal("open_app", ["app": Self.app, "test": "Home"]), has: "tvOS only")
-        await script.set("POST /api/launch", [.init(status: .internalServerError)])
-        assert(try await refusal("open_app", ["app": Self.app]), has: "couldn't be opened on iPhone", "500", "list_apps")
+        XCTAssertFalse(told.all.contains { $0.contains("remote") }, "\(told.all)")
+        await script.set("POST /api/launch", [.no(.badGateway, "simctl launch failed: it isn't signed")])
+        assert(try await refusal("open_app", ["app": Self.app]), has: "couldn't be opened on iPhone", "it isn't signed", "list_apps")
+        await script.set("POST /api/launch", [.no(.conflict, Busy.recording)])
+        let refused = try await refusal("open_app", ["app": Self.app])
+        assert(refused, has: "recording is running", "stop_recording")
+        assert(refused, hasNot: "list_apps")
         await script.set("GET /api/run", [.json(RunNow(run: RunProgress(udid: "PHONE-1", bundleId: Self.app, queue: ["t"])))])
         assert(try await refusal("open_app", ["app": Self.app]), has: "A test is playing")
     }
@@ -273,6 +280,35 @@ final class MCPDeviceToolTests: XCTestCase {
         }
     }
 
+    func testOpenAppRefusedByATestOrRecording() async throws {
+        await script.set("POST /api/live/start", [.no(.conflict, Busy.recording)])
+        assert(try await refusal("open_app", ["app": Self.app]), has: "recording is running", "stop_recording")
+        await script.set("POST /api/live/start", [.no(.conflict, Busy.playing)])
+        assert(try await refusal("open_app", ["app": Self.app]), has: "test is playing", "stop_run")
+    }
+
+    /// Nobody waited for the end of the opening, and other tools have used the app since.
+    func testOldOutcomeOfOpeningIsDropped() async throws {
+        await script.set("GET /api/live/screenshot", [.init(data: Data([0xFF, 0xD8]))])
+        await setPresses(screen())
+        await setStorage()
+        await script.set("POST /api/terminate", [.done])
+        var change: [String: Any] = ["app": Self.app, "set": ["volume": "7"]]
+        change["code"] = try code(in: try await text("write_storage", change))
+        let uses: [(String, [String: Any])] = [("press", ["steps": [["key": "up"]]]), ("screenshot", [:]), ("write_storage", change)]
+        for (tool, arguments) in uses {
+            context.limit = .milliseconds(50)
+            await script.set("POST /api/live/start", [.json(starting)])
+            await setLive(starting)
+            assert(try await text("open_app", ["app": Self.app]), has: "Still opening")
+            context.limit = .seconds(4)
+            await setScreens(screen())
+            try await Task.sleep(for: .milliseconds(200))
+            _ = try await run(tool, arguments)
+            assert(try await text("get_screen"), hasNot: "Opened")
+        }
+    }
+
     func testFirstScreenStillOpening() async throws {
         context.limit = .milliseconds(400)
         await script.set("POST /api/live/start", [.json(starting)])
@@ -288,6 +324,16 @@ final class MCPDeviceToolTests: XCTestCase {
         await script.set("POST /api/terminate", [.done])
         let running = AppStatus(booted: true, running: true, pid: 1, probeConnected: true)
         await script.set("GET /api/simulators/TV-1/status", [.json(running)])
+        // Under a recording or a test, everything stays open.
+        await script.set("POST /api/terminate", [.no(.conflict, Busy.recording)])
+        assert(try await refusal("close_app"), has: "recording is running", "stop_recording")
+        await script.set("GET /api/run", [.json(RunNow(run: RunProgress(udid: "TV-1", bundleId: Self.app, queue: ["t"])))])
+        assert(try await refusal("close_app"), has: "test is playing", "stop_run")
+        await script.set("GET /api/run", [.json(RunNow(run: nil))])
+        let early = await asked("POST /api/live/stop").count, tried = await asked("POST /api/terminate").count
+        XCTAssertEqual([early, tried], [0, 1])
+
+        await script.set("POST /api/terminate", [.done])
         assert(try await text("close_app"), has: "Closed com.example.app on Apple TV")
         let sent = try await body("POST /api/terminate", as: LaunchRequest.self)
         XCTAssertEqual([sent.udid, sent.bundleId], ["TV-1", Self.app])
@@ -295,9 +341,22 @@ final class MCPDeviceToolTests: XCTestCase {
         await script.set("GET /api/simulators/TV-1/status", [.json(AppStatus(booted: true, running: false, pid: nil, probeConnected: false))])
         assert(try await text("close_app", ["app": "com.example.other"]), has: "wasn't running")
         let stops = await asked("POST /api/live/stop").count, ends = await asked("POST /api/terminate").count
-        XCTAssertEqual([stops, ends], [1, 1])
+        XCTAssertEqual([stops, ends], [1, 2])
         await setLive(LiveState(status: .idle))
         assert(try await refusal("close_app"), has: "`app`")
+    }
+
+    /// It can start between the look and the end of the session that opens it.
+    func testCloseAppThatIsBeingOpened() async throws {
+        await setLive(starting)
+        await script.set("POST /api/live/stop", [.done])
+        await script.set("POST /api/terminate", [.done])
+        await script.set("GET /api/simulators/TV-1/status", [false, true].map {
+            .json(AppStatus(booted: true, running: $0, pid: nil, probeConnected: false))
+        })
+        assert(try await text("close_app"), has: "Closed com.example.app")
+        let all = await script.asked.map(\.what).filter { $0.hasPrefix("POST") }
+        XCTAssertEqual(all, ["POST /api/live/stop", "POST /api/terminate"])
     }
 
     // MARK: The screen
@@ -379,6 +438,17 @@ final class MCPDeviceToolTests: XCTestCase {
         assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "The remote stopped answering", "open_app")
     }
 
+    func testPressThatMayHaveArrivedSaysSo() async throws {
+        await script.set("POST /api/live/press", [.no(.badGateway, LiveError.remoteGone.message)])
+        let first = try await refusal("press", ["steps": [["key": "up"]]])
+        assert(first, has: "may have reached the app")
+        assert(first, hasNot: "Nothing was pressed")
+        await script.set("POST /api/live/press", [.json(screen()), .no(.badGateway, LiveError.remoteGone.message)])
+        assert(try await refusal("press", ["steps": [["key": "up", "times": 3]]]), has: "Stopped after 1 of 3", "may have reached the app")
+        await script.set("POST /api/live/press", [.no(.conflict, LiveError.needsOpen.message)])
+        assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "Nothing was pressed")
+    }
+
     // MARK: Requests
 
     private func row(_ id: Int, _ url: String, status: Int? = 200, error: String? = nil) -> Row {
@@ -444,6 +514,21 @@ final class MCPDeviceToolTests: XCTestCase {
         assert(try await refusal("get_request", ["id": 9, "path": "data.nope"]), has: "title")
     }
 
+    func testLongURLsHeadersAndCutRequestBody() async throws {
+        let long = String(repeating: "x", count: 30_000)
+        var r = row(9, "https://api.example.com/\(long)")
+        r.bytesOut = 30_000
+        await script.set("GET /api/net/9", [.json(Detail(row: r, reqHeaders: ["X-Long": long], respHeaders: ["X-Long": long],
+                                                         reqBody: #"{"page":1}"#, respBody: "{}"))])
+        let text = try await text("get_request", ["id": 9])
+        XCTAssertEqual(text.components(separatedBy: "[cut here").count, 4, "URL and both headers")
+        XCTAssertLessThan(text.utf8.count, 62_000)
+        XCTAssertEqual(text.components(separatedBy: "SCOUT kept only the start of this body").count, 2)
+        r.bytesOut = 10
+        await script.set("GET /api/net/9", [.json(Detail(row: r, reqHeaders: [:], respHeaders: [:], reqBody: #"{"page":1}"#, respBody: "{}"))])
+        assert(try await self.text("get_request", ["id": 9]), hasNot: "SCOUT kept only the start")
+    }
+
     func testBodiesThatAreNoText() async throws {
         await setDetail(1, response: nil, bytesIn: 5000)
         assert(try await text("get_request", ["id": 1]), has: "Request body: none", "not kept", "5000 bytes")
@@ -462,7 +547,7 @@ final class MCPDeviceToolTests: XCTestCase {
                                           .json(LogPage(items: [row(4, "https://b.example.com")], more: false))])
         let detail = Detail(row: row(9, "https://api.example.com/home?token=s3cret"), reqHeaders: [:], respHeaders: [:],
                             reqBody: nil, respBody: #"{"accessToken":"s3cret","title":"One"}"#)
-        await script.set("POST /api/har", [.init(data: HAR.build([detail], mask: true))])
+        await script.set("POST /api/har", [.init(data: HAR.build([detail, detail], mask: true))])
     }
 
     func testExportHAR() async throws {
@@ -476,6 +561,22 @@ final class MCPDeviceToolTests: XCTestCase {
         XCTAssertEqual(ids, [9, 4])
         XCTAssertEqual(pages.map { $0["before"] }, [nil, "9"])
         XCTAssertEqual(pages.map { $0["category"] }, ["api", "api"])
+    }
+
+    /// SCOUT drops the oldest requests, so some can go between the list and the file.
+    func testHARCountsWhatItHolds() async throws {
+        for held in [1, 0] {
+            await setHAR()
+            let details = Array(repeating: Detail(row: row(9, "https://a.example.com"), reqHeaders: [:], respHeaders: [:]), count: held)
+            await script.set("POST /api/har", [.init(data: HAR.build(details, mask: true))])
+            let file = root.appendingPathComponent("held\(held).har")
+            if held == 1 {
+                assert(try await text("export_har", ["file": file.path]), has: "Wrote 1 request of", "1 more was dropped")
+            } else {
+                assert(try await refusal("export_har", ["file": file.path]), has: "dropped", "list_requests")
+            }
+            XCTAssertEqual(FileManager.default.fileExists(atPath: file.path), held == 1)
+        }
     }
 
     func testHARNeverOverwrites() async throws {
@@ -516,16 +617,17 @@ final class MCPDeviceToolTests: XCTestCase {
 
     // MARK: Storage
 
-    private func setStorage(volume: String = "5", running: Bool = true) async {
+    private func setStorage(volume: String = "5", profile: String = #"{"name":"Ann","otp":"s3cret"}"#, running: Bool = true) async {
         let entries = [PrefEntry(key: "accessToken", type: .string, value: "s3cret", editable: true),
                        PrefEntry(key: "blob", type: .data, size: 12, editable: false),
-                       PrefEntry(key: "profile", type: .dict, json: #"{"name":"Ann","otp":"s3cret"}"#, editable: true),
+                       PrefEntry(key: "profile", type: .dict, json: profile, editable: true),
                        PrefEntry(key: "volume", type: .integer, value: volume, editable: true)]
         await script.set("GET /api/prefs/files", [.json(Items(items: [
             PrefFileItem(id: "app:com.example.app.plist", label: "com.example.app.plist"),
             PrefFileItem(id: "group:group.example:shared.plist", label: "group.example · shared.plist")]))])
         await script.set("GET /api/prefs", [.json(Items(items: entries))])
         await script.set("PUT /api/prefs", [.json(Items(items: entries))])
+        await script.set("POST /api/terminate", [.done])
         await script.set("GET /api/simulators/TV-1/status",
                          [.json(AppStatus(booted: true, running: running, pid: nil, probeConnected: running))])
     }
@@ -574,6 +676,46 @@ final class MCPDeviceToolTests: XCTestCase {
         XCTAssertEqual(sent.delete, ["blob"])
         assert(try await text("write_storage", change), has: "Ask the person")
         XCTAssertEqual(MCPTool.logs(context).filter(\.asksFirst).map(\.name), ["write_storage"])
+    }
+
+    func testCodeOutlivesChangesOfOtherKeys() async throws {
+        for (key, isAllowed) in [("profile", true), ("volume", false)] {
+            await setStorage()
+            var change: [String: Any] = ["app": Self.app, "set": ["volume": "7"]]
+            change["code"] = try code(in: try await text("write_storage", change))
+            if key == "volume" { await setStorage(volume: "6") } else { await setStorage(profile: "{}") }
+            assert(try await text("write_storage", change), has: isAllowed ? "Saved" : "from 6 to 7")
+        }
+    }
+
+    func testLongValuesShowWhereTheyDiffer() async throws {
+        let long = String(repeating: "x", count: 900)
+        await setStorage(profile: "{\n  \"a\" : \"\(long)\",\n  \"name\" : \"Ann\"\n}")
+        let ask = try await text("write_storage", ["app": Self.app, "set": ["profile": #"{"a":"\#(long)","name":"Bob"}"#]])
+        assert(ask, has: "Ann", "Bob")
+        XCTAssertLessThan(ask.count, 1_300)
+    }
+
+    func testWriteStorageRefusesBeforeAsking() async throws {
+        await setStorage()
+        for (change, reason) in [(["set": ["volume": "7"], "delete": ["volume"]], "both"),
+                                 (["set": ["volume": "loud"]], "isn't a whole number"),
+                                 (["set": ["blob": "x"]], "can't be edited"),
+                                 (["set": ["profile": "[]"]], "must be a JSON object")] as [([String: Any], String)] {
+            assert(try await refusal("write_storage", change.merging(["app": Self.app]) { $1 }), has: reason)
+        }
+    }
+
+    func testWriteStorageUnderATestOrRecording() async throws {
+        await setStorage()
+        var change: [String: Any] = ["app": Self.app, "set": ["volume": "7"]]
+        change["code"] = try code(in: try await text("write_storage", change))
+        await script.set("POST /api/terminate", [.no(.conflict, Busy.recording)])
+        assert(try await refusal("write_storage", change), has: "recording is running", "stop_recording")
+        await script.set("GET /api/run", [.json(RunNow(run: RunProgress(udid: "TV-1", bundleId: Self.app, queue: ["t"])))])
+        assert(try await refusal("write_storage", change), has: "test is playing", "stop_run")
+        let writes = await asked("PUT /api/prefs").count
+        XCTAssertEqual(writes, 0)
     }
 
     func testWriteStorageWhenNothingRuns() async throws {

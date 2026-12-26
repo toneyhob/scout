@@ -453,6 +453,28 @@ final class LiveRoutesTests: XCTestCase {
         XCTAssertEqual(state, LiveState(status: .idle, reason: "Another app was opened"))
     }
 
+    // MARK: Launch and terminate
+
+    /// Only an AI is refused, by a recording anywhere and by a test on this Simulator.
+    func testAIMayNotTouchAnAppUnderARecordingOrATest() async {
+        let here = RunProgress(udid: udid, bundleId: bundle, queue: ["t"]), there = RunProgress(udid: "SIM-2", bundleId: bundle, queue: ["t"])
+        await expect(.conflict, "Recording in progress — stop recording first") {
+            try checkIdle(.ai, udid: udid, isRecording: true, playing: nil)
+        }
+        await expect(.conflict, "A test is playing — stop it first") {
+            try checkIdle(.ai, udid: udid, isRecording: false, playing: here)
+        }
+        XCTAssertNoThrow(try checkIdle(.ai, udid: udid, isRecording: false, playing: there))
+        XCTAssertNoThrow(try checkIdle(.page, udid: udid, isRecording: true, playing: here))
+    }
+
+    func testFailedCommandSaysWhy() async throws {
+        await expect(.badGateway, "simctl install failed: wrong platform") {
+            try await mapCommandError { throw CommandError(description: "simctl install failed: wrong platform") }
+        }
+        await expect(.conflict, "busy") { try await mapCommandError { throw HTTPError(.conflict, message: "busy") } }
+    }
+
     // MARK: Recording with mocks on
 
     func testRecordStartDecodesKeepMocks() throws {

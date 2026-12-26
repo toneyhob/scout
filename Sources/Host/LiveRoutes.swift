@@ -8,6 +8,25 @@ import UITest
 struct LiveStartRequest: Codable { var udid: String; var bundleId: String; var testId: String?; var firebaseDebug: Bool? }
 struct LivePressRequest: Codable { var key: String }
 
+/// Why nothing may open or close an app now.
+enum Busy {
+    static let recording = "Recording in progress — stop recording first"
+    static let playing = "A test is playing — stop it first"
+}
+
+/// An AI can't see that a person records or that a test plays, so it may not restart or close an app under them.
+/// The page shows both, and may.
+func checkIdle(_ by: ChangeAuthor, udid: String, isRecording: Bool, playing: RunProgress?) throws {
+    guard by == .ai else { return }
+    if isRecording { throw HTTPError(.conflict, message: Busy.recording) }
+    if playing?.udid == udid { throw HTTPError(.conflict, message: Busy.playing) }
+}
+
+/// Maps a command that failed to an answer that says why.
+func mapCommandError<T>(_ body: () async throws -> T) async throws -> T {
+    do { return try await body() } catch let e as CommandError { throw HTTPError(.badGateway, message: e.description) }
+}
+
 /// Maps the session's errors to HTTP answers.
 func mapLiveError<T>(_ body: () async throws -> T) async throws -> T {
     do {
@@ -15,7 +34,7 @@ func mapLiveError<T>(_ body: () async throws -> T) async throws -> T {
     } catch let e as LiveError {
         throw HTTPError(e == .remoteGone ? .badGateway : .conflict, message: e.message)
     } catch RunnerError.busy {
-        throw HTTPError(.conflict, message: "A test is playing — stop it first")
+        throw HTTPError(.conflict, message: Busy.playing)
     } catch is CocoaError {
         throw HTTPError(.badGateway, message: "Couldn't take a screenshot of the Simulator")
     }
@@ -30,8 +49,8 @@ func startLive(_ r: LiveStartRequest, live: LiveSession, store: TestStore, runti
     }
     guard runtime.hasPrefix("tvOS") else { throw HTTPError(.badRequest, message: "The remote works on tvOS only") }
     // Last: opening relaunches the app.
-    if await isRecording() { throw HTTPError(.conflict, message: "Recording in progress — stop recording first") }
-    if await isPlaying() { throw HTTPError(.conflict, message: "A test is playing — stop it first") }
+    if await isRecording() { throw HTTPError(.conflict, message: Busy.recording) }
+    if await isPlaying() { throw HTTPError(.conflict, message: Busy.playing) }
     return try await mapLiveError {
         do {
             try await live.open(udid: r.udid, bundleId: r.bundleId, test: test, firebaseDebug: r.firebaseDebug ?? false)
