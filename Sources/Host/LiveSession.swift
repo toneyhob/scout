@@ -14,7 +14,20 @@ struct LiveState: Codable, Sendable, Equatable, ResponseEncodable {
     var reason: String?
 }
 
-enum LiveError: Error, Equatable { case starting, notOpen, needsOpen, pressing, remoteGone, noMockData }
+enum LiveError: Error, Equatable {
+    case starting, notOpen, needsOpen, pressing, remoteGone, noMockData
+
+    var message: String {
+        switch self {
+        case .starting: return "SCOUT is still opening the app — try again when it is open"
+        case .notOpen: return "No app is open — open one first"
+        case .needsOpen: return "The app is in the state a test left it in — open it again first"
+        case .pressing: return "The last press isn't done yet"
+        case .remoteGone: return LiveSession.noRemote
+        case .noMockData: return Runner.noMockData
+        }
+    }
+}
 
 /// The app's screen as a script or an AI reads it.
 struct LiveScreen: Codable, Sendable, ResponseEncodable {
@@ -66,6 +79,8 @@ actor LiveSession: DriverFactory {
     private var idle: Task<Void, Never>?
     /// A press of this session is not answered yet.
     private var pressing = false
+    /// Keys no driver has answered yet, those of ended sessions too.
+    private var unanswered = 0
     /// The key that this session's driver has not answered yet, and what became of it.
     private var call: Task<Error?, Never>?
     /// A press's wait for its screen; cancelled when the session ends or a replay takes the driver.
@@ -114,7 +129,7 @@ actor LiveSession: DriverFactory {
         if let old {
             let keep = keepOld ? await old.isAlive : false
             if !keep {
-                await discard(old)
+                await discard(old).value
                 remote = nil
             }
         }
@@ -130,11 +145,11 @@ actor LiveSession: DriverFactory {
                 state.status = .failed
                 onChange(state)
             }
-            if let remote { await discard(remote) }
+            if let remote { discard(remote) }
             return
         }
         guard t == token else {
-            if let remote { await discard(remote) }
+            if let remote { discard(remote) }
             return
         }
         driver = remote
@@ -143,10 +158,11 @@ actor LiveSession: DriverFactory {
         restartIdle()
     }
 
-    /// Ends the session at once. The driver has stopped on return, unless a replay still has it or a start is at work:
-    /// those stop it when they are done.
-    func close() async {
-        await end(reason: nil)
+    /// Ends the session at once and returns the driver's stop, which can take half a minute; a start that follows waits
+    /// for it. nil when a replay still has the driver or a start is at work: those stop it when they are done.
+    @discardableResult
+    func close() -> Task<Void, Never>? {
+        end(reason: nil)
     }
 
     /// The open driver when the session is on this app; otherwise a new one, after ending a session on something else.
@@ -167,12 +183,12 @@ actor LiveSession: DriverFactory {
                 if await driver.isAlive { return LentDriver(driver: driver, owner: self, token: t) }
                 if t == token {
                     lent = false
-                    await end(reason: Self.noRemote)
+                    await end(reason: Self.noRemote)?.value
                 } else {
-                    await discard(driver)
+                    await discard(driver).value
                 }
             } else {
-                await end(reason: Self.otherApp)
+                await end(reason: Self.otherApp)?.value
             }
             // A session may have opened during the waits, and it would keep the slot: look again.
             return try await start(udid: udid, bundleId: bundleId)
@@ -181,9 +197,12 @@ actor LiveSession: DriverFactory {
     }
 
     /// The app was opened to record it, with the mocks and video of `testId`, or of no test.
-    func recordingBegan(udid: String, bundleId: String, testId: String?) async {
+    func recordingBegan(udid: String, bundleId: String, testId: String?) {
         guard state.status == .ready else { return }
-        guard isOpen(udid, bundleId) else { return await end(reason: Self.otherApp) }
+        guard isOpen(udid, bundleId) else {
+            end(reason: Self.otherApp)
+            return
+        }
         opened(testId: testId)
         restartIdle()
     }
@@ -206,11 +225,16 @@ actor LiveSession: DriverFactory {
         // A session opened since has a flag of its own.
         defer { if t == token { pressing = false } }
         restartIdle()
-        let steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
-        try checkPressable(t)
-        let call = Task { await send(key, with: driver, t) }
-        self.call = call
-        if let error = await value(of: call) { throw error }
+        let steps: Int?
+        do {
+            unanswered += 1
+            defer { unanswered -= 1 }
+            steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
+            try checkPressable(t)
+            let call = Task { await send(key, with: driver, t) }
+            self.call = call
+            if let error = await value(of: call) { throw error }
+        }
         try checkPressable(t)
         let wait = Task { await settle(udid: udid, bundleId: bundleId, recorded: steps) }
         settling = wait
@@ -220,6 +244,11 @@ actor LiveSession: DriverFactory {
         let screen = try await read(t, udid: udid, bundleId: bundleId, settled: settled)
         try checkPressable(t)
         return screen
+    }
+
+    /// Throws `.pressing` while a key is on its way: it could land in an app that opens now.
+    func checkAnswered() throws {
+        if unanswered > 0 { throw LiveError.pressing }
     }
 
     /// Returns what the press throws; nil when the driver pressed the key. A dead driver has ended the session by then.
@@ -277,8 +306,8 @@ actor LiveSession: DriverFactory {
         s.status = .failed
         s.reason = Self.noRemote
         set(s)
-        // Not waited for: a dead driver can take half a minute to stop, and the caller may be cancelled.
-        if let old { Task { await discard(old) } }
+        // Not waited for: a dead driver can take half a minute to stop.
+        if let old { discard(old) }
     }
 
     private func settings(_ bundleId: String) -> TestSettings {
@@ -335,7 +364,7 @@ actor LiveSession: DriverFactory {
     // MARK: Session
 
     private static let otherApp = "Another app was played or recorded"
-    private static let noRemote = "The remote stopped answering — open the app again"
+    fileprivate static let noRemote = "The remote stopped answering — open the app again"
 
     private func isOpen(_ udid: String, _ bundleId: String) -> Bool {
         state.udid == udid && state.bundleId == bundleId
@@ -354,10 +383,12 @@ actor LiveSession: DriverFactory {
         onChange(s)
     }
 
-    private func end(reason: String?) async {
+    /// Returns the driver's stop; nil when the session had none to stop.
+    @discardableResult
+    private func end(reason: String?) -> Task<Void, Never>? {
         let old = detach()
         set(LiveState(status: .idle, reason: reason))
-        if let old { await discard(old) }
+        return old.map { discard($0) }
     }
 
     /// Makes all work of the session old. Returns the driver, which is now the caller's; nil while a replay has it.
@@ -371,7 +402,7 @@ actor LiveSession: DriverFactory {
     }
 
     fileprivate func returned(_ remote: Remote, token t: Int?) async {
-        guard t == token else { return await discard(remote) }
+        guard t == token else { return await discard(remote).value }
         lent = false
         var s = state
         s.needsOpen = true
@@ -392,10 +423,8 @@ actor LiveSession: DriverFactory {
         let busy = await isBusy()
         // Cancelled: something restarted the timer during the wait.
         guard t == token, !Task.isCancelled else { return }
-        // This task must not cancel itself: the driver's stop waits with sleeps, which end at once in a cancelled task.
-        idle = nil
         if busy || lent || pressing { return restartIdle() }
-        await end(reason: "Closed after 10 minutes without a press")
+        end(reason: "Closed after 10 minutes without a press")
     }
 
     // MARK: Driver
@@ -412,9 +441,14 @@ actor LiveSession: DriverFactory {
         }
     }
 
-    private func discard(_ remote: Remote) async {
-        await remote.stop()
-        freeSlot()
+    /// In a task of its own: the driver's stop waits with sleeps, which end at once in a cancelled task, and a request's
+    /// can be cancelled.
+    @discardableResult
+    private func discard(_ remote: Remote) -> Task<Void, Never> {
+        Task {
+            await remote.stop()
+            freeSlot()
+        }
     }
 
     private func takeSlot() async {

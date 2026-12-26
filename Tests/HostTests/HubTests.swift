@@ -266,6 +266,34 @@ final class HubTests: XCTestCase {
         await hub.removeClient(id)
     }
 
+    func testHubPushesLive() async throws {
+        func json(_ text: String?) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(text).utf8)) as? [String: Any])
+        }
+        let hub = Hub(logPath: nil)
+        let (id, stream) = await hub.addClient()
+        var it = stream.makeAsyncIterator()
+        let snapshot = try json(await it.next())
+        XCTAssertEqual((snapshot["live"] as? [String: Any])?["status"] as? String, "idle")
+        await hub.liveChanged(LiveState(status: .ready, udid: "U", bundleId: "com.example.app", needsOpen: true))
+        let push = try json(await it.next())
+        XCTAssertEqual(push["t"] as? String, "live")
+        let live = try XCTUnwrap(push["live"] as? [String: Any])
+        XCTAssertEqual(live["status"] as? String, "ready")
+        XCTAssertEqual(live["bundleId"] as? String, "com.example.app")
+        XCTAssertEqual(live["needsOpen"] as? Bool, true)
+        await hub.removeClient(id)
+        // A page opened later learns it from its snapshot; other pushes leave it out.
+        let (late, lateStream) = await hub.addClient()
+        var lateIt = lateStream.makeAsyncIterator()
+        let second = try json(await lateIt.next())
+        XCTAssertEqual((second["live"] as? [String: Any])?["status"] as? String, "ready")
+        await hub.runChanged(nil)
+        let run = try json(await lateIt.next())
+        XCTAssertNil(run["live"])
+        await hub.removeClient(late)
+    }
+
     // MARK: player
 
     /// Runs one `playerReading`, answering its command with `samples`.

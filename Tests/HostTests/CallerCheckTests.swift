@@ -17,6 +17,7 @@ final class CallerCheckTests: XCTestCase {
         port = try Self.freePort()
         var opt = ServerOptions()
         opt.port = port
+        opt.version = "1.2.3"
         opt.webDir = web.path
         opt.testRoot = root.appendingPathComponent("tests")
         server = Task { [opt] in try await Server.run(opt) }
@@ -135,12 +136,54 @@ final class CallerCheckTests: XCTestCase {
         for (method, path) in [("GET", "/"), ("GET", "/index.html"), ("GET", "/api/builds"), ("POST", "/api/tests/import"),
                                ("PUT", "/api/prefs"), ("DELETE", "/api/tests/com.example.app/t-00000001"), ("GET", "/api/none"),
                                ("POST", "/api/reports"), ("GET", "/api/reports/rp-000000000000"),
+                               ("GET", "/api/live"), ("POST", "/api/live/start"), ("POST", "/api/live/press"),
+                               ("GET", "/api/live/screen"), ("GET", "/api/live/screenshot"), ("POST", "/api/live/stop"),
                                ("GET", "/player/none/1/master.m3u8")] {
             XCTAssertEqual(try status(method, path, host: own, origin: "https://example.com"), 403, "\(method) \(path)")
             XCTAssertEqual(try status(method, path, host: "example.com:\(port)"), 403, "\(method) \(path)")
         }
         XCTAssertEqual(try status("GET", "/", host: own), 200)
         XCTAssertEqual(try status("GET", "/api/builds", host: own), 200)
+    }
+
+    // MARK: - What the routes answer
+
+    private func call(_ method: String, _ path: String, _ body: String? = nil) async throws -> (status: Int?, json: [String: Any]?) {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/\(path)")!)
+        request.httpMethod = method
+        request.httpBody = body.map { Data($0.utf8) }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode, try? JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testListsRunAndVersion() async throws {
+        for path in ["net", "analytics"] {
+            let page = try await call("GET", "\(path)?udid=SIM-1")
+            XCTAssertEqual(page.status, 200, path)
+            XCTAssertEqual((page.json?["items"] as? [Any])?.count, 0, path)
+            XCTAssertEqual(page.json?["more"] as? Bool, false, path)
+            let noSimulator = try await call("GET", path)
+            XCTAssertEqual(noSimulator.status, 400, path)
+        }
+        let run = try await call("GET", "run")
+        XCTAssertEqual(run.status, 200)
+        XCTAssertTrue(run.json?["run"] is NSNull)
+        let info = try await call("GET", "version")
+        XCTAssertEqual(info.status, 200)
+        XCTAssertEqual(info.json?["name"] as? String, "SCOUT")
+        XCTAssertEqual(info.json?["version"] as? String, "1.2.3")
+    }
+
+    func testLiveRoutesWithNothingOpen() async throws {
+        let state = try await call("GET", "live")
+        XCTAssertEqual(state.status, 200)
+        XCTAssertEqual(state.json?["status"] as? String, "idle")
+        for (method, path, body, status) in [("POST", "live/press", #"{"key":"home"}"#, 400), ("POST", "live/press", #"{"key":"up"}"#, 409),
+                                             ("GET", "live/screen", nil, 409), ("GET", "live/screenshot", nil, 409),
+                                             ("POST", "live/stop", nil, 204)] {
+            let answer = try await call(method, path, body)
+            XCTAssertEqual(answer.status, status, path)
+        }
     }
 
     /// A refused upgrade is answered 400: the WebSocket library drops the status SCOUT refused it with.

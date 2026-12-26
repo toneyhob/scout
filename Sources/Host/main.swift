@@ -40,6 +40,7 @@ func installedShare() -> URL? {
 switch args.first {
 case "run", "serve":
     var opt = ServerOptions()
+    opt.version = version
     let share = installedShare()
     opt.port = Int(option("--port") ?? "") ?? 7420
     opt.webDir = option("--web") ?? share?.appendingPathComponent("web").path ?? opt.webDir

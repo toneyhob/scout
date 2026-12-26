@@ -272,7 +272,7 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(state.status, .ready)
         XCTAssertTrue(state.needsOpen)
 
-        await live.close()
+        await live.close()?.value
         state = await live.state
         XCTAssertEqual(state, LiveState(status: .idle))
         XCTAssertEqual(remotes.drivers[0].stops, 1)
@@ -456,12 +456,54 @@ final class LiveSessionTests: XCTestCase {
     }
 
     func testRecordingAnotherAppEndsSession() async throws {
-        let live = makeLive()
+        let live = makeLive(), remotes = remotes!
         try await open(live)
         await live.recordingBegan(udid: "SIM-2", bundleId: bundle, testId: nil)
         let state = await live.state
         XCTAssertEqual(state, LiveState(status: .idle, reason: otherApp))
-        XCTAssertEqual(remotes.drivers.map(\.stops), [1])
+        try await wait("driver stopped") { remotes.drivers.map(\.stops) == [1] }
+    }
+
+    /// The driver can take half a minute to stop: nobody waits for it but the next start.
+    func testEndingDoesNotWaitForDriver() async throws {
+        let live = makeLive(), remotes = remotes!, udid = udid, bundle = bundle
+        for end in [{ _ = await live.close() }, { await live.recordingBegan(udid: "SIM-2", bundleId: bundle, testId: nil) }]
+            as [@Sendable () async -> Void] {
+            let held = Busy(true), ended = Busy(false)
+            try await open(live)
+            let driver = remotes.drivers.last!
+            driver.set(onStop: { while held.ask() { try? await Task.sleep(for: .milliseconds(1)) } })
+            Task { await end(); ended.set(true) }
+            try await wait("answered") { ended.ask() }
+            let state = await live.state
+            XCTAssertEqual(state.status, .idle)
+            let starts = remotes.starts
+            let next = Task { try await live.start(udid: udid, bundleId: bundle) }
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertEqual(remotes.starts, starts)
+            held.set(false)
+            await (try await next.value).stop()
+            XCTAssertEqual(remotes.starts, starts + 1)
+        }
+        XCTAssertFalse(remotes.overlapped)
+    }
+
+    /// The driver's stop waits with sleeps, which end at once in a cancelled task.
+    func testCancelledCallerDoesNotCancelStop() async throws {
+        let live = makeLive(), cancelled = Busy(false), stopped = Busy(false)
+        let handle = try await live.start(udid: udid, bundleId: bundle)
+        remotes.drivers[0].set(onStop: {
+            try? await Task.sleep(for: .milliseconds(20))
+            cancelled.set(Task.isCancelled)
+            stopped.set(true)
+        })
+        let request = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await handle.stop()
+        }
+        await request.value
+        XCTAssertTrue(stopped.ask())
+        XCTAssertFalse(cancelled.ask())
     }
 
     // MARK: Idle
@@ -704,8 +746,27 @@ final class LiveSessionTests: XCTestCase {
         await handle.stop()
         let state = await live.state
         XCTAssertTrue(state.needsOpen)
-        await live.close()
+        await live.close()?.value
         XCTAssertEqual(driver.stops, 1)
+    }
+
+    /// A press counts from its first wait, before the driver has the key.
+    func testKeyIsPendingFromTheStart() async throws {
+        let recorder = FakeRecorder(steps: nil), asked = Busy(false), held = Busy(true)
+        recorder.onSteps = { n in
+            guard n == 1 else { return }
+            asked.set(true)
+            while held.ask() { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+        let live = makeLive(recorder: recorder)
+        try await openHome(live)
+        try await live.checkAnswered()
+        let press = Task { try await live.press(.down) }
+        try await wait("asked") { asked.ask() }
+        do { try await live.checkAnswered(); XCTFail("expected pressing") } catch LiveError.pressing {}
+        held.set(false)
+        _ = try await press.value
+        try await live.checkAnswered()
     }
 
     func testReplayAfterFailedKeyGetsNewDriver() async throws {

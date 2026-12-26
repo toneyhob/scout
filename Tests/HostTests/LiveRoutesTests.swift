@@ -1,0 +1,236 @@
+import Hummingbird
+import UITest
+import XCTest
+@testable import Host
+
+/// Keeps a fake waiting until the test lets it go on.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _open = false
+    var isOpen: Bool { lock.withLock { _open } }
+    func open() { lock.withLock { _open = true } }
+    func pass() async { while !isOpen { try? await Task.sleep(for: .milliseconds(1)) } }
+}
+
+final class LiveRoutesTests: XCTestCase {
+    private var root: URL!
+    private var store: TestStore!
+    private var remotes: FakeDriverFactory!
+    private var launcher: FakeLauncher!
+    private var signals: FakeSignals!
+    private let udid = "SIM-1", bundle = "com.example.app"
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        store = TestStore(root: root)
+        remotes = FakeDriverFactory(); launcher = FakeLauncher(); signals = FakeSignals()
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeLive() -> LiveSession {
+        LiveSession(drivers: remotes, launcher: launcher, store: store, signals: signals, shots: FakeShots(),
+                    match: RunnerTests.sameBytes, onChange: { _ in })
+    }
+
+    private func start(_ live: LiveSession, testId: String? = nil, runtime: String? = "tvOS 27.0", recording: Bool = false,
+                       playing: Bool = false) async throws -> LiveState {
+        try await startLive(LiveStartRequest(udid: udid, bundleId: bundle, testId: testId), live: live, store: store,
+                            runtime: { _ in runtime }, isRecording: { recording }, isPlaying: { playing })
+    }
+
+    private func wait(_ what: String, line: UInt = #line, until done: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await done()) {
+            guard ContinuousClock.now < deadline else { return XCTFail("never: \(what)", line: line) }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    private func expect<T>(_ status: HTTPResponse.Status, _ message: String, line: UInt = #line,
+                           _ work: () async throws -> T) async {
+        do {
+            _ = try await work()
+            XCTFail("expected \(status.code)", line: line)
+        } catch let e as HTTPError {
+            XCTAssertEqual(e.status, status, line: line)
+            XCTAssertEqual(e.body, message, line: line)
+        } catch { XCTFail("\(error)", line: line) }
+    }
+
+    /// A test that answers `GET example.com/x` from its data, of which it has none yet.
+    private func mockedTest() throws -> UITestCase {
+        var t = try store.create(name: "Home", bundleId: bundle, platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        t.settings = TestSettings(mockEndpoints: ["GET example.com/x"])
+        try store.save(t)
+        return t
+    }
+
+    private func saveAnswer(_ t: UITestCase) throws {
+        let entry = RecordedEntry(id: "d-00000001", step: nil, method: "GET", url: "https://example.com/x", op: nil, vars: nil,
+                                  status: 200, headers: [:], body: "{}", edited: false)
+        try store.saveData(RecordedData(entries: [entry]), bundleId: bundle, testId: t.id)
+    }
+
+    // MARK: Start
+
+    func testStartAnswersStarting() async throws {
+        let live = makeLive(), gate = Gate()
+        launcher.set(onRelaunch: { await gate.pass() })
+        let state = try await start(live)
+        XCTAssertEqual(state, LiveState(status: .starting, udid: udid, bundleId: bundle))
+        await expect(.conflict, "SCOUT is still opening the app — try again when it is open") { try await start(live) }
+        gate.open()
+        try await wait("ready") { await live.state.status == .ready }
+    }
+
+    func testStartRefusedWhileRecordingOrPlaying() async throws {
+        let live = makeLive()
+        await expect(.conflict, "Recording in progress — stop recording first") { try await start(live, recording: true) }
+        await expect(.conflict, "A test is playing — stop it first") { try await start(live, playing: true) }
+        let state = await live.state
+        XCTAssertEqual(state, LiveState(status: .idle))
+        XCTAssertEqual(remotes.starts, 0)
+    }
+
+    func testIOSIsRefused() async throws {
+        let live = makeLive()
+        await expect(.badRequest, "The remote works on tvOS only") { try await start(live, runtime: "iOS 27.0") }
+        await expect(.badRequest, "Couldn't find this Simulator") { try await start(live, runtime: nil) }
+        XCTAssertEqual(remotes.starts, 0)
+    }
+
+    func testStartWithTest() async throws {
+        let live = makeLive(), noData = "No recorded data for the mocked endpoints — record the test again or set them to Real"
+        await expect(.notFound, "Couldn't find this test") { try await start(live, testId: "t-00000001") }
+        let test = try mockedTest()
+        await expect(.conflict, noData) { try await start(live, testId: test.id) }
+        try saveAnswer(test)
+        // A folder in its place: the file can't be written.
+        let served = try XCTUnwrap(try store.writeServed(test))
+        try FileManager.default.removeItem(at: served)
+        try FileManager.default.createDirectory(at: served.appendingPathComponent("x"), withIntermediateDirectories: true)
+        await expect(.internalServerError, "Couldn't write the recorded data") { try await start(live, testId: test.id) }
+        try FileManager.default.removeItem(at: served)
+        let state = try await start(live, testId: test.id)
+        XCTAssertEqual(state.testId, test.id)
+        try await wait("ready") { await live.state.status == .ready }
+        XCTAssertEqual(launcher.launches.first?.dataFile, served)
+    }
+
+    // MARK: Errors
+
+    func testUnknownKeyListsKeys() async throws {
+        let live = makeLive()
+        for key in ["home", "", "UP"] {
+            await expect(.badRequest, "Unknown key — use up, down, left, right, select, menu or playPause") {
+                try await pressLive(key, live: live)
+            }
+        }
+        for key in ["up", "down", "left", "right", "select", "menu", "playPause"] {
+            await expect(.conflict, "No app is open — open one first") { try await pressLive(key, live: live) }
+        }
+    }
+
+    func testErrorsMapToStatusAndText() async throws {
+        let cases: [(Error, HTTPResponse.Status, String)] = [
+            (LiveError.starting, .conflict, "SCOUT is still opening the app — try again when it is open"),
+            (LiveError.notOpen, .conflict, "No app is open — open one first"),
+            (LiveError.needsOpen, .conflict, "The app is in the state a test left it in — open it again first"),
+            (LiveError.pressing, .conflict, "The last press isn't done yet"),
+            (LiveError.remoteGone, .badGateway, "The remote stopped answering — open the app again"),
+            (LiveError.noMockData, .conflict, "No recorded data for the mocked endpoints — record the test again or set them to Real"),
+            (RunnerError.busy, .conflict, "A test is playing — stop it first"),
+            (CocoaError(.fileReadCorruptFile), .badGateway, "Couldn't take a screenshot of the Simulator"),
+        ]
+        for (error, status, text) in cases {
+            await expect(status, text) { try await mapLiveError { throw error } }
+        }
+        do { try await mapLiveError { throw CancellationError() }; XCTFail("expected cancellation") } catch is CancellationError {}
+    }
+
+    /// What the press answers is what the session says.
+    func testRemoteGoneSaysTheSessionsReason() async throws {
+        let live = makeLive()
+        _ = try await start(live)
+        try await wait("ready") { await live.state.status == .ready }
+        remotes.driver.set(onPress: { throw DriverError.noReply })
+        await expect(.badGateway, "The remote stopped answering — open the app again") { try await pressLive("up", live: live) }
+        let state = await live.state
+        XCTAssertEqual(state.reason, "The remote stopped answering — open the app again")
+    }
+
+    func testScreenshotThatCannotBeRead() async throws {
+        let live = makeLive()
+        await expect(.conflict, "No app is open — open one first") { try await liveScreenshot(live) }
+        _ = try await start(live)
+        try await wait("ready") { await live.state.status == .ready }
+        await expect(.badGateway, "Couldn't take a screenshot of the Simulator") { try await liveScreenshot(live) }
+    }
+
+    // MARK: Beside replays, recordings and launches
+
+    func testRunAndRecordRefusedWhileStarting() async throws {
+        let live = makeLive(), gate = Gate(), text = "SCOUT is still opening the app — try again when it is open"
+        try await checkNotOpening(live)
+        launcher.set(onRelaunch: { await gate.pass() })
+        _ = try await start(live)
+        await expect(.conflict, text) { try await checkNotOpening(live) }
+        // A replay that got past the check says the same in its result.
+        XCTAssertEqual(Runner.driverStartMessage(LiveError.starting), text)
+        gate.open()
+        try await wait("ready") { await live.state.status == .ready }
+        try await checkNotOpening(live)
+    }
+
+    func testRecordAndLaunchRefusedWhileKeyIsUnanswered() async throws {
+        let live = makeLive(), gate = Gate(), driver = remotes.driver
+        _ = try await start(live)
+        try await wait("ready") { await live.state.status == .ready }
+        driver.set(onPress: { await gate.pass() })
+        signals.set(inFlight: 1)
+        let press = Task { try await live.press(.down) }
+        try await wait("pressed") { driver.keys == [.down] }
+        await expect(.conflict, "The last press isn't done yet") { try await checkNoKeyPending(live) }
+        // Answered, though the screen has not settled.
+        gate.open()
+        try await wait("answered") { (try? await checkNoKeyPending(live)) != nil }
+        await expect(.conflict, "The last press isn't done yet") { try await pressLive("up", live: live) }
+        await live.close()
+        _ = try? await press.value
+    }
+
+    // MARK: Recording with mocks on
+
+    func testRecordStartDecodesKeepMocks() throws {
+        func decode(_ more: String) throws -> RecordStartRequest {
+            try JSONDecoder().decode(RecordStartRequest.self,
+                                     from: Data(#"{"udid":"U","bundleId":"com.example.app","testId":"t-00000001"\#(more)}"#.utf8))
+        }
+        XCTAssertFalse(try decode("").keepMocks ?? false)
+        XCTAssertFalse(try decode(#","keepMocks":false"#).keepMocks ?? false)
+        XCTAssertTrue(try decode(#","keepMocks":true"#).keepMocks ?? false)
+    }
+
+    func testRecordingWithMocksLaunchesOnTheTestsData() async throws {
+        let test = try mockedTest()
+        await expect(.conflict, "No recorded data for the mocked endpoints — record the test again or set them to Real") {
+            try keptMocks(test, store: store)
+        }
+        try saveAnswer(test)
+        let file = try XCTUnwrap(try keptMocks(test, store: store))
+        let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: test.id, keepMocks: true)
+        let player = PlayerSettings(video: .scout)
+        let launch = LaunchRequest(recording: request, player: player, dataFile: file)
+        XCTAssertEqual(launch.dataFile, file.path)
+        XCTAssertEqual(launch.player, player)
+        XCTAssertEqual(launch.recordBodies, true)
+        XCTAssertNil(LaunchRequest(recording: request, player: nil).dataFile)
+
+        var plain = test
+        plain.settings = nil
+        XCTAssertNil(try keptMocks(plain, store: store))
+    }
+}

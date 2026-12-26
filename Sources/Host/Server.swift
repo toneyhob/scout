@@ -6,6 +6,8 @@ import UITest
 
 struct ServerOptions {
     var port: Int = 7420
+    /// Given by main.swift, whose globals exist only when it runs: never in a test.
+    var version = "0"
     var webDir: String = "web/dist"
     /// Holds tvos/ScoutProbe.dylib and ios/ScoutProbe.dylib (scripts/build-probe.sh).
     var probeDir: String = "build"
@@ -75,9 +77,9 @@ struct LaunchRequest: Decodable {
 }
 
 extension LaunchRequest {
-    init(recording r: RecordStartRequest, player: PlayerSettings?) {
+    init(recording r: RecordStartRequest, player: PlayerSettings?, dataFile: URL? = nil) {
         self.init(udid: r.udid, bundleId: r.bundleId, appPath: nil, clear: false, firebaseDebug: r.firebaseDebug ?? false,
-                  recordBodies: true, player: player, readPlayer: true)
+                  recordBodies: true, dataFile: dataFile?.path, player: player, readPlayer: true)
     }
 }
 
@@ -102,6 +104,8 @@ struct RecordStartRequest: Decodable {
     var udid: String; var bundleId: String; var testId: String; var firebaseDebug: Bool?
     /// Re-record: play the test up to this step, then record from there.
     var fromStepId: String?
+    /// The endpoints the test mocks keep answering from its data.
+    var keepMocks: Bool?
 }
 struct LeadFailedAnswer: ResponseEncodable {
     var leadFailed: String
@@ -414,6 +418,7 @@ struct LauncherRelauncher: AppRelauncher {
 /// `/ws/probe` for Probes inside apps, `/ws/driver` for the XCUITest runner and `/ws/ui` for browsers.
 enum Server {
     static func run(_ opt: ServerOptions) async throws {
+        let version = opt.version
         let hub = Hub(logPath: opt.logPath)
         let firebaseLog = FirebaseLog(hub: hub)
         let probeDir = URL(fileURLWithPath: opt.probeDir).standardizedFileURL
@@ -440,7 +445,6 @@ enum Server {
             builder: DriverBuilder(sourceDir: URL(fileURLWithPath: opt.driverDir).standardizedFileURL,
                                    cacheRoot: opt.driverCache, developerDir: "", runner: SystemCommandRunner()),
             spawner: XcodebuildSpawner(), port: opt.port)
-        let drivers = SimulatorDriverFactory(driver: driver)
         // Like recording changes, run progress reaches the Hub through one stream to keep its order.
         let (runChanges, runSink) = AsyncStream<RunProgress?>.makeStream()
         let pass = ScreenPass(store: store, onRun: { run in await hub.runScreens(run) })
@@ -448,16 +452,26 @@ enum Server {
             await hub.playerAnswer(udid: udid, name: name, status: status, other: other, ts: Date().timeIntervalSince1970)
         })
         let preferences = Preferences()
+        let launcher = LauncherRelauncher(hub: hub, launch: { r in
+            try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
+                                      playerServer: playerServer)
+        })
         let runner = Runner(
-            store: store, signals: hub,
-            launcher: LauncherRelauncher(hub: hub, launch: { r in
-                try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
-                                          playerServer: playerServer)
-            }),
-            shots: SnapshotScreenshotter(),
+            store: store, signals: hub, launcher: launcher, shots: SnapshotScreenshotter(),
             screens: { runs in for r in runs { _ = await pass.compare(r) } })
         let runPump = Task { for await p in runChanges { await hub.runChanged(p) } }
         defer { runPump.cancel() }
+        let (liveChanges, liveSink) = AsyncStream<LiveState>.makeStream()
+        // Replays get their driver from it: the open one, or one of their own.
+        let live = LiveSession(drivers: SimulatorDriverFactory(driver: driver), launcher: launcher, store: store, signals: hub,
+                               shots: SnapshotScreenshotter(), recorder: recorder,
+                               isBusy: {
+                                   if await recorder.state != nil { return true }
+                                   return await runner.progress != nil
+                               },
+                               onChange: { liveSink.yield($0) })
+        let livePump = Task { for await s in liveChanges { await hub.liveChanged(s) } }
+        defer { livePump.cancel() }
         /// True when the test is in the running queue.
         @Sendable func isQueued(bundleId: String, id: String) async -> Bool {
             guard let p = await runner.progress else { return false }
@@ -574,8 +588,11 @@ enum Server {
         }
         api.post("launch") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
-            return try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
-                                             playerServer: playerServer)
+            try await checkNoKeyPending(live)
+            let launched = try await Launcher.launch(r, hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port,
+                                                     playerServer: playerServer)
+            await live.appLaunched(udid: r.udid, bundleId: launched.bundleId)
+            return launched
         }
         api.post("terminate") { req, ctx in
             let r = try await req.decode(as: LaunchRequest.self, context: ctx)
@@ -741,6 +758,7 @@ enum Server {
             if await runner.progress != nil {
                 throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
+            let keepMocks = r.keepMocks ?? false
             if let fromStepId = r.fromStepId {
                 if await recorder.state != nil { throw HTTPError(.conflict, message: "Already recording") }
                 let test = try await mapTestError { try store.load(bundleId: r.bundleId, id: r.testId) }
@@ -751,10 +769,12 @@ enum Server {
                     throw HTTPError(.badRequest, message: "Couldn't find this Simulator")
                 }
                 let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+                try await checkNotOpening(live)
+                try await checkNoKeyPending(live)
                 let lead = try await mapRunError {
                     try await runner.lead(test: test, steps: k, udid: r.udid, device: sim.name,
                                           osVersion: parts.count > 1 ? parts[1] : "",
-                                          firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
+                                          firebaseDebug: r.firebaseDebug ?? false, drivers: live,
                                           onProgress: { runSink.yield($0) })
                 }
                 if lead.status == .stopped { return Response(status: .noContent) }
@@ -767,8 +787,10 @@ enum Server {
                 try await mapTestError {
                     try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep,
                                                 openingScreen: launchStart != nil, launchStart: launchStart,
-                                                launchSettledAt: launchStart != nil ? lead.launch?.settledAt : nil)
+                                                launchSettledAt: launchStart != nil ? lead.launch?.settledAt : nil,
+                                                keepMocks: keepMocks)
                 }
+                await live.recordingBegan(udid: r.udid, bundleId: r.bundleId, testId: keepMocks ? r.testId : nil)
                 guard let answer = LeadFailedAnswer(lead: lead, keep: keep) else { return Response(status: .noContent) }
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"
@@ -777,11 +799,15 @@ enum Server {
             }
             do {
                 try await mapTestError {
-                    _ = try store.load(bundleId: r.bundleId, id: r.testId)
-                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId) { player in
+                    let test = try store.load(bundleId: r.bundleId, id: r.testId)
+                    try await checkNotOpening(live)
+                    try await checkNoKeyPending(live)
+                    if keepMocks, await recorder.state != nil { throw RecorderError.alreadyRecording }
+                    let dataFile = keepMocks ? try keptMocks(test, store: store) : nil
+                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keepMocks: keepMocks) { player in
                         do {
                             _ = try await Launcher.launch(
-                                LaunchRequest(recording: r, player: player),
+                                LaunchRequest(recording: r, player: player, dataFile: dataFile),
                                 hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port, playerServer: playerServer)
                         } catch { throw LaunchFailed(underlying: error) }
                     }
@@ -791,6 +817,7 @@ enum Server {
                 throw HTTPError(.badGateway, message: "Couldn't open the app — check that it's installed in the Simulator"
                                 + (detail.isEmpty ? "" : ": \(detail)"))
             }
+            await live.recordingBegan(udid: r.udid, bundleId: r.bundleId, testId: keepMocks ? r.testId : nil)
             return Response(status: .noContent)
         }
         api.post("record/stop") { req, _ in
@@ -813,10 +840,11 @@ enum Server {
             }
             // "tvOS 27.0" → "27.0"
             let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
+            try await checkNotOpening(live)
             try await mapRunError {
                 try await runner.start(udid: r.udid, bundleId: r.bundleId, tests: tests, device: sim.name,
                                        osVersion: parts.count > 1 ? parts[1] : "",
-                                       firebaseDebug: r.firebaseDebug ?? false, drivers: drivers,
+                                       firebaseDebug: r.firebaseDebug ?? false, drivers: live,
                                        onProgress: { runSink.yield($0) })
             }
             return HTTPResponse.Status.noContent
@@ -875,6 +903,26 @@ enum Server {
             let runId = try ctx.parameters.require("runId")
             return try await compareScreens(store: store, pass: pass, queued: await isQueued(bundleId: bundleId, id: id),
                                             bundleId: bundleId, testId: id, runId: runId)
+        }
+
+        // MARK: Live control
+        api.get("live") { _, _ in await live.state }
+        api.post("live/start") { req, ctx in
+            let r = try await req.decode(as: LiveStartRequest.self, context: ctx)
+            let state = try await startLive(r, live: live, store: store,
+                                            runtime: { udid in try await Simctl.devices().first { $0.udid == udid }?.runtime },
+                                            isRecording: { await recorder.state != nil },
+                                            isPlaying: { await runner.progress != nil })
+            return EditedResponse(status: .accepted, response: state)
+        }
+        api.post("live/press") { req, ctx in
+            try await pressLive(try await req.decode(as: LivePressRequest.self, context: ctx).key, live: live)
+        }
+        api.get("live/screen") { _, _ in try await mapLiveError { try await live.screen() } }
+        api.get("live/screenshot") { _, _ in try await liveScreenshot(live) }
+        api.post("live/stop") { _, _ in
+            await live.close()
+            return HTTPResponse.Status.noContent
         }
 
         // MARK: Reports

@@ -42,8 +42,9 @@ struct UIEvent: Encodable {
     var recording: RecordingState? = nil
     var run: RunProgress? = nil
     var screens: ScreenPush? = nil
+    var live: LiveState? = nil
 
-    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording, run, screens }
+    private enum CodingKeys: String, CodingKey { case t, rows, probes, udid, events, states, recording, run, screens, live }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -58,6 +59,7 @@ struct UIEvent: Encodable {
         // So is an ended run queue.
         if t == "run" || t == "snapshot" { try c.encode(run, forKey: .run) }
         if t == "runScreens" { try c.encode(screens, forKey: .screens) }
+        try c.encodeIfPresent(live, forKey: .live)
     }
 }
 
@@ -86,6 +88,7 @@ actor Hub {
     private var recorder: Recorder?
     private var recording: RecordingState?
     private var run: RunProgress?
+    private var live = LiveState(status: .idle)
     /// Requests that started but have no response yet, by connection and reqId.
     private var inFlightByConn: [Int: [String: (udid: String, url: String, host: String, path: String)]] = [:]
     private var lastFocus: [String: Double] = [:]
@@ -154,6 +157,11 @@ actor Hub {
     func runChanged(_ p: RunProgress?) {
         run = p
         broadcast(UIEvent(t: "run", run: p))
+    }
+
+    func liveChanged(_ s: LiveState) {
+        live = s
+        broadcast(UIEvent(t: "live", live: s))
     }
 
     func probeDisconnected(_ conn: Int) {
@@ -512,7 +520,7 @@ actor Hub {
         clients[id] = cont
         cont.yield(encode(UIEvent(t: "snapshot", rows: store.rows, probes: Array(probes.values),
                                   events: ana.events, states: Array(ana.states.values),
-                                  recording: recording, run: run)))
+                                  recording: recording, run: run, live: live)))
         return (id, stream)
     }
 

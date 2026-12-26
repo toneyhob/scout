@@ -331,12 +331,11 @@ actor Runner {
             do {
                 dataFile = try store.writeServed(test)
             } catch {
-                return finish(&run, .error, error: "Couldn't write the recorded data", save: save, onUpdate: onUpdate)
+                return finish(&run, .error, error: Self.dataNotWritten, save: save, onUpdate: onUpdate)
             }
             // Playing on the real API while endpoints are set to mock would hide that the data is gone.
             guard dataFile != nil else {
-                return finish(&run, .error, error: "No recorded data for the mocked endpoints — record the test again or set them to Real",
-                              save: save, onUpdate: onUpdate)
+                return finish(&run, .error, error: Self.noMockData, save: save, onUpdate: onUpdate)
             }
         }
         let baseline = store.apiBaseline(test)
@@ -918,6 +917,9 @@ actor Runner {
         return run
     }
 
+    static let dataNotWritten = "Couldn't write the recorded data"
+    static let noMockData = "No recorded data for the mocked endpoints — record the test again or set them to Real"
+
     static func launchMessage(_ error: Error) -> String {
         switch error {
         case RunnerError.appDidNotConnect: return "The app didn't connect in time"
@@ -932,6 +934,7 @@ actor Runner {
         switch error {
         case let e as DriverError: return e.message
         case RunnerError.appNotInstalled: return "Couldn't find this app in the Simulator — install the app first"
+        case let e as LiveError: return e.message
         case RunnerError.bootFailed(let detail): return "Couldn't boot the Simulator: \(detail)"
         default: return "Couldn't start the driver: \(String(describing: error))"
         }
