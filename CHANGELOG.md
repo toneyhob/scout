@@ -9,9 +9,9 @@ All notable changes to SCOUT, newest first.
 - A test exported with changes needs this version or later to import
 - UI Tests: a script or an AI on this Mac can open a tvOS app through SCOUT, read its screen as text, press the remote's buttons and record tests, with recorded answers kept on if wanted. The page says when that happens and has a Stop button. The app stays under control until it is stopped, or for 10 minutes without a press
 - While an app is open this way, playing and recording its tests start sooner: they use the remote that is already connected
-- `scout mcp` lets an AI app such as Claude Code or Codex use SCOUT: open an app, read the screen, press the remote, read requests, events and storage, record, edit and play tests, and make reports. It starts SCOUT if it isn't running. [MCP.md](MCP.md) says how to connect it and lists its 34 tools
+- `scout mcp` lets an AI app such as Claude Code or Codex use SCOUT: open an app, read the screen, press the remote, read requests, events and storage, record, edit and play tests, and make reports. It starts SCOUT if it isn't running. [MCP.md](MCP.md) says how to connect it and lists its 35 tools
 - What an AI reads through `scout mcp` goes to its provider. Values whose name contains token, password, secret, session, auth, cookie, otp or api key are shown as `[masked]`; secrets under other names, in running text or on the screen can still show
-- `scout mcp` tells an AI to ask you before it deletes a test, a step or a check, records over steps or over the answers from the app's start, replaces a test by an import, accepts screens, or changes stored values. Other changes, such as edited answers and a test's settings, name and video, happen at once
+- `scout mcp` tells an AI to ask you before it deletes a test, a step, a check or a recorded answer, records over steps or over the answers from the app's start, replaces a test by an import, accepts screens, or changes stored values. Other changes, such as edited answers and a test's settings, name and video, happen at once
 
 ## 0.5.0
 

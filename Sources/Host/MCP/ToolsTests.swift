@@ -8,6 +8,8 @@ extension MCPField {
     static let ofApp = MCPField(name: "app", type: .string, description: """
         The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
         """)
+    static let firebaseDebug = MCPField(name: "firebase_debug", type: .bool,
+                                        description: "Also log Firebase's automatic events, such as session_start.")
     static let code = MCPField(name: "code", type: .string, description: "The code of the first call, once the person agreed.")
 }
 
@@ -29,6 +31,7 @@ private let settingLists = [
 ]
 private let settingFields = settingNumbers.map { MCPField(name: $0.0, type: .number, description: $0.1) }
     + settingLists.map { MCPField(name: $0.0, type: .strings, description: $0.1) }
+    + [MCPField(name: "background", type: .any, description: "by endpoint: true, false or null")]
 
 extension MCPTool {
     static func tests(_ c: ToolContext) -> [MCPTool] {
@@ -65,7 +68,7 @@ extension MCPTool {
                     .simulator,
                     MCPField(name: "keep_mocks", type: .bool,
                              description: "With `test`: its mocked answers stay and are used while recording. Otherwise they are recorded afresh."),
-                    code,
+                    .firebaseDebug, code,
                 ], asksFirst: true) { args, call in
                 try await c.startRecording(args, call)
             },
@@ -83,7 +86,10 @@ extension MCPTool {
                     MCPField(name: "delete_step", type: .integer, description: "Delete this step, from 1. Those after it move up."),
                     MCPField(name: "settings", type: .any, description: "An object with only the settings to change. Numbers: "
                         + settingNumbers.map { "\($0.0) (\($0.1))" }.joined(separator: ", ") + ". Lists of strings, each replaced whole: "
-                        + settingLists.map { "\($0.0) (\($0.1))" }.joined(separator: ", ") + "."),
+                        + settingLists.map { "\($0.0) (\($0.1))" }.joined(separator: ", ")
+                        + ". background: an object like {\"/home\": true} of endpoints, named as for mock_response; those not in it stay. "
+                        + "Checks of the kind apiMatchesRecording leave out an endpoint that is true and look at one that is false; "
+                        + "null goes back to SCOUT's automatic rule."),
                     app, code,
                 ], asksFirst: true) { args, _ in
                 MCPResult(text: try await c.edits.run { try await c.editTest(args) })
@@ -304,7 +310,7 @@ extension ToolContext {
     }
 
     /// What a confirmation needs of the recorded answers. The list tells no body, so an edited one's is read; only its hash stays.
-    private func state(of answers: [DataEntrySummary]?, _ t: SavedTest) async throws -> String {
+    func state(of answers: [DataEntrySummary]?, _ t: SavedTest) async throws -> String {
         var state = try canonical(answers)
         for e in answers ?? [] where e.edited {
             let body = try await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self).body
@@ -434,7 +440,7 @@ extension ToolContext {
         try refuseMasked([name].compactMap { $0 } + settingLists.flatMap { (try? given?.strings($0.0)) ?? [] })
 
         var t = try await test(args)
-        let old = t
+        let old = t, background = try await backgroundChoices(given, of: old)
         if let name, name != old.test.name { t.json["name"] = name; changes.append("name to “\(name)”") }
         if let given {
             try t.change { s in
@@ -449,6 +455,12 @@ extension ToolContext {
                     guard kept != s[key] as? [String] ?? [] else { continue }
                     changes.append("\(key) to " + (kept.isEmpty ? "nothing" : kept.map(Masking.body).joined(separator: " ")))
                     s[key] = kept
+                }
+                var chosen = s["backgroundOverrides"] as? [String: Any] ?? [:]
+                for (endpoint, isOn) in background where chosen[endpoint.key] as? Bool != isOn {
+                    changes.append("\(endpoint.name) to " + (isOn.map { $0 ? "background" : "not background" } ?? "the automatic rule for background"))
+                    chosen[endpoint.key] = isOn
+                    s["backgroundOverrides"] = chosen
                 }
             }
         }
@@ -657,7 +669,7 @@ extension ToolContext {
                 """, code: try? args.string("code")) { return MCPResult(text: ask) }
         }
         let fromStep = from.flatMap { old?.test.steps[$0 - 1].id }
-        let title = oneLine(old?.test.name ?? name!)
+        let title = oneLine(old?.test.name ?? name!), firebaseDebug = try? args.bool("firebase_debug")
         try await opening.begin(app, "\(app) on \(sim.label) to record “\(title)”", hasRemote: true) { [self] in
             do {
                 let live = try await scout.get("/api/live", as: LiveState.self)
@@ -672,7 +684,8 @@ extension ToolContext {
                 let id = made?.id ?? old!.test.id, steps = old?.test.steps.map(\.id) ?? []
                 await opening.records(.init(test: id, steps: steps, isNew: made != nil))
                 let notes: String
-                do { notes = try await record(app, sim, id, title, steps: steps, from: from, fromStep: fromStep, keepMocks: keepMocks) } catch {
+                do { notes = try await record(app, sim, id, title, steps: steps, from: from, fromStep: fromStep, keepMocks: keepMocks,
+                                              firebaseDebug: firebaseDebug) } catch {
                     if made != nil {
                         // In a task of its own, as this one may be cancelled.
                         await Task { [scout] in _ = try? await scout.data("DELETE", "/api/tests/\(app)/\(id)") }.value
@@ -688,10 +701,10 @@ extension ToolContext {
 
     /// Starts SCOUT's recording and returns how it began.
     private func record(_ app: String, _ sim: Simulator, _ id: String, _ title: String, steps: [String], from: Int?,
-                        fromStep: String?, keepMocks: Bool) async throws -> String {
-        struct Start: Encodable { var udid, bundleId, testId: String; var fromStepId: String?; var keepMocks: Bool }
+                        fromStep: String?, keepMocks: Bool, firebaseDebug: Bool?) async throws -> String {
+        struct Start: Encodable { var udid, bundleId, testId: String; var fromStepId: String?; var keepMocks: Bool; var firebaseDebug: Bool? }
         struct LeadFailed: Decodable { var leadFailed: String; var from: Int }
-        let start = Start(udid: sim.udid, bundleId: app, testId: id, fromStepId: fromStep, keepMocks: keepMocks)
+        let start = Start(udid: sim.udid, bundleId: app, testId: id, fromStepId: fromStep, keepMocks: keepMocks, firebaseDebug: firebaseDebug)
         let answer = try await scout.data("POST", "/api/record/start", body: try JSONEncoder().encode(start))
         guard let from else { return ", from the app's start." }
         if let failed = try? JSONDecoder().decode(LeadFailed.self, from: answer) {

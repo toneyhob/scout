@@ -109,7 +109,7 @@ enum MCPDocs {
 
         The AI is told to ask you before it:
 
-        - deletes a test, a step or a check
+        - deletes a test, a step, a check or a recorded answer
         - records over steps of a test, or over the answers that the app got while it opened
         - replaces a test by one from a file
         - accepts screens as the new baseline
@@ -143,9 +143,8 @@ enum MCPDocs {
         - **DRM video is black** in the Simulator, so also in screenshots.
         - **A test that is open on the page.** If a test is open on the page while an AI changes it, open it again before you edit it there, \
         or the AI's changes are lost.
-        - **Only on the page:** pictures of recorded steps, played steps and baselines, and the marks of what changed in them; Firebase's \
-        automatic events while recording and playing; deleting a single recorded answer; and choosing which requests count as background. A \
-        report also holds the pictures of played steps, with the marks.
+        - **Only on the page:** pictures of recorded steps, played steps and baselines, and the marks of what changed in them. A report also \
+        holds the pictures of played steps, with the marks.
 
         ## Privacy
 

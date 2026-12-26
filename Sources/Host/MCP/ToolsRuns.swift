@@ -66,6 +66,7 @@ extension MCPTool {
                         """),
                     .simulator,
                     MCPField(name: "wait", type: .bool, description: "false answers as soon as they started. true if left out."),
+                    .firebaseDebug,
                 ]) { args, call in
                 MCPResult(text: try await c.runTests(args, call))
             },
@@ -351,9 +352,10 @@ private extension ToolContext {
         let (app, tests) = try await testsToPlay(args)
         let sim = try await scout.simulator(try? args.string("simulator"))
         guard sim.isTV else { throw MCPToolError(message: "Playing tests works on tvOS only, and \(sim.label) isn't") }
-        struct Start: Encodable { var udid, bundleId: String; var testIds: [String] }
+        struct Start: Encodable { var udid, bundleId: String; var testIds: [String]; var firebaseDebug: Bool? }
+        let start = Start(udid: sim.udid, bundleId: app, testIds: tests.map(\.id), firebaseDebug: try? args.bool("firebase_debug"))
         let since = Date().timeIntervalSince1970
-        do { try await scout.post("/api/run/start", Start(udid: sim.udid, bundleId: app, testIds: tests.map(\.id))) } catch {
+        do { try await scout.post("/api/run/start", start) } catch {
             guard (error as? MCPToolError)?.message != "Already playing a test" else {
                 throw MCPToolError(message: "Tests are playing already — get_run shows them and can wait, stop_run stops them")
             }

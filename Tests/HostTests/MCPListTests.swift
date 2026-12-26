@@ -6,14 +6,14 @@ final class MCPListTests: XCTestCase {
     private let tools = MCPTool.all(ToolContext(scout: ScoutClient(port: 7420, version: "1.2.3")))
     private let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    func testThirtyFourTools() {
-        XCTAssertEqual(tools.count, 34)
+    func testThirtyFiveTools() {
+        XCTAssertEqual(tools.count, 35)
         XCTAssertEqual(Set(tools.map(\.name)), [
             "list_simulators", "list_apps", "open_app", "close_app", "get_screen", "screenshot", "press", "list_tests", "get_test",
             "start_recording", "stop_recording", "edit_test", "add_check", "remove_check", "list_responses", "mock_response",
             "set_video", "duplicate_test", "delete_test", "run_tests", "stop_run", "get_run", "accept_screens", "compare_screens",
             "make_report", "list_requests", "get_request", "export_har", "list_events", "clear_log", "read_storage",
-            "write_storage", "export_test", "import_test",
+            "write_storage", "export_test", "import_test", "delete_response",
         ])
     }
 
@@ -46,7 +46,8 @@ final class MCPListTests: XCTestCase {
     }
 
     func testAskFirstToolsAreMarked() {
-        let asking: Set = ["delete_test", "edit_test", "remove_check", "import_test", "accept_screens", "write_storage", "start_recording"]
+        let asking: Set = ["delete_test", "edit_test", "remove_check", "import_test", "accept_screens", "write_storage", "start_recording",
+                           "delete_response"]
         XCTAssertEqual(Set(tools.filter { ($0.listed["annotations"] as? [String: Bool])?["destructiveHint"] == true }.map(\.name)), asking)
         XCTAssertEqual(Set(tools.filter { $0.input.contains { $0.name == "code" } }.map(\.name)), asking)
         XCTAssertEqual(tools.filter { $0.readOnly && $0.asksFirst }.map(\.name), [])

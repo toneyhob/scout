@@ -8,7 +8,9 @@ extension MCPTool {
         return [
             MCPTool(name: "list_responses", title: "List recorded answers", group: group, description: """
                 Lists the API answers a test recorded, by endpoint: whether the endpoint is mocked or uses the real API, and each \
-                answer's id, step and status, and whether it was edited. With `entry`, answers one body. Read it before mock_response.
+                answer's id, step and status, and whether it was edited. Also whether the endpoint counts as background, which \
+                apiMatchesRecording leaves out, by SCOUT's automatic rule or as chosen with edit_test. With `entry`, answers one \
+                body. Read it before mock_response.
                 """, input: [
                     .test, MCPField(name: "endpoint", type: .string, description: "Only endpoints with this text in them, such as /home."),
                     MCPField(name: "entry", type: .string, description: "Show the body of the answer with this id."),
@@ -43,12 +45,22 @@ extension MCPTool {
                 ]) { args, _ in
                 MCPResult(text: try await c.edits.run { try await c.mockResponse(args) })
             },
+            MCPTool(name: "delete_response", title: "Delete a recorded answer", group: group, description: """
+                Deletes one recorded answer of a test, for good. The first call changes nothing: it answers which one it is, what the \
+                test then plays with, and a code to use once a person agrees. To use the real API again, mock_response with `real` is \
+                enough and keeps the answers.
+                """, input: [
+                    .test, MCPField(name: "entry", type: .string, description: "The answer's id, from list_responses.", required: true),
+                    .ofApp, .code,
+                ], asksFirst: true) { args, _ in
+                MCPResult(text: try await c.edits.run { try await c.deleteResponse(args) })
+            },
         ]
     }
 }
 
 /// The recorded answers of one endpoint.
-private struct RecordedEndpoint {
+struct RecordedEndpoint {
     /// `Endpoint.key`
     var key: String
     var entries: [DataEntrySummary]
@@ -140,9 +152,39 @@ private extension UITestCase {
     func label(_ e: DataEntrySummary) -> String { "\(e.id) (\(place(e.step)))" }
 }
 
+extension ToolContext {
+    /// What `settings.background` of edit_test chooses; nil is the automatic rule.
+    func backgroundChoices(_ settings: MCPArguments?, of t: SavedTest) async throws -> [(endpoint: RecordedEndpoint, isOn: Bool?)] {
+        guard let settings, settings.has("background") else { return [] }
+        guard case .object(let given) = try settings.any("background") else {
+            throw MCPToolError(message: "`settings.background` must be an object of endpoints, like {\"/home\": true}")
+        }
+        // Also one whose answers are gone.
+        let all = try await recordedEndpoints(t, and: (t.test.settings?.backgroundOverrides ?? [:]).keys.sorted())
+        guard !all.isEmpty else { throw MCPToolError(message: noAnswers(t)) }
+        var choices: [(endpoint: RecordedEndpoint, isOn: Bool?)] = []
+        for (wanted, value) in given.sorted(by: { $0.key < $1.key }) {
+            let isOn: Bool?
+            switch value {
+            case .bool(let b): isOn = b
+            case .null: isOn = nil
+            default: throw MCPToolError(message: "`settings.background`: “\(wanted)” must be true, false or null")
+            }
+            let endpoint = try endpoint(wanted, in: all, of: t)
+            guard !choices.contains(where: { $0.endpoint.key == endpoint.key }) else {
+                throw MCPToolError(message: "`settings.background` names \(endpoint.name) twice")
+            }
+            choices.append((endpoint, isOn))
+        }
+        return choices
+    }
+}
+
 private extension ToolContext {
-    func recordedEndpoints(_ t: SavedTest) async throws -> [RecordedEndpoint] {
-        RecordedEndpoint.all(try await scout.get(t.path + "/data", as: Items<DataEntrySummary>.self).items, of: t.test)
+    /// `keys` are added when no answer has them.
+    func recordedEndpoints(_ t: SavedTest, and keys: [String] = []) async throws -> [RecordedEndpoint] {
+        let all = RecordedEndpoint.all(try await scout.get(t.path + "/data", as: Items<DataEntrySummary>.self).items, of: t.test)
+        return all + keys.filter { key in !all.contains { $0.key == key } }.map { RecordedEndpoint(key: $0, entries: [], isNeverMocked: false) }
     }
 
     func noAnswers(_ t: SavedTest) -> String { "\(t.title) has no recorded answers — start_recording records them with a test" }
@@ -158,13 +200,15 @@ private extension ToolContext {
             shown = all.filter { $0.key.localizedCaseInsensitiveContains(wanted) }
             if shown.isEmpty { throw unknown(wanted, all, t) }
         }
+        let auto = try await scout.get(t.path + "/background", as: BackgroundAuto.self).auto, chosen = t.test.settings?.backgroundOverrides ?? [:]
         let twins = shown.flatMap(\.twins)
         // One endpoint's fill the answer; all of them only tell its answers apart.
         let requests = try await args.has("endpoint") ? requests(of: twins, t, limit: max(150, 15_000 / max(1, twins.count)), more: "entry")
             : requests(of: twins, t, limit: 150, more: "endpoint")
         let lines = shown.flatMap { p -> [String] in
             let use = p.isNeverMocked ? "real API, never mocked: its host is one of dataExcludeHosts" : mocked.contains(p.key) ? "mocked" : "real API"
-            return ["\(p.name), \(use), \(count(p.entries.count, "answer")):"] + p.entries.map { e in
+            let background = (chosen[p.key] ?? auto.contains(p.key) ? "" : "not ") + "background (\(chosen[p.key] == nil ? "automatic" : "chosen"))"
+            return ["\(p.name), \(use), \(count(p.entries.count, "answer")), \(background):"] + p.entries.map { e in
                 let parts = [e.id, t.test.place(e.step), "\(e.status)", "\(e.size) bytes", e.edited ? "edited" : nil, requests[e.id]]
                 return "   " + parts.compactMap { $0 }.joined(separator: "  ")
             }
@@ -201,8 +245,8 @@ private extension ToolContext {
     }
 
     func unknown(_ wanted: String, _ all: [RecordedEndpoint], _ t: SavedTest) -> MCPToolError {
-        MCPToolError(message: shorten("\(t.title) has no recorded answer of “\(wanted)”. To mock it, record the test again with "
-            + "start_recording first. It has answers of:\n" + all.map(\.name).joined(separator: "\n"), limit: 5_000))
+        MCPToolError(message: shorten("\(t.title) has no recorded answer of “\(wanted)”. To get one, record the test again with "
+            + "start_recording. It has answers of:\n" + all.map(\.name).joined(separator: "\n"), limit: 5_000))
     }
 
     /// The endpoint with this name, or the only one that has it as a part.
@@ -211,7 +255,7 @@ private extension ToolContext {
         let found = same.isEmpty ? all.filter { $0.key.localizedCaseInsensitiveContains(wanted) } : same
         guard let first = found.first else { throw unknown(wanted, all, t) }
         guard found.count == 1 else {
-            throw MCPToolError(message: shorten("Several endpoints have “\(wanted)” in their names — give one of them as `endpoint`:\n"
+            throw MCPToolError(message: shorten("Several endpoints have “\(wanted)” in their names — give the whole name of one:\n"
                 + found.map(\.name).joined(separator: "\n"), limit: 5_000))
         }
         return first
@@ -232,11 +276,8 @@ private extension ToolContext {
         let change = action == "change" ? try AnswerChange(args) : nil
 
         let t = try await test(args), mocked = t.test.settings?.mockEndpoints ?? []
-        var all = try await recordedEndpoints(t)
-        if action == "real" {
-            // Also one whose answers are gone.
-            all += mocked.filter { key in !all.contains { $0.key == key } }.map { RecordedEndpoint(key: $0, entries: [], isNeverMocked: false) }
-        }
+        // Also one whose answers are gone.
+        let all = try await recordedEndpoints(t, and: action == "real" ? mocked : [])
         guard !all.isEmpty else { throw MCPToolError(message: noAnswers(t)) }
         let endpoint = try endpoint(args.string("endpoint"), in: all, of: t), isMocked = mocked.contains(endpoint.key)
         if endpoint.isNeverMocked, action == "recorded" || action == "change" {
@@ -349,6 +390,38 @@ private extension ToolContext {
         guard !restored.isEmpty else { throw MCPToolError(message: shorten("No answer of \(endpoint.name) was restored." + rest)) }
         return shorten("The edited answer of \(restored.joined(separator: ", ")) of \(endpoint.name) was replaced by the recorded one and is gone. "
             + "The endpoint \(isMocked ? "is still mocked" : "still uses the real API").\(rest)")
+    }
+}
+
+private extension ToolContext {
+    func deleteResponse(_ args: MCPArguments) async throws -> String {
+        let id = try args.string("entry"), t = try await test(args), all = try await recordedEndpoints(t)
+        guard let endpoint = all.first(where: { $0.entries.contains { $0.id == id } }), let e = endpoint.entries.first(where: { $0.id == id }) else {
+            throw MCPToolError(message: "\(t.title) has no recorded answer \(id) — list_responses shows the ones there are")
+        }
+        let what = "\(t.test.label(e)) of \(endpoint.name) in \(t.title)"
+        let original = !e.edited ? "" : e.canRestore ? " It was edited, and the recorded answer behind the edit goes too."
+            : " It was edited, and the recorded answer behind the edit wasn't kept."
+        if let ask = try await confirmations.check(tool: "delete_response", target: t.state + state(of: [e], t), impact: """
+            This deletes the answer \(what), status \(e.status), for good.\(original)
+            \(playing(t, without: e, of: endpoint, in: all))
+            """, code: try? args.string("code")) { return ask }
+        do { _ = try await scout.data("DELETE", "\(t.path)/data/\(id)") } catch { throw refused(error) }
+        return "Deleted the answer \(what)."
+    }
+
+    /// What the endpoint answers in a test that plays once `e` is gone.
+    private func playing(_ t: SavedTest, without e: DataEntrySummary, of endpoint: RecordedEndpoint, in all: [RecordedEndpoint]) -> String {
+        let mocked = t.test.settings?.mockEndpoints ?? [], others = endpoint.entries.count - 1
+        func isServed(_ p: RecordedEndpoint) -> Bool { !p.isNeverMocked && mocked.contains(p.key) }
+        let left = others == 0 ? "It is the endpoint's last answer." : "The endpoint keeps \(count(others, "other answer"))."
+        guard isServed(endpoint) else { return "\(left) The endpoint uses the real API already when the test plays." }
+        if others > 0 { return "\(left) When the test plays, requests that only this one fits go to the real API." }
+        guard all.contains(where: { $0.key != endpoint.key && isServed($0) }) else {
+            return "\(left) No mocked endpoint has an answer then, so the test won't play until it is recorded again or mock_response sets "
+                + "its mocked endpoints to `real`."
+        }
+        return "\(left) The endpoint stays set to mocked, but its requests go to the real API when the test plays."
     }
 }
 

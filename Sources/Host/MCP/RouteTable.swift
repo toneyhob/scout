@@ -52,10 +52,8 @@ enum RouteTable {
         "GET /api/tests/:bundleId/:id/data/:entryId": .tools(["list_responses"]),
         "PUT /api/tests/:bundleId/:id/data/:entryId": .tools(["mock_response"]),
         "POST /api/tests/:bundleId/:id/data/:entryId/restore": .tools(["mock_response"]),
-        "DELETE /api/tests/:bundleId/:id/data/:entryId":
-            .none("No tool deletes a single recorded answer; that is done on the page. mock_response can switch its endpoint to the real API."),
-        "GET /api/tests/:bundleId/:id/background":
-            .none("Which requests the app makes on its own, by SCOUT's guess. No tool shows or changes that; it is done on the page."),
+        "DELETE /api/tests/:bundleId/:id/data/:entryId": .tools(["delete_response"]),
+        "GET /api/tests/:bundleId/:id/background": .tools(["list_responses"]),
 
         "POST /api/run/start": .tools(["run_tests"]),
         "GET /api/run": .tools(["get_run"]),

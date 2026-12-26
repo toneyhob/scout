@@ -159,8 +159,7 @@ extension MCPTool {
                     MCPField(name: "test", type: .string, description: """
                         Id or exact name of a test of this app: opens it with the test's mocked answers and video. tvOS only.
                         """),
-                    MCPField(name: "firebase_debug", type: .bool,
-                             description: "Also log Firebase's automatic events, such as session_start."),
+                    .firebaseDebug,
                 ]) { args, call in
                 try await c.open(app: args.string("app"), simulator: try? args.string("simulator"), build: try? args.string("build"),
                                  test: try? args.string("test"), firebaseDebug: try? args.bool("firebase_debug"), call)

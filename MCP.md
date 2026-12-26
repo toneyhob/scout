@@ -62,7 +62,7 @@ For another port, use `scout mcp --port 7421`. If SCOUT doesn't start, the reaso
 
 The AI is told to ask you before it:
 
-- deletes a test, a step or a check
+- deletes a test, a step, a check or a recorded answer
 - records over steps of a test, or over the answers that the app got while it opened
 - replaces a test by one from a file
 - accepts screens as the new baseline
@@ -89,7 +89,7 @@ SCOUT keeps a list of the changes to a test, and the report marks those that can
 - **Long texts are cut** at about 20 KB. The AI can ask for one part of a JSON body.
 - **DRM video is black** in the Simulator, so also in screenshots.
 - **A test that is open on the page.** If a test is open on the page while an AI changes it, open it again before you edit it there, or the AI's changes are lost.
-- **Only on the page:** pictures of recorded steps, played steps and baselines, and the marks of what changed in them; Firebase's automatic events while recording and playing; deleting a single recorded answer; and choosing which requests count as background. A report also holds the pictures of played steps, with the marks.
+- **Only on the page:** pictures of recorded steps, played steps and baselines, and the marks of what changed in them. A report also holds the pictures of played steps, with the marks.
 
 ## Privacy
 
@@ -115,7 +115,7 @@ Files can hold more than the AI reads. Look at what is inside before you share o
 
 ## All tools
 
-There are 34 tools. You don't have to know them: the AI picks them. The descriptions are the ones it reads.
+There are 35 tools. You don't have to know them: the AI picks them. The descriptions are the ones it reads.
 
 ### Simulators and the app
 
@@ -296,6 +296,7 @@ Inputs:
 - `app`: The app's bundle id. Can be left out for the app that is open in SCOUT, or when `test` is found without it.
 - `simulator`: A Simulator's udid or name. Can be left out while only one is running.
 - `keep_mocks`: With `test`: its mocked answers stay and are used while recording. Otherwise they are recorded afresh.
+- `firebase_debug`: Also log Firebase's automatic events, such as session_start.
 - `code`: The code of the first call, once the person agreed.
 
 #### `stop_recording`: Stop recording
@@ -313,7 +314,7 @@ Inputs:
 - `test` (required): The test's id or exact name, from list_tests.
 - `name`: A new name.
 - `delete_step`: Delete this step, from 1. Those after it move up.
-- `settings`: An object with only the settings to change. Numbers: stepTimeout (seconds a step may take to settle, 1–120), quiet (seconds of stillness that count as settled, 0.1–5), stableFor (seconds the screen must stay unchanged, 0.1–2), idleHorizon (app timers due within these seconds are waited for, 0.5–5), selectGap (seconds before select is pressed, 0–5), launchTimeout (seconds the app may take to open, 5–300), focusRecheck (seconds to wait for focus to reach the recorded element, 1–120), screenMaxDiffPercent (percent of a screen that may differ, 0–100), screenMinSpotPercent (percent of a screen that one changed spot needs to fail it, 0–100). Lists of strings, each replaced whole: waitIgnore (parts of URLs that are not waited for), dataExcludeHosts (hosts that are never recorded or mocked), volatileParams (query parameters left out when requests are matched).
+- `settings`: An object with only the settings to change. Numbers: stepTimeout (seconds a step may take to settle, 1–120), quiet (seconds of stillness that count as settled, 0.1–5), stableFor (seconds the screen must stay unchanged, 0.1–2), idleHorizon (app timers due within these seconds are waited for, 0.5–5), selectGap (seconds before select is pressed, 0–5), launchTimeout (seconds the app may take to open, 5–300), focusRecheck (seconds to wait for focus to reach the recorded element, 1–120), screenMaxDiffPercent (percent of a screen that may differ, 0–100), screenMinSpotPercent (percent of a screen that one changed spot needs to fail it, 0–100). Lists of strings, each replaced whole: waitIgnore (parts of URLs that are not waited for), dataExcludeHosts (hosts that are never recorded or mocked), volatileParams (query parameters left out when requests are matched). background: an object like {"/home": true} of endpoints, named as for mock_response; those not in it stay. Checks of the kind apiMatchesRecording leave out an endpoint that is true and look at one that is false; null goes back to SCOUT's automatic rule.
 - `app`: The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
 - `code`: The code of the first call, once the person agreed.
 
@@ -410,7 +411,7 @@ Inputs:
 
 #### `list_responses`: List recorded answers
 
-*Only reads.* Lists the API answers a test recorded, by endpoint: whether the endpoint is mocked or uses the real API, and each answer's id, step and status, and whether it was edited. With `entry`, answers one body. Read it before mock_response.
+*Only reads.* Lists the API answers a test recorded, by endpoint: whether the endpoint is mocked or uses the real API, and each answer's id, step and status, and whether it was edited. Also whether the endpoint counts as background, which apiMatchesRecording leaves out, by SCOUT's automatic rule or as chosen with edit_test. With `entry`, answers one body. Read it before mock_response.
 
 Inputs:
 
@@ -436,6 +437,17 @@ Inputs:
 - `entry`: With change or restore, instead of `step`: only the answer with this id, from list_responses.
 - `app`: The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
 
+#### `delete_response`: Delete a recorded answer
+
+**Asks first.** Deletes one recorded answer of a test, for good. The first call changes nothing: it answers which one it is, what the test then plays with, and a code to use once a person agrees. To use the real API again, mock_response with `real` is enough and keeps the answers.
+
+Inputs:
+
+- `test` (required): The test's id or exact name, from list_tests.
+- `entry` (required): The answer's id, from list_responses.
+- `app`: The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
+- `code`: The code of the first call, once the person agreed.
+
 ### Runs and reports
 
 #### `run_tests`: Play tests
@@ -448,6 +460,7 @@ Inputs:
 - `app`: The app's bundle id. Can be left out for the app that is open in SCOUT, or when `tests` are found without it.
 - `simulator`: A Simulator's udid or name. Can be left out while only one is running.
 - `wait`: false answers as soon as they started. true if left out.
+- `firebase_debug`: Also log Firebase's automatic events, such as session_start.
 
 #### `get_run`: Read results
 

@@ -405,6 +405,110 @@ final class MCPRunToolTests: XCTestCase {
         XCTAssertEqual(try mocked(test), [])
     }
 
+    // MARK: delete_response
+
+    private func edit(_ test: UITestCase, _ change: (inout [RecordedEntry]) -> Void) throws {
+        var data = try store.loadData(bundleId: Self.app, testId: test.id)
+        change(&data.entries)
+        try store.saveData(data, bundleId: Self.app, testId: test.id)
+    }
+
+    func testDeleteResponseAsksFirst() async throws {
+        let test = try saveTest(), before = try answers(test)
+        var input = of(test, ["entry": "d-00000002"])
+        let ask = try await text("delete_response", input)
+        assert(ask, has: Self.home, "d-00000002 (step 2)", "status 200", "1 other answer", "Ask the person")
+        assert(ask, hasNot: "edited", "s3cret")
+        XCTAssertEqual(try answers(test), before)
+        input["code"] = try code(in: ask)
+        assert(try await text("delete_response", input.merging(["entry": "d-00000003"]) { $1 }), has: "That code doesn't allow this")
+        XCTAssertEqual(try answers(test), before)
+        assert(try await text("delete_response", input), has: "Deleted", "d-00000002")
+        XCTAssertEqual(try answers(test).map(\.id), ["d-00000001", "d-00000003", "d-00000004"])
+        let change = try XCTUnwrap(store.loadChanges(bundleId: Self.app, testId: test.id).last)
+        XCTAssertEqual([change.kind], [.answerRemoved])
+        XCTAssertEqual(change.by, .ai)
+        assert(try await refusal("delete_response", input), has: "d-00000002", "list_responses")
+    }
+
+    func testDeleteResponseCodeEndsWithAnotherEdit() async throws {
+        let test = try saveTest()
+        _ = try await text("mock_response", mock(test, "change", ["step": 2, "body": "[1]"]))
+        var input = of(test, ["entry": "d-00000002"])
+        let ask = try await text("delete_response", input)
+        assert(ask, has: "edited", "recorded answer behind the edit goes too")
+        // As long as the first, so that only the body tells them apart.
+        try edit(test) { $0[1].body = "[2]" }
+        input["code"] = try code(in: ask)
+        assert(try await text("delete_response", input), has: "That code doesn't allow this")
+        // From a SCOUT that didn't keep the recorded answer.
+        try edit(test) { $0[1].original = nil }
+        let old = try await text("delete_response", input)
+        assert(old, has: "wasn't kept")
+        assert(old, hasNot: "goes too")
+        XCTAssertEqual(try answers(test).count, 4)
+    }
+
+    func testDeleteLastResponseSaysWhatPlays() async throws {
+        let test = try saveTest(), last = of(test, ["entry": "d-00000003"])
+        assert(try await text("delete_response", last), has: "last answer", "uses the real API already")
+        _ = try await text("mock_response", mock(test, "recorded", ["endpoint": "/profile"]))
+        assert(try await text("delete_response", last), has: "last answer", "test won't play", "mock_response")
+        _ = try await text("mock_response", mock(test, "recorded"))
+        let ask = try await text("delete_response", last)
+        assert(ask, has: "last answer", "stays set to mocked", "go to the real API")
+        assert(ask, hasNot: "won't play")
+        assert(try await text("delete_response", of(test, ["entry": "d-00000001"])), has: "1 other answer", "only this one fits")
+        _ = try await text("delete_response", last.merging(["code": try code(in: ask)]) { $1 })
+        XCTAssertEqual(try mocked(test), ["GET api.example.com/profile", Self.home])
+        // As the Host has it.
+        XCTAssertNotNil(try store.writeServed(store.load(bundleId: Self.app, id: test.id)))
+        try edit(test) { $0.removeAll { $0.url.contains("/home") } }
+        XCTAssertNil(try store.writeServed(store.load(bundleId: Self.app, id: test.id)))
+    }
+
+    func testDeleteResponseWhileTheTestIsUsed() async throws {
+        let test = try saveTest(), entries = try answers(test), script = try await useScript(test)
+        let data = "/api/tests/\(Self.app)/\(test.id)/data"
+        await script.set("GET \(data)", [.json(Items(items: entries.map(DataEntrySummary.init)))])
+        for (no, tool) in [("This test is being recorded — stop recording first", "stop_recording"),
+                           ("A test is playing — stop it first", "stop_run")] {
+            await script.set("DELETE \(data)/d-00000001", [.no(.conflict, no)])
+            let input = of(test, ["entry": "d-00000001"]), ask = try await text("delete_response", input)
+            assert(try await refusal("delete_response", input.merging(["code": try code(in: ask)]) { $1 }), has: tool)
+        }
+    }
+
+    // MARK: Background
+
+    func testBackgroundEndpoints() async throws {
+        let test = try saveTest(), profile = "GET api.example.com/profile"
+        let request = try JSONDecoder().decode(RunRequest.self, from: Data(#"{"method":"GET","host":"api.example.com","path":"/home"}"#.utf8))
+        for step in test.steps { try store.saveStepScreen(StepScreen(requests: [request]), bundleId: Self.app, testId: test.id, stepId: step.id) }
+        func overrides() throws -> [String: Bool]? { try store.load(bundleId: Self.app, id: test.id).settings?.backgroundOverrides }
+        func choose(_ background: Any) -> [String: Any] { of(test, ["settings": ["background": background]]) }
+        assert(try await text("list_responses", of(test)), has: "\(Self.home), real API, 2 answers, background (automatic)",
+               "\(profile), real API, 1 answer, not background (automatic)")
+
+        assert(try await text("edit_test", choose(["/home": false, profile: true])), has: Self.home, profile, "background")
+        XCTAssertEqual(try overrides(), [Self.home: false, profile: true])
+        XCTAssertEqual(try store.load(bundleId: Self.app, id: test.id).settings?.stepTimeout, 12)
+        assert(try await text("list_responses", of(test)), has: "2 answers, not background (chosen)", "1 answer, background (chosen)")
+        assert(try await text("edit_test", choose(["/profile": true])), has: "Nothing to change")
+        assert(try await text("edit_test", choose(["/home": NSNull()])), has: "automatic")
+        XCTAssertEqual(try overrides(), [profile: true], "the other one stays")
+        // One without an answer can still go back.
+        try edit(test) { $0.removeAll { $0.url.contains("/profile") } }
+        _ = try await text("edit_test", choose(["/profile": NSNull()]))
+        XCTAssertEqual(try overrides(), [:])
+
+        for (background, part) in [(["/nope": true], "/nope"), (["/home": 1], "true, false or null"),
+                                   (["/home": true, Self.home: false], "twice"), ("/home", "object")] as [(Any, String)] {
+            assert(try await refusal("edit_test", choose(background)), has: part)
+        }
+        XCTAssertEqual(try overrides(), [:])
+    }
+
     // MARK: run_tests, get_run, stop_run
 
     private func playing(_ t: UITestCase, run: String = "r-00000001", finished: [String: RunSummary] = [:], queue: [String]? = nil) -> Script.Answer {
@@ -441,6 +545,10 @@ final class MCPRunToolTests: XCTestCase {
                        ["udid": "TV-1", "bundleId": Self.app, "testIds": [test.id]])
         // The last queue, without inputs.
         assert(try await text("get_run"), has: run.id, "failed")
+
+        _ = try await text("run_tests", ["tests": ["Home"], "wait": false, "firebase_debug": true])
+        let debug = await script.asked.last { $0.what == "POST /api/run/start" }
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: try XCTUnwrap(debug).body) as? [String: Any])?["firebaseDebug"] as? Bool, true)
     }
 
     func testRunStillWorking() async throws {
@@ -885,10 +993,10 @@ final class MCPRunToolTests: XCTestCase {
     }
 
     func testWhatAsksFirst() {
-        let tools = MCPTool.all(context).suffix(8)
-        XCTAssertEqual(tools.map(\.name), ["list_responses", "mock_response", "run_tests", "get_run", "stop_run", "accept_screens",
-                                           "compare_screens", "make_report"])
-        XCTAssertEqual(tools.filter(\.asksFirst).map(\.name), ["accept_screens"])
+        let tools = MCPTool.all(context).suffix(9)
+        XCTAssertEqual(tools.map(\.name), ["list_responses", "mock_response", "delete_response", "run_tests", "get_run", "stop_run",
+                                           "accept_screens", "compare_screens", "make_report"])
+        XCTAssertEqual(tools.filter(\.asksFirst).map(\.name), ["delete_response", "accept_screens"])
         XCTAssertEqual(tools.filter(\.readOnly).map(\.name), ["list_responses", "get_run"])
     }
 }

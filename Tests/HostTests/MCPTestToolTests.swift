@@ -760,7 +760,9 @@ final class MCPTestToolTests: XCTestCase {
         // Without a session, press could do nothing.
         await script.set("GET /api/live", [.json(LiveState(status: .idle)), .json(ready)])
         await script.set("POST /api/live/start", [.json(LiveState(status: .starting, udid: "TV-1", bundleId: Self.app))])
-        _ = try await text("start_recording", ["name": "New", "app": Self.app])
+        _ = try await text("start_recording", ["name": "New", "app": Self.app, "firebase_debug": true])
+        let debug = try await sent("POST /api/record/start", to: script)
+        XCTAssertEqual(debug?["firebaseDebug"], true)
         opened = await script.asked.contains { $0.what == "POST /api/live/start" }
         XCTAssertTrue(opened)
 
