@@ -153,7 +153,7 @@ struct SavedTest {
     var json: [String: Any]
 
     var path: String { "/api/tests/\(test.bundleId)/\(test.id)" }
-    var title: String { "“\(test.name)” (\(test.id))" }
+    var title: String { "“\(oneLine(test.name))” (\(test.id))" }
     /// The same text for the same test, for a confirmation.
     var state: String { canonical(json) }
 
@@ -303,6 +303,16 @@ extension ToolContext {
         }
     }
 
+    /// What a confirmation needs of the recorded answers. The list tells no body, so an edited one's is read; only its hash stays.
+    private func state(of answers: [DataEntrySummary]?, _ t: SavedTest) async throws -> String {
+        var state = try canonical(answers)
+        for e in answers ?? [] where e.edited {
+            let body = try await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self).body
+            state += " \(SHA256.hash(data: Data(body.utf8)))"
+        }
+        return state
+    }
+
     /// No route has the tests of every app, so: those of the apps that are open or on running Simulators.
     func testsOfApps() async throws -> [TestSummary] {
         var apps = [try await scout.get("/api/live", as: LiveState.self).bundleId].compactMap { $0 }
@@ -327,8 +337,8 @@ extension ToolContext {
     }
 
     private func line(_ t: TestSummary) -> String {
-        guard let run = t.lastRun else { return "\(t.name) (\(t.id)), \(count(t.stepCount, "step")), not played yet" }
-        let parts = [t.name + " (\(t.id))", count(t.stepCount, "step"),
+        guard let run = t.lastRun else { return "\(oneLine(t.name)) (\(t.id)), \(count(t.stepCount, "step")), not played yet" }
+        let parts = [oneLine(t.name) + " (\(t.id))", count(t.stepCount, "step"),
                      "last run \(run.status.rawValue) \(clock(run.startedAt, "yyyy-MM-dd HH:mm")): \(run.passed) passed, \(run.failed) failed",
                      run.launchFailed ? "a check on the opening screen failed" : nil,
                      run.screensDiffer > 0 ? count(run.screensDiffer, "screen") + " differ" : nil]
@@ -455,7 +465,7 @@ extension ToolContext {
             let answers = try await answers(old), lost = count(answers: answers?.filter { $0.step == gone.id })
             let also = changes.isEmpty ? "" : "\nIt also changes " + changes.joined(separator: ", ") + "."
             // The whole test as it is and as it would be.
-            let target = try old.state + t.state + canonical(answers)
+            let target = try await old.state + t.state + state(of: answers, old)
             if let ask = await confirmations.check(tool: "edit_test", target: target, impact: """
                 This deletes this step of \(old.title), with its screen, checks, any accepted screens and \(lost):
                 \(what)
@@ -524,13 +534,13 @@ extension ToolContext {
             copy.json["name"] = name
             try await save(copy)
         }
-        return "Copied \(t.title) to “\(name ?? made.name)” (\(made.id)), \(count(made.steps.count, "step"))."
+        return "Copied \(t.title) to “\(oneLine(name ?? made.name))” (\(made.id)), \(count(made.steps.count, "step"))."
     }
 
     fileprivate func deleteTest(_ args: MCPArguments) async throws -> String {
         let t = try await test(args), checks = (0...t.test.steps.count).reduce(0) { $0 + t.checks($1).count }
         let answers = try await answers(t), runs = try await scout.get(t.path + "/runs", as: Items<RunSummary>.self).items
-        let target = try t.path + t.state + canonical(answers) + canonical(runs)
+        let target = try await t.path + t.state + state(of: answers, t) + canonical(runs)
         if let ask = await confirmations.check(tool: "delete_test", target: target, impact: """
             This deletes \(t.title) of \(t.test.bundleId) for good: \(count(t.test.steps.count, "step")), \(count(checks, "check")), \
             its recorded screens, any accepted screens, \(count(answers: answers)), and \(runs.isEmpty ? "no runs" : count(runs.count, "run")).
@@ -566,12 +576,12 @@ extension ToolContext {
         }
         let held = "/api/tests/import/\(p.token)"
         do {
-            let inside = "“\(p.name)” (\(p.testId)) of \(p.bundleId), \(count(p.stepCount, "step")), \(count(p.responseCount, "recorded answer")), "
+            let inside = oneLine("“\(p.name)” (\(p.testId)) of \(p.bundleId), \(count(p.stepCount, "step")), \(count(p.responseCount, "recorded answer")), "
                 + "from \(p.device), \(p.platform) \(p.osVersion)" + (p.player.map { ", with \(describe($0))" } ?? "")
-                + (p.newerVersion.map { ". It was made by the newer SCOUT \($0), so something may be missing here" } ?? "")
+                + (p.newerVersion.map { ". It was made by the newer SCOUT \($0), so something may be missing here" } ?? ""))
             if let existing = p.existing {
                 guard let mode else {
-                    throw MCPToolError(message: "\(file) holds \(inside). That test exists already, as “\(existing.name)” — call import_test "
+                    throw MCPToolError(message: "\(file) holds \(inside). That test exists already, as “\(oneLine(existing.name))” — call import_test "
                         + "again with mode copy to add it next to that one, or replace to put it in its place")
                 }
                 if mode == "replace" {
@@ -588,7 +598,7 @@ extension ToolContext {
             }
             let made = try await scout.send("POST", held, body: ["mode": p.existing == nil ? "new" : mode], as: UITestCase.self)
             let done = p.existing != nil && mode == "replace" ? "Replaced the test by" : "Imported"
-            return "\(done) \(inside). It is “\(made.name)” (\(made.id)) now; get_test shows it."
+            return "\(done) \(inside). It is “\(oneLine(made.name))” (\(made.id)) now; get_test shows it."
         } catch {
             _ = try? await scout.data("DELETE", held)
             throw helped(error)
@@ -612,6 +622,10 @@ extension ToolContext {
         if app == nil { app = try await scout.get("/api/live", as: LiveState.self).bundleId }
         guard let app else { throw MCPToolError(message: "No app is open — give the app's bundle id as `app`; list_apps shows them") }
 
+        let mocked = old?.test.settings?.mockEndpoints ?? []
+        func isKept(_ e: DataEntrySummary) -> Bool {
+            keepMocks && mocked.contains(Endpoint.key(method: e.method, host: e.host, path: e.path, op: e.op))
+        }
         if let old, !old.test.steps.isEmpty {
             let steps = old.test.steps
             // Without it SCOUT would open the app from its start and add steps after the last, which only fit there by luck.
@@ -620,12 +634,9 @@ extension ToolContext {
                     + "the first one to record again. For another test give `name`.")
             }
             let lost = (from...steps.count).flatMap { [line(steps[$0 - 1], $0)] + steps[$0 - 1].checks.map(line) }
-            let answers = try await answers(old), ids = Set(steps[(from - 1)...].map(\.id)), mocked = old.test.settings?.mockEndpoints ?? []
-            let gone = count(answers: answers?.filter { e in
-                ids.contains(e.step ?? "")
-                    && !(keepMocks && mocked.contains(Endpoint.key(method: e.method, host: e.host, path: e.path, op: e.op)))
-            })
-            let target = try "\(sim.udid) \(from) \(keepMocks) " + old.state + canonical(answers)
+            let answers = try await answers(old), ids = Set(steps[(from - 1)...].map(\.id))
+            let gone = count(answers: answers?.filter { ids.contains($0.step ?? "") && !isKept($0) })
+            let target = try await "\(sim.udid) \(from) \(keepMocks) " + old.state + state(of: answers, old)
             if let ask = await confirmations.check(tool: "start_recording", target: target, impact: """
                 This records \(old.title) again from step \(from). What is pressed then replaces these steps, their screens, any \
                 accepted screens and checks\(from == 1 ? ", and the opening screen with any accepted ones of it" : ""):
@@ -635,9 +646,18 @@ extension ToolContext {
                 """, code: try? args.string("code")) { return MCPResult(text: ask) }
         } else if from != nil, let old {
             throw MCPToolError(message: "\(old.title) has no steps yet — leave out `from_step`")
+        } else if let old {
+            // Its steps were deleted, but not what the app got while it opened.
+            let answers = try await answers(old), gone = answers?.filter { !isKept($0) }
+            let target = try await "\(sim.udid) \(keepMocks) " + old.state + state(of: answers, old)
+            if gone?.isEmpty != true, let ask = await confirmations.check(tool: "start_recording", target: target, impact: """
+                This records \(old.title), which has no steps, from the app's start. What is pressed then replaces the opening screen, any \
+                accepted ones of it and what was recorded with it\(keepMocks ? ", but not its mocked answers" : ", also mocked answers, which keep_mocks keeps"): \
+                \(count(answers: gone)).
+                """, code: try? args.string("code")) { return MCPResult(text: ask) }
         }
         let fromStep = from.flatMap { old?.test.steps[$0 - 1].id }
-        let title = old?.test.name ?? name!
+        let title = oneLine(old?.test.name ?? name!)
         try await opening.begin(app, "\(app) on \(sim.label) to record “\(title)”", hasRemote: true) { [self] in
             do {
                 let live = try await scout.get("/api/live", as: LiveState.self)
@@ -649,9 +669,10 @@ extension ToolContext {
                 if let name {
                     made = try await scout.send("POST", "/api/tests", body: ["name": name, "bundleId": app, "udid": sim.udid], as: UITestCase.self)
                 }
-                let id = made?.id ?? old!.test.id
+                let id = made?.id ?? old!.test.id, steps = old?.test.steps.map(\.id) ?? []
+                await opening.records(.init(test: id, steps: steps, isNew: made != nil))
                 let notes: String
-                do { notes = try await record(app, sim, id, title, from: from, fromStep: fromStep, keepMocks: keepMocks) } catch {
+                do { notes = try await record(app, sim, id, title, steps: steps, from: from, fromStep: fromStep, keepMocks: keepMocks) } catch {
                     if made != nil {
                         // In a task of its own, as this one may be cancelled.
                         await Task { [scout] in _ = try? await scout.data("DELETE", "/api/tests/\(app)/\(id)") }.value
@@ -666,8 +687,8 @@ extension ToolContext {
     }
 
     /// Starts SCOUT's recording and returns how it began.
-    private func record(_ app: String, _ sim: Simulator, _ id: String, _ title: String, from: Int?, fromStep: String?,
-                        keepMocks: Bool) async throws -> String {
+    private func record(_ app: String, _ sim: Simulator, _ id: String, _ title: String, steps: [String], from: Int?,
+                        fromStep: String?, keepMocks: Bool) async throws -> String {
         struct Start: Encodable { var udid, bundleId, testId: String; var fromStepId: String?; var keepMocks: Bool }
         struct LeadFailed: Decodable { var leadFailed: String; var from: Int }
         let start = Start(udid: sim.udid, bundleId: app, testId: id, fromStepId: fromStep, keepMocks: keepMocks)
@@ -679,14 +700,34 @@ extension ToolContext {
                 return ". \(why) What is pressed now replaces the saved steps from step \(failed.from) on. "
                     + "To keep the test as it was, call stop_recording before any press."
             }
-            // More than was agreed. In a task of its own, as this one may be cancelled.
-            let stopped = await Task { [scout] in await Result { try await scout.data("POST", "/api/record/stop") } }.value
-            if case .failure(let error) = stopped, let message = (error as? MCPToolError)?.message, message != notRecording {
-                throw MCPToolError(message: "\(why) So the recording would replace the steps from step \(failed.from) on, more than was agreed, "
-                    + "but it couldn't be stopped: \(message). It still runs — call stop_recording before any press")
-            }
-            throw MCPToolError(message: "\(why) The recording was stopped before any press, so “\(title)” is as it was. Recording from step "
-                + "\(failed.from) on replaces more than was agreed: for that, call start_recording with `from_step` \(failed.from), which needs a new code")
+            let more = "Recording from step \(failed.from) on replaces more than was agreed"
+            // In a task of its own, as this one may be cancelled.
+            throw await Task { [self] in
+                let now: UITestCase
+                do { now = try await stop() } catch let error as MCPToolError where error.message == notRecording {
+                    // Someone else stopped it.
+                    guard let t = try? await saved(app, id) else {
+                        return MCPToolError(message: "\(why) \(more), so it was to be stopped, but someone else had done that — "
+                            + "call get_test to see how “\(title)” is now")
+                    }
+                    now = t.test
+                } catch {
+                    let message = (error as? MCPToolError)?.message ?? error.localizedDescription
+                    let screen = try? await scout.get("/api/live/screen", as: LiveScreen.self)
+                    if let screen, screen.recordedSteps == nil {
+                        return MCPToolError(message: "\(why) \(more), so it was stopped, but with an error: \(message). It doesn't run any more — "
+                            + "call get_test to see how “\(title)” is now")
+                    }
+                    return MCPToolError(message: "\(why) \(more), but it couldn't be stopped: \(message). "
+                        + "It \(screen == nil ? "may still run" : "still runs") — call stop_recording before any press")
+                }
+                guard now.steps.map(\.id) == steps else {
+                    return MCPToolError(message: "\(why) \(more), so it was stopped, but “\(title)” isn't as it was: "
+                        + "its steps changed meanwhile — call get_test to see them")
+                }
+                return MCPToolError(message: "\(why) The recording was stopped before any press, so “\(title)” is as it was. \(more): "
+                    + "for that, call start_recording with `from_step` \(failed.from), which needs a new code")
+            }.value
         }
         // SCOUT answers the same when a person stopped it while it played the steps before.
         if let s = try? await scout.get("/api/live/screen", as: LiveScreen.self), s.recordedSteps == nil {
@@ -695,25 +736,35 @@ extension ToolContext {
         return ", from step \(from) on."
     }
 
+    /// SCOUT saves the test then, so no edit may have read it before.
+    private func stop() async throws -> UITestCase {
+        try await edits.run { try await scout.send("POST", "/api/record/stop", body: nil, as: UITestCase.self) }
+    }
+
     fileprivate func stopRecording() async throws -> String {
         // Only the screen tells; the saved test looks the same whether its steps are new or not.
         let pressed = try? await scout.get("/api/live/screen", as: LiveScreen.self).recordedSteps
-        let t: UITestCase
-        do { t = try await scout.send("POST", "/api/record/stop", body: nil, as: UITestCase.self) } catch {
+        let starting = await opening.starting, t: UITestCase
+        do { t = try await stop() } catch {
             if (error as? MCPToolError)?.message == notRecording, case .working(let what) = try await opening.wait(until: .now, poll: poll) {
                 throw MCPToolError(message: "SCOUT is still opening \(what), so there is no recording to stop yet — call get_screen to wait for it")
             }
             throw helped(error)
         }
+        let title = "“\(oneLine(t.name))” (\(t.id))"
+        if let starting, starting.test == t.id, starting.steps == t.steps.map(\.id), await opening.cancel(starting) {
+            return "Stopped. The recording was cancelled while the app was still opening, so nothing was recorded. "
+                + (starting.isNew ? "Its new test \(title) is deleted." : "\(title) is as it was.") + " start_recording starts another."
+        }
         await opening.drop()
         guard !t.steps.isEmpty else {
-            return "Stopped. “\(t.name)” (\(t.id)) has no steps, as nothing was pressed. "
+            return "Stopped. \(title) has no steps, as nothing was pressed. "
                 + "Record it with start_recording and `test`, or call delete_test."
         }
         if pressed == 0 {
-            return "Stopped. Nothing was recorded, as nothing was pressed: “\(t.name)” (\(t.id)) is as it was, with \(count(t.steps.count, "step"))."
+            return "Stopped. Nothing was recorded, as nothing was pressed: \(title) is as it was, with \(count(t.steps.count, "step"))."
         }
-        return shorten("Stopped. “\(t.name)” (\(t.id)) has \(count(t.steps.count, "step"))"
+        return shorten("Stopped. \(title) has \(count(t.steps.count, "step"))"
             + (pressed == nil ? ". SCOUT couldn't tell whether any is new" : "") + ":\n" + stepLines(t).joined(separator: "\n")
             + "\nNow call add_check for what each step must show.")
     }

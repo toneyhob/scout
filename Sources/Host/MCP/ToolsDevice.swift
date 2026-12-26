@@ -27,6 +27,9 @@ actor Opening {
     /// A failure that no call has told, and whose place another opening or a close has taken.
     private var untold: String?
     private var number = 0
+    /// The test whose recording opens the app, as it was before.
+    struct Recording { var test: String; var steps: [String]; var isNew: Bool }
+    private var recording: Recording?
 
     func begin(_ app: String, _ what: String, hasRemote: Bool, _ work: @escaping @Sendable () async throws -> Opened) throws {
         if task != nil, result == nil {
@@ -36,6 +39,7 @@ actor Opening {
         self.app = app; self.what = what
         note = hasRemote ? " The first time, SCOUT builds its remote, which can take minutes." : ""
         result = nil
+        recording = nil
         number += 1
         task = Task { [number] in
             do { finish(number, .success(try await work())) } catch { finish(number, .failure(error)) }
@@ -88,6 +92,19 @@ actor Opening {
         result = nil
         task = nil
         throw error
+    }
+
+    func records(_ r: Recording) { recording = r }
+
+    /// The recording that is still opening the app.
+    var starting: Recording? { task != nil && result == nil ? recording : nil }
+
+    /// Ends the opening for a recording that was stopped meanwhile. False when the app opened first.
+    func cancel(_ r: Recording) -> Bool {
+        guard recording?.test == r.test else { return false }
+        if case .success? = result { return false }
+        forget(app)
+        return true
     }
 
     func forget(_ app: String) {
