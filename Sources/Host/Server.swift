@@ -193,6 +193,8 @@ func mapTestError<T>(_ body: () async throws -> T) async throws -> T {
 }
 
 /// Gives every check without an id one (`c-` + 8 hex) and rejects a check that cannot run.
+/// Never inlined: Swift 6.4's optimizer crashes on the save route (release builds only) when it is.
+@inline(never)
 func prepareChecks(_ t: inout UITestCase) throws {
     func prepare(_ checks: inout [Check]) throws {
         for j in checks.indices {
