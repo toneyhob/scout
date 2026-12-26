@@ -279,8 +279,10 @@ final class ScoutProcess: @unchecked Sendable {
     }
 
     /// The other side, in the SCOUT that was started: runs `service` until stdin is closed, which ends it like Ctrl-C.
+    /// Before that it waits up to 10 s for `first`, which still has the service.
     /// Returns when it has ended, or 10 s later when a request is still open, so that the caller can clean up.
-    static func untilStdinCloses(_ service: @escaping @Sendable () async throws -> Void) async throws {
+    static func untilStdinCloses(first: @escaping @Sendable () async -> Void,
+                                 _ service: @escaping @Sendable () async throws -> Void) async throws {
         // Processes that SCOUT starts get its stdin, and one could change how the pipe is read.
         let input = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3), null = open("/dev/null", O_RDONLY | O_CLOEXEC)
         dup2(null, STDIN_FILENO)
@@ -290,11 +292,14 @@ final class ScoutProcess: @unchecked Sendable {
         }
         Thread.detachNewThread {
             waitForEnd(of: input)
+            let isDone = DispatchSemaphore(value: 0)
+            Task { await first(); isDone.signal() }
+            _ = isDone.wait(timeout: .now() + 10)
             kill(getpid(), SIGTERM)
             sleep(10)
             end.finish()
             // Stopping the driver takes up to 35 s; a cleanup that hangs must not keep SCOUT alive.
-            sleep(50)
+            sleep(40)
             _exit(1)
         }
         for try await _ in ended {}

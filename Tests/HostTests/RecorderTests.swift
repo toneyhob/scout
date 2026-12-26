@@ -365,6 +365,41 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(link.sent.filter { $0 == "cmd.record.stop" }.count, 1)
     }
 
+    /// SCOUT ends: the recorded steps are saved without waiting for a screen that never settles.
+    func testFinishSavesAtOnce() async throws {
+        test.settings?.stepTimeout = 60
+        try store.save(test)
+        screens.inFlight = 1
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        await recorder.press(udid: udid, key: .select, target: nil, ts: 2)
+        let start = ContinuousClock.now
+        await recorder.finish()
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
+        let saved = try store.load(bundleId: bundle, id: test.id)
+        XCTAssertEqual(saved.steps.map(\.screenshot), [true, true])
+        XCTAssertEqual(saved.steps.map(\.screen), [true, true])
+        let s = await recorder.state
+        XCTAssertNil(s)
+        await recorder.finish()
+    }
+
+    /// The one who stopped it gets the test, and it is saved before SCOUT ends.
+    func testFinishWaitsForAStop() async throws {
+        test.settings?.stepTimeout = 60
+        try store.save(test)
+        screens.inFlight = 1
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        let r = recorder!
+        let stop = Task { try await r.stop() }
+        try await Task.sleep(for: .milliseconds(100))
+        await recorder.finish()
+        XCTAssertEqual(try store.load(bundleId: bundle, id: test.id).steps.count, 1)
+        let stopped = try await stop.value
+        XCTAssertEqual(stopped.steps.count, 1)
+    }
+
     func testStopWhenNotRecordingThrows() async throws {
         do {
             _ = try await recorder.stop()

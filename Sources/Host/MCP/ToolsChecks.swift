@@ -231,7 +231,8 @@ extension ToolContext {
         -> (Candidate, live: LiveScreen?) {
         let recorded = Candidate.recorded(screen)
         if let found = try Candidate.pick(wanted, from: recorded) { return (found, nil) }
-        var now = "No screen could be read now; open_app opens the app, to look there too."
+        let isChanged = test.settings.map { !$0.mockEndpoints.isEmpty || $0.player?.replaces == true } ?? false
+        var now = "No screen could be read now" + (isChanged ? "." : "; open_app opens the app, to look there too.")
         if let live = try? await scout.get("/api/live/screen", as: LiveScreen.self), live.answered {
             await opening.drop()
             if live.app == test.bundleId {
@@ -239,6 +240,10 @@ extension ToolContext {
                 if let found = try Candidate.pick(wanted, from: shown) { return (found, live) }
                 now = "On the screen now:\n" + Candidate.list(shown) + caveat(live)
             } else { now = "The app that is open now is another one, \(live.app)." }
+        }
+        if isChanged {
+            now += "\nThe test plays with mocked answers or another video: to see what the app then shows, use open_app with `test` and "
+                + "press to the step, then add_check again."
         }
         throw MCPToolError(message: "No element “\(wanted)”: give a whole text or identifier.\nOn the recorded screen of \(place):\n"
             + Candidate.list(recorded) + "\n\n" + now)

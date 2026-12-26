@@ -21,6 +21,7 @@ enum MCPDocs {
         switch field.type {
         case .oneOf(let choices): notes.append("one of " + choices.map { "`\($0)`" }.joined(separator: ", "))
         case .list(let fields): notes.append("a list, each with"); inner = fields
+        case .object(let fields): notes.append("an object with"); inner = fields
         default: break
         }
         return ["\(indent)- `\(field.name)`\(notes.isEmpty ? "" : " (\(notes.joined(separator: "; ")))"): \(field.description)"]
@@ -89,7 +90,8 @@ enum MCPDocs {
 
         You don't have to start SCOUT yourself. The first time the AI uses a tool, `scout mcp` looks for SCOUT on port \(port) of this Mac. If \
         it runs, it is used and stays open afterwards. If not, `scout mcp` starts it without opening the browser, and ends it when the AI app \
-        closes the connection. Open http://127.0.0.1:\(port) to watch. While an AI controls the app, the page says so and has a "Stop" button.
+        closes the connection. It then ends for everyone, also while you work on the page or another AI uses it. Steps that are being \
+        recorded are saved first. To keep SCOUT open, start it yourself with `scout run`. Open http://127.0.0.1:\(port) to watch. While an AI controls the app, the page says so and has a "Stop" button.
 
         For another port, use `scout mcp --port \(port + 1)`. If SCOUT doesn't start, the reason is in `~/Library/Logs/SCOUT/mcp.log`.
 

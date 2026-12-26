@@ -10,6 +10,9 @@ extension MCPTool {
         make_report. Only to look at an app: open_app, then get_screen, press and list_requests. On iOS only requests, events and \
         storage can be read.
 
+        To check what the app shows for a mocked answer: mock_response, open_app with `test`, press to the step, add_check, \
+        run_tests, make_report.
+
         - When a check fails, report it with what was expected and found. Never change or remove a check, or accept a screen, to \
         make a test pass.
         - Some tools first answer what would be lost and a code, and change nothing. Tell the person and ask. Use the code only \

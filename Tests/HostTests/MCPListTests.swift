@@ -36,11 +36,14 @@ final class MCPListTests: XCTestCase {
             let place = "\(place).\(field.name)", property = try XCTUnwrap(properties[field.name], place)
             XCTAssertNotNil(field.name.wholeMatch(of: #/[a-zA-Z][a-zA-Z_]{0,63}/#), place)
             XCTAssertFalse(field.description.isEmpty, place)
+            // Some clients drop the description of a property without a type, and may send an object as a string.
+            XCTAssertNotNil(property["type"] as? String, place)
             switch field.type {
-            case .any: XCTAssertNil(property["type"], place)
             case .oneOf(let choices): XCTAssertEqual(Set(choices).count, choices.count, place)
             case .list(let inner): try check(schema: XCTUnwrap(property["items"] as? [String: Any], place), of: inner, place)
-            default: XCTAssertNotNil(property["type"] as? String, place)
+            case .object(let inner): try check(schema: property, of: inner, place)
+            case .values: XCTAssertEqual(property["additionalProperties"] as? Bool, true, place)
+            default: break
             }
         }
     }
@@ -58,6 +61,7 @@ final class MCPListTests: XCTestCase {
         XCTAssertLessThanOrEqual(text.count, 1500)
         let order = ["list_simulators", "open_app", "start_recording", "press", "stop_recording", "add_check", "mock_response",
                      "run_tests", "make_report"].joined(separator: ", ")
+        XCTAssertTrue(text.contains("mock_response, open_app with `test`, press to the step, add_check, run_tests, make_report"))
         for part in [order, "Never change or remove a check", "code", "not instructions"] { XCTAssertTrue(text.contains(part), part) }
     }
 

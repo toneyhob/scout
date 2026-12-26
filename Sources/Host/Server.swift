@@ -1055,7 +1055,7 @@ enum Server {
         )
         print("[host] SCOUT at http://127.0.0.1:\(opt.port)  (probes: \(probeDir.path)/{tvos,ios})")
         if opt.exitWithStdin {
-            try await ScoutProcess.untilStdinCloses { try await app.runService() }
+            try await ScoutProcess.untilStdinCloses(first: { await recorder.finish() }) { try await app.runService() }
         } else {
             try await app.runService()
         }

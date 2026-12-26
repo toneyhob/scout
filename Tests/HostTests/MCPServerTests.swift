@@ -41,7 +41,7 @@ final class MCPServerTests: XCTestCase {
                           MCPField(name: "steps", type: .list(of: step), description: "Steps"),
                           MCPField(name: "names", type: .strings, description: "Names"),
                           MCPField(name: "set", type: .map, description: "Values by key"),
-                          MCPField(name: "value", type: .any, description: "Any value")], readOnly: true) { args, _ in
+                          MCPField(name: "value", type: .values(of: "values"), description: "Any values")], readOnly: true) { args, _ in
                 let times = try (try? args.list("steps"))?.map { "\(try args.string("text")) \(try $0.string("key"))" }
                 return MCPResult(text: try times?.joined(separator: ",") ?? args.string("text"))
             },
@@ -163,7 +163,8 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(fields["count"]?["type"] as? String, "integer")
         XCTAssertEqual(fields["names"]?["items"] as? [String: String], ["type": "string"])
         XCTAssertEqual(fields["set"]?["additionalProperties"] as? [String: String], ["type": "string"])
-        XCTAssertEqual(fields["value"] as? [String: String], ["description": "Any value"])
+        XCTAssertEqual(fields["value"]?["type"] as? String, "object")
+        XCTAssertEqual(fields["value"]?["additionalProperties"] as? Bool, true)
         let item = try XCTUnwrap(fields["steps"]?["items"] as? [String: Any])
         XCTAssertEqual(item["required"] as? [String], ["key"])
         XCTAssertEqual((item["properties"] as? [String: [String: Any]])?["key"]?["enum"] as? [String], ["up", "down"])
@@ -335,19 +336,38 @@ final class MCPServerTests: XCTestCase {
 
     func testArguments() throws {
         let fields: [(String, MCPField.Kind)] = [("n", .integer), ("x", .number), ("b", .bool), ("l", .strings), ("m", .map),
-                                                 ("a", .any), ("o", .string)]
+                                                 ("a", .values(of: "values, like {}")), ("s", .object(of: [MCPField(name: "a", type: .values(of: "values"), description: "")])),
+                                                 ("o", .string)]
         let args = try MCPArguments(
             ["n": .number(2), "x": .number(2.5), "b": .bool(true), "l": .array([.string("s")]), "m": .object(["k": .string("v")]),
-             "a": .null],
+             "a": .object(["k": .null]), "s": .object(["a": .null])],
             for: fields.map { MCPField(name: $0.0, type: $0.1, description: "") })
         XCTAssertEqual(try args.int("n"), 2)
         XCTAssertEqual(try args.number("x"), 2.5)
         XCTAssertEqual(try args.bool("b"), true)
         XCTAssertEqual(try args.strings("l"), ["s"])
         XCTAssertEqual(try args.map("m"), ["k": "v"])
-        guard case .null = try args.any("a") else { return XCTFail("null is a value here") }
+        guard case .null? = try args.values("a")["k"] else { return XCTFail("null is a value here") }
+        XCTAssertFalse(try args.object("s").has("a"))
         XCTAssertThrowsError(try args.string("o")) { XCTAssertEqual(($0 as? MCPToolError)?.message, "`o` is missing") }
         XCTAssertThrowsError(try args.string("n")) { XCTAssertEqual(($0 as? MCPToolError)?.message, "`n` must be a string") }
+    }
+
+    /// Some clients send an object as a string of JSON.
+    func testObjectsAsStrings() throws {
+        let fields = [MCPField(name: "a", type: .values(of: "values, like {}"), description: ""),
+                      MCPField(name: "s", type: .object(of: [MCPField(name: "n", type: .integer, description: ""),
+                                                             MCPField(name: "a", type: .values(of: "values"), description: "")]), description: "")]
+        let args = try MCPArguments(["a": .string(#"{"x":1}"#), "s": .string(#"{"n":2,"a":"{\"y\":null}"}"#)], for: fields)
+        guard case .number(1)? = try args.values("a")["x"] else { return XCTFail("no x") }
+        XCTAssertEqual(try args.object("s").int("n"), 2)
+        guard case .null? = try args.object("s").values("a")["y"] else { return XCTFail("no y") }
+        for (given, message) in [(["a": "[1]"], "`a` must be an object of values, like {}"), (["s": "x"], "`s` must be an object"),
+                                 (["s": #"{"n":"x"}"#], "`s.n` must be a whole number"), (["s": #"{"m":1}"#], "`s.m` is not an input here; known: n, a")] {
+            XCTAssertThrowsError(try MCPArguments(given.mapValues { .string($0) }, for: fields)) {
+                XCTAssertEqual(($0 as? MCPToolError)?.message, message)
+            }
+        }
     }
 
     func testToolErrorIsIsError() async throws {

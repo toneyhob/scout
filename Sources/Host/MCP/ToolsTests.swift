@@ -26,12 +26,16 @@ private let settingNumbers = [
     ("screenMinSpotPercent", "percent of a screen that one changed spot needs to fail it, 0–100"),
 ]
 private let settingLists = [
-    ("waitIgnore", "parts of URLs that are not waited for"), ("dataExcludeHosts", "hosts that are never recorded or mocked"),
-    ("volatileParams", "query parameters left out when requests are matched"),
+    ("waitIgnore", "parts of URLs that are not waited for; replaces the whole list"),
+    ("dataExcludeHosts", "hosts that are never recorded or mocked; replaces the whole list"),
+    ("volatileParams", "query parameters left out when requests are matched; replaces the whole list"),
 ]
 private let settingFields = settingNumbers.map { MCPField(name: $0.0, type: .number, description: $0.1) }
     + settingLists.map { MCPField(name: $0.0, type: .strings, description: $0.1) }
-    + [MCPField(name: "background", type: .any, description: "by endpoint: true, false or null")]
+    + [MCPField(name: "background", type: .values(of: "endpoints, like {\"/home\": true}"), description: """
+        an object like {"/home": true} of endpoints, named as for mock_response; those not in it stay. Checks of the kind \
+        apiMatchesRecording leave out an endpoint that is true and look at one that is false; null goes back to SCOUT's automatic rule
+        """)]
 
 extension MCPTool {
     static func tests(_ c: ToolContext) -> [MCPTool] {
@@ -84,12 +88,7 @@ extension MCPTool {
                 """, input: [
                     test, MCPField(name: "name", type: .string, description: "A new name."),
                     MCPField(name: "delete_step", type: .integer, description: "Delete this step, from 1. Those after it move up."),
-                    MCPField(name: "settings", type: .any, description: "An object with only the settings to change. Numbers: "
-                        + settingNumbers.map { "\($0.0) (\($0.1))" }.joined(separator: ", ") + ". Lists of strings, each replaced whole: "
-                        + settingLists.map { "\($0.0) (\($0.1))" }.joined(separator: ", ")
-                        + ". background: an object like {\"/home\": true} of endpoints, named as for mock_response; those not in it stay. "
-                        + "Checks of the kind apiMatchesRecording leave out an endpoint that is true and look at one that is false; "
-                        + "null goes back to SCOUT's automatic rule."),
+                    MCPField(name: "settings", type: .object(of: settingFields), description: "Only the settings to change."),
                     app, code,
                 ], asksFirst: true) { args, _ in
                 MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.editTest(args) } })
@@ -131,7 +130,7 @@ extension MCPTool {
             },
             MCPTool(name: "export_test", title: "Export a test", group: group, description: """
                 Writes a test with its recorded screens and answers to a new .scout file, which import_test or SCOUT's page on \
-                another Mac can read.
+                another Mac can read. The file is not masked: it can hold secrets and private data.
                 """, input: [
                     test, MCPField(name: "file", type: .string, description: "Full path of the new .scout file. A file that exists is never replaced.",
                                    required: true), app,
@@ -230,15 +229,6 @@ actor EditLock {
     private func leave(_ id: UUID) {
         guard let i = waiting.firstIndex(where: { $0.id == id }) else { return }
         waiting.remove(at: i).turn.resume(throwing: CancellationError())
-    }
-}
-
-extension MCPArguments {
-    /// Whether any value but null was given.
-    func has(_ name: String) -> Bool {
-        guard let value = try? any(name) else { return false }
-        if case .null = value { return false }
-        return true
     }
 }
 
@@ -438,11 +428,7 @@ extension ToolContext {
         var changes: [String] = []
         let name = (try? args.string("name"))?.trimmingCharacters(in: .whitespacesAndNewlines), step = try? args.int("delete_step")
         if name == "" { throw MCPToolError(message: "`name` can't be empty") }
-        var given: MCPArguments?
-        if args.has("settings"), let value = try? args.any("settings") {
-            guard case .object(let o) = value else { throw MCPToolError(message: "`settings` must be an object") }
-            if !o.isEmpty { given = try MCPArguments(o, for: settingFields, at: "settings.") }
-        }
+        let settings = try? args.object("settings"), given = settings?.isEmpty == false ? settings : nil
         guard name != nil || step != nil || given != nil else {
             throw MCPToolError(message: "Nothing to change — give `name`, `settings` or `delete_step`")
         }
@@ -590,7 +576,7 @@ extension ToolContext {
         do { try data.write(to: URL(fileURLWithPath: file), options: .withoutOverwriting) } catch CocoaError.fileWriteFileExists { throw taken } catch {
             throw MCPToolError(message: "Couldn't write \(file): \(error.localizedDescription)")
         }
-        return "Wrote \(t.title) to \(file)."
+        return "Wrote \(t.title) to \(file). The file is not masked: look at what is in it before you share it."
     }
 
     fileprivate func importTest(_ args: MCPArguments) async throws -> String {

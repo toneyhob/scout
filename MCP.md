@@ -42,7 +42,7 @@ Many other apps take a JSON setting like this one:
 
 If the app can't find `scout`, use the full path that `which scout` prints.
 
-You don't have to start SCOUT yourself. The first time the AI uses a tool, `scout mcp` looks for SCOUT on port 7420 of this Mac. If it runs, it is used and stays open afterwards. If not, `scout mcp` starts it without opening the browser, and ends it when the AI app closes the connection. Open http://127.0.0.1:7420 to watch. While an AI controls the app, the page says so and has a "Stop" button.
+You don't have to start SCOUT yourself. The first time the AI uses a tool, `scout mcp` looks for SCOUT on port 7420 of this Mac. If it runs, it is used and stays open afterwards. If not, `scout mcp` starts it without opening the browser, and ends it when the AI app closes the connection. It then ends for everyone, also while you work on the page or another AI uses it. Steps that are being recorded are saved first. To keep SCOUT open, start it yourself with `scout run`. Open http://127.0.0.1:7420 to watch. While an AI controls the app, the page says so and has a "Stop" button.
 
 For another port, use `scout mcp --port 7421`. If SCOUT doesn't start, the reason is in `~/Library/Logs/SCOUT/mcp.log`.
 
@@ -315,7 +315,20 @@ Inputs:
 - `test` (required): The test's id or exact name, from list_tests.
 - `name`: A new name.
 - `delete_step`: Delete this step, from 1. Those after it move up.
-- `settings`: An object with only the settings to change. Numbers: stepTimeout (seconds a step may take to settle, 1–120), quiet (seconds of stillness that count as settled, 0.1–5), stableFor (seconds the screen must stay unchanged, 0.1–2), idleHorizon (app timers due within these seconds are waited for, 0.5–5), selectGap (seconds before select is pressed, 0–5), launchTimeout (seconds the app may take to open, 5–300), focusRecheck (seconds to wait for focus to reach the recorded element, 1–120), screenMaxDiffPercent (percent of a screen that may differ, 0–100), screenMinSpotPercent (percent of a screen that one changed spot needs to fail it, 0–100). Lists of strings, each replaced whole: waitIgnore (parts of URLs that are not waited for), dataExcludeHosts (hosts that are never recorded or mocked), volatileParams (query parameters left out when requests are matched). background: an object like {"/home": true} of endpoints, named as for mock_response; those not in it stay. Checks of the kind apiMatchesRecording leave out an endpoint that is true and look at one that is false; null goes back to SCOUT's automatic rule.
+- `settings` (an object with): Only the settings to change.
+  - `stepTimeout`: seconds a step may take to settle, 1–120
+  - `quiet`: seconds of stillness that count as settled, 0.1–5
+  - `stableFor`: seconds the screen must stay unchanged, 0.1–2
+  - `idleHorizon`: app timers due within these seconds are waited for, 0.5–5
+  - `selectGap`: seconds before select is pressed, 0–5
+  - `launchTimeout`: seconds the app may take to open, 5–300
+  - `focusRecheck`: seconds to wait for focus to reach the recorded element, 1–120
+  - `screenMaxDiffPercent`: percent of a screen that may differ, 0–100
+  - `screenMinSpotPercent`: percent of a screen that one changed spot needs to fail it, 0–100
+  - `waitIgnore`: parts of URLs that are not waited for; replaces the whole list
+  - `dataExcludeHosts`: hosts that are never recorded or mocked; replaces the whole list
+  - `volatileParams`: query parameters left out when requests are matched; replaces the whole list
+  - `background`: an object like {"/home": true} of endpoints, named as for mock_response; those not in it stay. Checks of the kind apiMatchesRecording leave out an endpoint that is true and look at one that is false; null goes back to SCOUT's automatic rule
 - `app`: The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
 - `code`: The code of the first call, once the person agreed.
 
@@ -390,7 +403,7 @@ Inputs:
 
 #### `export_test`: Export a test
 
-Writes a test with its recorded screens and answers to a new .scout file, which import_test or SCOUT's page on another Mac can read.
+Writes a test with its recorded screens and answers to a new .scout file, which import_test or SCOUT's page on another Mac can read. The file is not masked: it can hold secrets and private data.
 
 Inputs:
 
@@ -424,7 +437,7 @@ Inputs:
 
 #### `mock_response`: Mock an endpoint
 
-Sets what an endpoint answers while a test plays: `recorded` its recorded answers, `change` those with a new status or body, `real` the real API again, `restore` puts the recorded answers in place of edited ones. Answers what was changed; then call run_tests, or open_app with `test`, to see it.
+Sets what an endpoint answers while a test plays: `recorded` its recorded answers, `change` those with a new status or body, `real` the real API again, `restore` puts the recorded answers in place of edited ones. To change one value of a body, `set` names it by its path, like {"data.items[0].title": "Hello"}. Answers what was changed; then call run_tests, or open_app with `test`, to see it.
 
 Inputs:
 

@@ -123,6 +123,8 @@ actor Recorder {
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
     private var stopping = false
+    /// SCOUT is about to end: captures keep the frame they have.
+    private var finishing = false
     /// Stop has closed the last step's window: a later press is after the recording, and so is the screen, so no
     /// settle timer or capture starts. Reset by the next session.
     private var stepsClosed = false
@@ -407,6 +409,16 @@ actor Recorder {
         return try saved.get()
     }
 
+    /// Saves what was recorded before SCOUT ends, like `stop`, but without waiting for a screen to settle. Also waits for a
+    /// stop that is under way.
+    func finish() async {
+        finishing = true
+        captures.values.forEach { $0.cancel() }
+        // The AI app that started this SCOUT has quit.
+        if !stopping { _ = try? await stop(by: .ai) }
+        while stopping { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
     /// The launch's screen: what happened before the first press, for a plain recording of a test without steps or
     /// a take-over from step 1.
     private func launchWindow(_ session: RecordingState,
@@ -536,6 +548,7 @@ actor Recorder {
             await self?.capture(id: id, again: again, after: after, deadline: deadline, current: current, mine: mine)
         }
         captures[id] = task
+        if finishing { task.cancel() }
         return task
     }
 

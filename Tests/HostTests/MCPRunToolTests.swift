@@ -231,11 +231,14 @@ final class MCPRunToolTests: XCTestCase {
 
     func testMockRecordedAndReal() async throws {
         let test = try saveTest()
-        assert(try await text("mock_response", mock(test, "recorded")), has: Self.home, "mocked", "2 recorded answers", "run_tests")
+        let hint = "open_app with `test`, press to the step, add_check"
+        assert(try await text("mock_response", mock(test, "recorded")), has: Self.home, "mocked", "2 recorded answers", "run_tests", hint)
         XCTAssertEqual(try mocked(test), [Self.home])
         _ = try await text("mock_response", mock(test, "recorded"))
         XCTAssertEqual(try mocked(test), [Self.home])
-        assert(try await text("mock_response", mock(test, "real")), has: Self.home, "real API")
+        let real = try await text("mock_response", mock(test, "real"))
+        assert(real, has: Self.home, "real API")
+        assert(real, hasNot: hint)
         XCTAssertEqual(try mocked(test), [])
         XCTAssertEqual(try store.load(bundleId: Self.app, id: test.id).settings?.stepTimeout, 12)
         assert(try await refusal("mock_response", mock(test, "recorded", ["endpoint": "login"])), has: "iam.example.com", "never mocked")
@@ -247,7 +250,8 @@ final class MCPRunToolTests: XCTestCase {
         let test = try saveTest()
         let answer = try await text("mock_response", mock(test, "change", ["set": ["title": "Bye", "access_token": "n3w"]]))
         assert(answer, has: Self.home, "mocked now", "d-00000001", "opening screen", "d-00000002", "step 2",
-               #"title from "Hello" to "Bye""#, #"title from "Again" to "Bye""#, "[masked]")
+               #"title from "Hello" to "Bye""#, #"title from "Again" to "Bye""#, "[masked]",
+               "open_app with `test`, press to the step, add_check")
         assert(answer, hasNot: "s3cret", "n3w")
         _ = try await text("mock_response", mock(test, "change", ["set": ["title": "Bye"], "status": 404, "step": 0]))
         let saved = try answers(test)
@@ -255,6 +259,12 @@ final class MCPRunToolTests: XCTestCase {
         XCTAssertEqual(saved.map(\.status), [404, 200, 200, 200])
         XCTAssertEqual(saved.map(\.edited), [true, true, false, false])
         XCTAssertEqual(try mocked(test), [Self.home])
+    }
+
+    func testSetAsAString() async throws {
+        let test = try saveTest()
+        assert(try await text("mock_response", mock(test, "change", ["set": #"{"title":"Bye"}"#])), has: #"title from "Hello" to "Bye""#)
+        XCTAssertTrue(try answers(test)[0].body.contains(#""title":"Bye""#))
     }
 
     func testChangeOfOneStep() async throws {

@@ -21,8 +21,8 @@ extension MCPTool {
             },
             MCPTool(name: "mock_response", title: "Mock an endpoint", group: group, description: """
                 Sets what an endpoint answers while a test plays: `recorded` its recorded answers, `change` those with a new status \
-                or body, `real` the real API again, `restore` puts the recorded answers in place of edited ones. Answers what was \
-                changed; then call run_tests, or open_app with `test`, to see it.
+                or body, `real` the real API again, `restore` puts the recorded answers in place of edited ones. To change one value \
+                of a body, `set` names it by its path, like {"data.items[0].title": "Hello"}. Answers what was changed; then call run_tests, or open_app with `test`, to see it.
                 """, input: [
                     .test, MCPField(name: "endpoint", type: .string, description: """
                         An endpoint from list_responses, or a part of its name that no other has.
@@ -31,7 +31,7 @@ extension MCPTool {
                         recorded and change turn the endpoint's mock on, real turns it off, restore leaves it as it is.
                         """, required: true),
                     MCPField(name: "status", type: .integer, description: "With change: the new HTTP status, 100 to 599."),
-                    MCPField(name: "set", type: .any, description: """
+                    MCPField(name: "set", type: .values(of: newValues), description: """
                         With change: an object of new JSON values by path, like {"data.items[0].title": "Hello"}. The rest of the body stays.
                         """),
                     MCPField(name: "body", type: .string, description: "With change, instead of `set`: the whole new body."),
@@ -85,6 +85,11 @@ struct RecordedEndpoint {
     }
 }
 
+private let newValues = "new values by path, like {\"data.items[0].title\": \"Hello\"}"
+
+/// What the app shows with a mocked answer isn't on the recorded screens.
+private let checkHint = "To check what the app then shows: open_app with `test`, press to the step, add_check, then run_tests."
+
 /// What `mock_response` with `change` saves.
 private struct AnswerChange {
     var status: Int?
@@ -94,14 +99,7 @@ private struct AnswerChange {
     init(_ args: MCPArguments) throws {
         status = try? args.int("status")
         body = try? args.string("body")
-        var values: [String: JSONValue] = [:]
-        if args.has("set") {
-            guard case .object(let o) = try args.any("set") else {
-                throw MCPToolError(message: "`set` must be an object of new values by path, like {\"data.items[0].title\": \"Hello\"}")
-            }
-            values = o
-        }
-        set = values.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        set = ((try? args.values("set")) ?? [:]).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
         guard body == nil || set.isEmpty else { throw MCPToolError(message: "Give either `set` or `body`, not both") }
         guard status != nil || body != nil || !set.isEmpty else {
             throw MCPToolError(message: "Nothing to change: give `status`, `set` or `body`")
@@ -155,10 +153,7 @@ private extension UITestCase {
 extension ToolContext {
     /// What `settings.background` of edit_test chooses; nil is the automatic rule.
     func backgroundChoices(_ settings: MCPArguments?, of t: SavedTest) async throws -> [(endpoint: RecordedEndpoint, isOn: Bool?)] {
-        guard let settings, settings.has("background") else { return [] }
-        guard case .object(let given) = try settings.any("background") else {
-            throw MCPToolError(message: "`settings.background` must be an object of endpoints, like {\"/home\": true}")
-        }
+        guard let given = try? settings?.values("background") else { return [] }
         // Also one whose answers are gone.
         let all = try await recordedEndpoints(t, and: (t.test.settings?.backgroundOverrides ?? [:]).keys.sorted())
         guard !all.isEmpty else { throw MCPToolError(message: noAnswers(t)) }
@@ -312,7 +307,7 @@ private extension ToolContext {
             return "\(endpoint.name) \(isMocked ? "was mocked already" : "is mocked now"): when \(t.title) plays, the app gets its "
                 + "\(count(entries.count, "recorded answer"))."
                 + (edited.isEmpty ? "" : " Edited since: \(edited.map(t.test.label).joined(separator: ", ")); restore undoes that.")
-                + " Call run_tests to play it."
+                + " Call run_tests to play it. " + checkHint
         }
     }
 
@@ -370,7 +365,7 @@ private extension ToolContext {
             \(edits.isEmpty ? "Nothing to change in the answers" : "Changed \(count(edits.count, "answer"))") of \(endpoint.name) in \(t.title), \
             which \(isMocked ? "was mocked already" : "is mocked now"):
             \(lines.joined(separator: "\n"))
-            """) + "\nCall run_tests to play it, or restore to get the recorded answers back."
+            """) + "\nCall run_tests to play it, or restore to get the recorded answers back. " + checkHint
     }
 
     private func restore(_ entries: [DataEntrySummary], of endpoint: RecordedEndpoint, in t: SavedTest, isMocked: Bool) async throws -> String {

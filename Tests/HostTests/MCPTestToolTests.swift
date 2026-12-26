@@ -568,13 +568,22 @@ final class MCPTestToolTests: XCTestCase {
     func testElementNotFoundListsTexts() async throws {
         let test = try saveTest()
         let input = of(test, ["step": 1, "kind": "visible", "element": "Nope"])
-        assert(try await refusal("add_check", input), has: "Nope", "Live (tab_live)", "Episode 3", "open_app")
+        // It plays with a mock and SCOUT's video, which the app shows only when it is opened with the test.
+        assert(try await refusal("add_check", input), has: "Nope", "Live (tab_live)", "Episode 3", "open_app with `test`")
         let script = try await useScript()
-        await show(test, in: script)
         await script.set("GET /api/tests/\(Self.app)/\(test.id)/steps/s-00000001/screen",
                          [.json(try JSONDecoder().decode(StepScreen.self, from: Data(Self.recorded.utf8)))])
+        for settings in [TestSettings(mockEndpoints: ["GET api.example.com/home"]), TestSettings(player: PlayerSettings(video: .scout)),
+                         TestSettings()] {
+            var other = test
+            other.settings = settings
+            await show(other, in: script)
+            let answer = try await refusal("add_check", input)
+            if settings == TestSettings() { assert(answer, hasNot: "open_app with `test`") } else { assert(answer, has: "open_app with `test`") }
+        }
+        await show(test, in: script)
         await script.set("GET /api/live/screen", [.json(screen(element("Try again", id: "retry")))])
-        assert(try await refusal("add_check", input), has: "Live (tab_live)", "Try again (retry)")
+        assert(try await refusal("add_check", input), has: "Live (tab_live)", "Try again (retry)", "open_app with `test`")
     }
 
     func testRemoveCheck() async throws {
@@ -614,6 +623,7 @@ final class MCPTestToolTests: XCTestCase {
         let partly = try await text("edit_test", of(expected, ["settings": ["stepTimeout": 20, "quiet": 1]]))
         assert(partly, has: "quiet")
         assert(partly, hasNot: "stepTimeout")
+        _ = try await text("edit_test", of(expected, ["settings": #"{"quiet":1}"#]))
         expected.settings?.quiet = 1
         expected.updatedAt = try load(test).updatedAt
 
@@ -778,7 +788,8 @@ final class MCPTestToolTests: XCTestCase {
 
     func testExportTest() async throws {
         let test = try saveTest(), file = root.appendingPathComponent("home.scout").path
-        assert(try await text("export_test", of(test, ["file": file])), has: file)
+        assert(try await text("export_test", of(test, ["file": file])), has: file, "not masked")
+        XCTAssertTrue(MCPTool.all(context).first { $0.name == "export_test" }!.description.contains("not masked"))
         let size = try Data(contentsOf: URL(fileURLWithPath: file)).count
         XCTAssertGreaterThan(size, 0)
         assert(try await refusal("export_test", of(test, ["file": file])), has: "already exists")

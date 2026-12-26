@@ -392,11 +392,11 @@ final class ScoutClientTests: XCTestCase {
         try await wait("the child is still running", seconds: 2) { !child.isRunning }
     }
 
-    /// With a request held open, SCOUT still ends what it started. `xcrun` runs the one in `DEVELOPER_DIR`, here a
-    /// script, so that no Simulator is asked.
-    func testCleansUpWithARequestOpen() async throws {
+    /// Starts a SCOUT whose `xcrun` is a script, the one in `DEVELOPER_DIR`, so that no Simulator is asked. The script
+    /// writes the id and the stdin of the log stream to `note`.
+    private func clientWithoutSimulators(note: URL) throws -> ScoutClient {
         let fm = FileManager.default
-        let xcrun = root.appendingPathComponent("dev/usr/bin/xcrun"), note = root.appendingPathComponent("log-stream")
+        let xcrun = root.appendingPathComponent("dev/usr/bin/xcrun")
         let probe = root.appendingPathComponent("probes/tvos/ScoutProbe.dylib")
         for url in [xcrun, probe] { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
         try Data().write(to: probe)
@@ -405,15 +405,51 @@ final class ScoutClientTests: XCTestCase {
         case "$*" in
         "simctl list"*) echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.tvOS-27-0":[{"udid":"SIM-1","name":"Apple TV","state":"Booted"}]}}' ;;
         "simctl launch"*) echo "com.example.app: 1234" ;;
+        "simctl io SIM-1 screenshot"*) for file; do :; done; echo image > "$file" ;;
         "simctl spawn SIM-1 log"*) [ /dev/fd/0 -ef /dev/null ] && in=null; echo "$$ ${in:-other}" > '\(note.path)'; exec sleep 120 ;;
         esac
         """.utf8).write(to: xcrun)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: xcrun.path)
         let arguments = ["DEVELOPER_DIR=\(root.path)/dev", Self.scout.path, "run", "--no-open", "--port", "\(port)", "--exit-with-stdin",
                          "--probe-dir", root.appendingPathComponent("probes").path] + folders
-        let client = ScoutClient(port: port, version: "1.2.3", launch: { [started, log, folder = root!] _ in
+        return ScoutClient(port: port, version: "1.2.3", launch: { [started, log, folder = root!] _ in
             started.add(try ScoutProcess(executable: URL(fileURLWithPath: "/usr/bin/env"), arguments: arguments, folder: folder, log: log))
         }, log: log)
+    }
+
+    /// An AI app that quits ends the SCOUT it started, but not what was recorded there.
+    func testRecordingIsSavedAtTheEnd() async throws {
+        let client = try clientWithoutSimulators(note: root.appendingPathComponent("log-stream"))
+        let store = TestStore(root: root.appendingPathComponent("tests")), app = "com.example.app"
+        let test = try store.create(name: "Home", bundleId: app, platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        async let began: Data = client.data("POST", "/api/record/start",
+                                              body: Data(#"{"udid":"SIM-1","bundleId":"\#(app)","testId":"\#(test.id)"}"#.utf8))
+        try await wait("SCOUT didn't start") { self.started.all.count == 1 }
+        try await waitForServer()
+
+        // The app, as its probe speaks.
+        let probe = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)/ws/probe")!)
+        probe.resume()
+        defer { probe.cancel() }
+        func say(_ type: String, _ data: String) async throws {
+            try await probe.send(.string(#"{"v":1,"udid":"SIM-1","type":"\#(type)","ts":\#(Date().timeIntervalSince1970),"data":\#(data)}"#))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        try await say("hello", #"{"bundleId":"\#(app)","ax":true}"#)
+        _ = try await began
+        for key in ["down", "select"] { try await say("input.press", #"{"key":"\#(key)"}"#) }
+        try await Task.sleep(for: .milliseconds(300))
+
+        await client.shutdown()
+        try await wait("the child is still running", seconds: 15) { !self.started.all[0].isRunning }
+        let saved = try store.load(bundleId: app, id: test.id)
+        XCTAssertEqual(saved.steps.map(\.action), [.press(.down), .press(.select)])
+        XCTAssertEqual(saved.steps.map(\.screenshot), [true, true])
+    }
+
+    /// With a request held open, SCOUT still ends what it started.
+    func testCleansUpWithARequestOpen() async throws {
+        let note = root.appendingPathComponent("log-stream"), client = try clientWithoutSimulators(note: note)
         _ = try await client.data("POST", "/api/launch",
                                   body: Data(#"{"udid":"SIM-1","bundleId":"com.example.app","firebaseDebug":true}"#.utf8))
         func noted() -> [Substring] { ((try? String(contentsOf: note, encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace) }

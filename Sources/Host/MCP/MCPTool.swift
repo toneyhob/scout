@@ -17,8 +17,11 @@ struct MCPTool: Sendable {
 }
 
 struct MCPField: Sendable {
-    /// `strings` is a list of texts, `map` an object whose values are texts, `list` a list of objects with these fields.
-    enum Kind: Sendable { case string, integer, number, bool, oneOf([String]), list(of: [MCPField]), strings, map, any }
+    /// `strings` is a list of texts, `map` an object whose values are texts, `list` a list of objects with these fields,
+    /// `object` one of them, `values` an object with any names and values, said as in "an object of …".
+    enum Kind: Sendable {
+        case string, integer, number, bool, oneOf([String]), list(of: [MCPField]), strings, map, object(of: [MCPField]), values(of: String)
+    }
 
     var name: String
     var type: Kind
@@ -40,13 +43,15 @@ struct MCPField: Sendable {
         case .list(let fields): ["type": "array", "items": MCPField.schema(of: fields)]
         case .strings: ["type": "array", "items": ["type": "string"]]
         case .map: ["type": "object", "additionalProperties": ["type": "string"]]
-        case .any: [:]
+        case .object(let fields): MCPField.schema(of: fields)
+        case .values: ["type": "object", "additionalProperties": true]
         }
         s["description"] = description
         return s
     }
 
-    fileprivate func check(_ value: JSONValue, at path: String) throws {
+    /// Leaves an object in place of a string that holds one, as some clients send it.
+    fileprivate func check(_ value: inout JSONValue, at path: String) throws {
         let expected: String
         switch type {
         case .string: if value.text != nil { return }; expected = "a string"
@@ -58,7 +63,13 @@ struct MCPField: Sendable {
             expected = "one of: " + choices.joined(separator: ", ")
         case .strings: if value.texts != nil { return }; expected = "a list of strings"
         case .map: if value.textByKey != nil { return }; expected = "an object with string values"
-        case .any: return
+        case .object(let fields):
+            guard let o = value.object else { expected = "an object"; break }
+            value = .object(try MCPArguments(o, for: fields, at: path + ".").values)
+            return
+        case .values(let what):
+            if let o = value.object { value = .object(o); return }
+            expected = "an object of " + what
         case .list(let fields):
             guard case .array(let items) = value else { expected = "a list of objects"; break }
             for (i, item) in items.enumerated() {
@@ -72,9 +83,9 @@ struct MCPField: Sendable {
 }
 
 /// A call's inputs, already checked against the tool's fields, so for an optional one `try?` only means "not given".
-/// Null counts as not given, except where any value is allowed.
+/// Null counts as not given.
 struct MCPArguments: Sendable {
-    private let values: [String: JSONValue]
+    fileprivate private(set) var values: [String: JSONValue]
 
     init(_ values: [String: JSONValue], for fields: [MCPField], at path: String = "") throws {
         self.values = values
@@ -83,17 +94,19 @@ struct MCPArguments: Sendable {
             throw MCPToolError(message: "`\(path)\(unknown)` is not an input here; known: \(known)")
         }
         for field in fields {
-            if case .any = field.type, values[field.name] != nil { continue }
-            guard let value = values[field.name], !value.isNull else {
+            guard var value = values[field.name], !value.isNull else {
                 if field.required { throw MCPToolError(message: "`\(path)\(field.name)` is missing") }
                 continue
             }
-            try field.check(value, at: path + field.name)
+            try field.check(&value, at: path + field.name)
+            self.values[field.name] = value
         }
     }
 
-    /// Items of a list, which were checked with it.
+    /// An object inside other inputs, which was checked with them.
     private init(checked values: [String: JSONValue]) { self.values = values }
+
+    var isEmpty: Bool { values.isEmpty }
 
     func string(_ name: String) throws -> String { try read(name, "a string", \.text) }
     func int(_ name: String) throws -> Int { try read(name, "a whole number", \.integer) }
@@ -102,10 +115,11 @@ struct MCPArguments: Sendable {
     func strings(_ name: String) throws -> [String] { try read(name, "a list of strings", \.texts) }
     func map(_ name: String) throws -> [String: String] { try read(name, "an object with string values", \.textByKey) }
 
-    func any(_ name: String) throws -> JSONValue {
-        guard let value = values[name] else { throw MCPToolError(message: "`\(name)` is missing") }
-        return value
-    }
+    func object(_ name: String) throws -> MCPArguments { MCPArguments(checked: try values(name)) }
+    func values(_ name: String) throws -> [String: JSONValue] { try read(name, "an object", \.object) }
+
+    /// Whether any value but null was given.
+    func has(_ name: String) -> Bool { values[name].map { !$0.isNull } ?? false }
 
     func list(_ name: String) throws -> [MCPArguments] {
         try read(name, "a list of objects") {
@@ -130,6 +144,14 @@ private extension JSONValue {
         guard case .array(let items) = self else { return nil }
         let texts = items.compactMap(\.text)
         return texts.count == items.count ? texts : nil
+    }
+    /// Also of a string that holds one.
+    var object: [String: JSONValue]? {
+        switch self {
+        case .object(let o): o
+        case .string(let s): try? JSONDecoder().decode([String: JSONValue].self, from: Data(s.utf8))
+        default: nil
+        }
     }
     var textByKey: [String: String]? {
         guard case .object(let o) = self else { return nil }
