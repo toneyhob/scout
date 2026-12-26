@@ -4,7 +4,7 @@ All notable changes to SCOUT, newest first.
 
 ## Unreleased
 
-- UI Tests: "Export report" makes one HTML file of a test's run, or of every test in a queue that just ended, to read in any browser without SCOUT. Copies stay in SCOUT's `reports` folder and are never deleted. Bodies, headers and query strings are left out, but the screenshots are real, so share it with care
+- UI Tests: "Export report" makes one HTML file of a test's run, or of every test in a queue that just ended, to read in any browser without SCOUT. Copies stay in SCOUT's `reports` folder and are never deleted. Bodies, headers and query strings are left out. The screenshots are real, and the values of a Firebase event that a check looks at are shown, so share it with care
 - UI Tests: SCOUT keeps a list of what was changed in a test since its recording. The report shows it and marks changes that can hide a failure
 - A test exported with changes needs this version or later to import
 
