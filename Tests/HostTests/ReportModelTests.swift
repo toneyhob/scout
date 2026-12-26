@@ -26,7 +26,7 @@ final class ReportModelTests: XCTestCase {
         t.launchChecks = [check("c-00000001", "Welcome")]
         t.steps = [Step(id: "a", action: .press(.down), checks: [check("c-00000002", "Watch Now")]),
                    Step(id: "b", action: .press(.select))]
-        try store.save(t)
+        t.updatedAt = try store.save(t)
         return t
     }
 
@@ -88,7 +88,7 @@ final class ReportModelTests: XCTestCase {
         let t = try makeTest()
         var before = t
         before.launchChecks = []
-        try saveTest(before, store: store, by: .page)
+        before.updatedAt = try saveTest(before, store: store, by: .page)
         let run = makeRun(before)
         try play(before, run)
         var after = before

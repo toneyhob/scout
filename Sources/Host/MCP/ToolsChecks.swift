@@ -66,7 +66,7 @@ extension MCPTool {
                 MCPField(name: "within", type: .number, description: "Player kinds: seconds from the press that it may take, 1 to 600."),
                 .ofApp,
             ]) { args, _ in
-            MCPResult(text: try await c.edits.run { try await c.addCheck(args) })
+            MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.addCheck(args) } })
         }
     }
 }

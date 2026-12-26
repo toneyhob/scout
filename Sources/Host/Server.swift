@@ -247,13 +247,36 @@ func changeAuthor(_ req: Request) -> ChangeAuthor {
     HTTPFields.Element.Name("X-Scout-Client").flatMap { req.headers[$0] } == "mcp" ? .ai : .page
 }
 
-/// Saves an edited test and logs what differs from the one on disk.
-func saveTest(_ t: UITestCase, store: TestStore, by: ChangeAuthor) throws {
+/// SCOUT's refusal to save an edit made from an old copy. `scout mcp` and the page know it by this text.
+let testChanged = "This test changed since it was opened"
+
+/// What a saved test's next edit must carry.
+struct SavedAt: Codable, ResponseEncodable { var updatedAt: Double }
+
+/// Saves an edited test whole, unless it was edited from another state than the stored one: that would undo what came between.
+func putTest(_ t: UITestCase, bundleId: String, id: String, store: TestStore, by: ChangeAuthor,
+             checkIdle: (String, String) async throws -> Void) async throws -> SavedAt {
+    try await checkIdle(bundleId, id)
+    guard t.bundleId == bundleId, t.id == id else {
+        throw HTTPError(.badRequest, message: "id doesn't match the URL")
+    }
+    if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
+    var t = t
+    try prepareChecks(&t)
+    return try await mapTestError { [t] in SavedAt(updatedAt: try saveTest(t, store: store, by: by)) }
+}
+
+/// Saves an edited test and logs what differs from the one on disk, which must be the one it was edited from.
+/// Returns the new `updatedAt`.
+@discardableResult
+func saveTest(_ t: UITestCase, store: TestStore, by: ChangeAuthor) throws -> Double {
     try TestStore.editLock.withLock {
         let old = try store.load(bundleId: t.bundleId, id: t.id)
-        try store.save(t)
+        guard old.updatedAt == t.updatedAt else { throw HTTPError(.conflict, message: testChanged) }
+        let updatedAt = try store.save(t)
         try store.addChanges(TestChanges.diff(from: old, to: t, at: Date().timeIntervalSince1970, by: by),
                              bundleId: t.bundleId, testId: t.id)
+        return updatedAt
     }
 }
 
@@ -661,22 +684,19 @@ enum Server {
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
             return try await mapTestError { BackgroundAuto(auto: store.autoBackground(try store.load(bundleId: bundleId, id: id))) }
         }
-        api.put("tests/:bundleId/:id") { req, ctx in
-            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
-            var t = try await req.decode(as: UITestCase.self, context: ctx)
+        /// Neither a test nor its data can change while the test is recording or queued.
+        @Sendable func checkDataIdle(_ bundleId: String, _ id: String) async throws {
             if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
                 throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
             }
             if await isQueued(bundleId: bundleId, id: id) {
                 throw HTTPError(.conflict, message: "A test is playing — stop it first")
             }
-            guard t.bundleId == bundleId, t.id == id else {
-                throw HTTPError(.badRequest, message: "id doesn't match the URL")
-            }
-            if let invalid = t.settings?.validationError { throw HTTPError(.badRequest, message: invalid) }
-            try prepareChecks(&t)
-            try await mapTestError { try saveTest(t, store: store, by: changeAuthor(req)) }
-            return HTTPResponse.Status.noContent
+        }
+        api.put("tests/:bundleId/:id") { req, ctx in
+            let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
+            let t = try await req.decode(as: UITestCase.self, context: ctx)
+            return try await putTest(t, bundleId: bundleId, id: id, store: store, by: changeAuthor(req), checkIdle: checkDataIdle)
         }
         api.delete("tests/:bundleId/:id") { _, ctx in
             let bundleId = try ctx.parameters.require("bundleId"), id = try ctx.parameters.require("id")
@@ -688,15 +708,6 @@ enum Server {
             }
             try await mapTestError { try store.delete(bundleId: bundleId, id: id) }
             return HTTPResponse.Status.noContent
-        }
-        /// Data can't change under a test that is recording or queued.
-        @Sendable func checkDataIdle(_ bundleId: String, _ id: String) async throws {
-            if await recorder.state?.testId == id, await recorder.state?.bundleId == bundleId {
-                throw HTTPError(.conflict, message: "This test is being recorded — stop recording first")
-            }
-            if await isQueued(bundleId: bundleId, id: id) {
-                throw HTTPError(.conflict, message: "A test is playing — stop it first")
-            }
         }
         // MARK: Export and import
         api.get("tests/:bundleId/:id/export") { _, ctx in

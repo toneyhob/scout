@@ -4,7 +4,7 @@
   import { bgChoice, canRestore, entryTitle, groupEntries, isBackground, methodTone, prettyJson, setBgChoice, statusTone, type BgChoice } from '../lib/ui'
   import { endpointKey, endpointsOf, isExcludedHost, setMocked } from '../lib/endpoint'
   import { uitests as u } from '../lib/uitests.svelte'
-  import type { DataEntrySummary, RecordedEntry, TestSettings, UITestCase } from '../lib/types'
+  import type { DataEntrySummary, RecordedEntry, UITestCase } from '../lib/types'
   import { HIGHLIGHT_LIMIT, highlightJson } from '../lib/format'
   import Icon from './Icon.svelte'
 
@@ -76,14 +76,16 @@
   }
 
   /** Saves a settings change, showing the Host's refusal in the panel's own banner. */
-  async function saveSettings(patch: Pick<TestSettings, 'mockEndpoints'> | Pick<TestSettings, 'backgroundOverrides'>) {
+  async function saveSettings(change: Parameters<typeof u.saveEndpointSettings>[1]) {
     if (!test) return
     saving = true
     error = ''
     try {
-      test = await u.saveEndpointSettings(test, patch)
+      test = await u.saveEndpointSettings(test, change)
       onchange()
     } catch (e) {
+      // It may have been changed elsewhere.
+      test = await api.tests.get(bundleId, testId).catch(() => test)
       error = message(e)
     } finally {
       saving = false
@@ -91,8 +93,8 @@
   }
 
   /** Mocks or un-mocks `keys`. */
-  const mock = (keys: string[], on: boolean) => saveSettings({ mockEndpoints: setMocked(mocked, keys, on) })
-  const setBackground = (key: string, choice: BgChoice) => saveSettings({ backgroundOverrides: setBgChoice(overrides, key, choice) })
+  const mock = (keys: string[], on: boolean) => saveSettings((s) => ({ mockEndpoints: setMocked(s.mockEndpoints, keys, on) }))
+  const setBackground = (key: string, choice: BgChoice) => saveSettings((s) => ({ backgroundOverrides: setBgChoice(s.backgroundOverrides, key, choice) }))
 
   async function choose(id: string) {
     picked = id

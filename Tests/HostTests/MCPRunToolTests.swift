@@ -395,6 +395,35 @@ final class MCPRunToolTests: XCTestCase {
         }
     }
 
+    /// Only the choice to mock is made again: the answers are saved by then.
+    func testMockOnAnOldCopy() async throws {
+        let test = try saveTest(), entries = try answers(test), script = try await useScript(test)
+        let path = "/api/tests/\(Self.app)/\(test.id)"
+        var later = test
+        later.updatedAt += 1
+        later.settings?.mockEndpoints = ["GET api.example.com/profile"]
+        await script.set("GET \(path)/data", [.json(Items(items: entries.map(DataEntrySummary.init)))])
+        for e in entries {
+            await script.set("GET \(path)/data/\(e.id)", [.json(e)])
+            await script.set("PUT \(path)/data/\(e.id)", [.done])
+        }
+        await script.set("GET \(path)", [.json(test), .json(test), .json(later)])
+        await script.set("PUT \(path)", [.no(.conflict, testChanged), .json(SavedAt(updatedAt: 9))])
+        _ = try await text("mock_response", mock(test, "change", ["status": 500]))
+        var asked = await script.asked
+        XCTAssertEqual(asked.filter { $0.what.hasPrefix("PUT \(path)/data") }.count, 2)
+        let sent = try JSONDecoder().decode(UITestCase.self, from: XCTUnwrap(asked.last { $0.what == "PUT \(path)" }).body)
+        XCTAssertEqual(sent.updatedAt, later.updatedAt)
+        XCTAssertEqual(sent.settings?.mockEndpoints, ["GET api.example.com/profile", "GET api.example.com/home"])
+
+        await script.set("GET \(path)", [.json(test)])
+        await script.set("PUT \(path)", [.no(.conflict, testChanged)])
+        assert(try await refusal("mock_response", mock(test, "recorded")),
+               has: "This test was changed on the page at the same moment; read it again with get_test")
+        asked = await script.asked
+        XCTAssertEqual(asked.filter { $0.what == "PUT \(path)" }.count, 4)
+    }
+
     func testUnknownEndpointListsEndpoints() async throws {
         let test = try saveTest()
         assert(try await refusal("mock_response", mock(test, "recorded", ["endpoint": "/live"])),

@@ -317,13 +317,15 @@ private extension ToolContext {
     }
 
     private func mock(_ key: String, _ on: Bool, in t: SavedTest) async throws {
-        // As it is now, not as it was before the answers were saved.
-        var t = try await saved(t.test.bundleId, t.test.id)
-        try t.change(settings: { settings in
-            let others = (settings["mockEndpoints"] as? [String] ?? []).filter { $0 != key }
-            settings["mockEndpoints"] = on ? others + [key] : others
-        })
-        do { try await save(t) } catch { throw refused(error) }
+        try await onLatest {
+            // As it is now, not as it was before the answers were saved.
+            var t = try await saved(t.test.bundleId, t.test.id)
+            try t.change(settings: { settings in
+                let others = (settings["mockEndpoints"] as? [String] ?? []).filter { $0 != key }
+                settings["mockEndpoints"] = on ? others + [key] : others
+            })
+            do { try await save(t) } catch { throw refused(error) }
+        }
     }
 
     private func refused(_ error: Error) -> Error { busy(error) ?? helped(error) }

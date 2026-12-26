@@ -125,6 +125,13 @@ export function recordedScreens(test: UITestCase, live: Pick<RecordingState, 'st
   return [...(opening ? [LAUNCH_ID] : []), ...steps.filter((s) => s.screen).map((s) => s.id)]
 }
 
+/** The saved checks of a step, or of the opening screen for `LAUNCH_ID`; undefined for an unknown step. */
+export function checksOf(test: UITestCase, stepId: string): Check[] | undefined {
+  if (stepId === LAUNCH_ID) return test.launchChecks
+  const step = test.steps.find((s) => s.id === stepId)
+  return step && (step.checks ?? [])
+}
+
 /** The test with the checks of one step, or of the opening screen for `LAUNCH_ID`, replaced. */
 export function withChecks(test: UITestCase, stepId: string, checks: Check[]): UITestCase {
   if (stepId === LAUNCH_ID) return { ...test, launchChecks: checks }

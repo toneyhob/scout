@@ -27,7 +27,7 @@ final class ChangeLogTests: XCTestCase {
             Step(id: $0, action: .press(.select), target: StepTarget(label: "Label \($0)", frame: Rect(x: 0, y: 0, w: 1, h: 1)),
                  screenshot: true, screen: true, checks: [Check(id: "c-\($0)", kind: .noApiErrors)])
         }
-        try store.save(t)
+        t.updatedAt = try store.save(t)
         return t
     }
 
@@ -371,9 +371,16 @@ final class ChangeLogTests: XCTestCase {
         let store = store!
         try await withThrowingTaskGroup(of: Void.self) { group in
             for i in 1...30 {
-                var edited = t
-                edited.settings = TestSettings(stepTimeout: 100 + Double(i))
-                group.addTask { [edited] in try saveTest(edited, store: store, by: .page) }
+                group.addTask {
+                    while true {
+                        var edited = try store.load(bundleId: t.bundleId, id: t.id)
+                        edited.settings = TestSettings(stepTimeout: 100 + Double(i))
+                        do {
+                            try saveTest(edited, store: store, by: .page)
+                            return
+                        } catch let e as HTTPError where e.status == .conflict {}
+                    }
+                }
             }
             try await group.waitForAll()
         }
@@ -439,7 +446,7 @@ final class ChangeLogTests: XCTestCase {
                 var t = try makeTest()
                 t.steps[0].checks = []
                 let status = try await put(t, client: client)
-                XCTAssertEqual(status, 204)
+                XCTAssertEqual(status, 200)
                 XCTAssertEqual(changes(t).map(\.kind), [.checkRemoved])
                 XCTAssertEqual(changes(t).map(\.by), [author])
             }

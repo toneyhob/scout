@@ -33,7 +33,7 @@ final class ReportsTests: XCTestCase {
     private func makeTest(_ name: String = "Home") throws -> UITestCase {
         var t = try store.create(name: name, bundleId: bundle, platform: "tvOS", device: "AppleTV14,1", osVersion: "27.0")
         t.steps = [Step(id: "a", action: .press(.down)), Step(id: "b", action: .press(.select))]
-        try store.save(t)
+        t.updatedAt = try store.save(t)
         return t
     }
 

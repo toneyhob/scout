@@ -88,7 +88,7 @@ SCOUT keeps a list of the changes to a test, and the report marks those that can
 - **Long work goes on in the background.** Opening an app, recording and playing can take longer than one answer. The AI then says that it is still working and asks again. The first time on tvOS, SCOUT builds its remote, which can take minutes.
 - **Long texts are cut** at about 20 KB. The AI can ask for one part of a JSON body.
 - **DRM video is black** in the Simulator, so also in screenshots.
-- **A test that is open on the page.** If a test is open on the page while an AI changes it, open it again before you edit it there, or the AI's changes are lost.
+- **Two changes at once.** You and an AI can edit the same test without losing a change. If the AI changed a test that is open on the page, your next edit there isn't saved: the page shows the latest version and asks you to make the edit again. If you changed the test while the AI was editing it, the AI's change is made on your version, and what needed your yes is asked again.
 - **Only on the page:** pictures of recorded steps, played steps and baselines, and the marks of what changed in them. A report also holds the pictures of played steps, with the marks.
 
 ## Privacy

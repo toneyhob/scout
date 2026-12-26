@@ -62,6 +62,7 @@ export const uitests = {
   'uitests.checkTextLabel': { en: 'Text to check', th: 'ข้อความที่ต้องการตรวจ' },
   'uitests.checkApiLabel': { en: 'API to check', th: 'API ที่ต้องการตรวจ' },
   'uitests.checkMenuLabel': { en: 'Check {check}', th: 'check {check}' },
+  'uitests.changedElsewhere': { en: 'This test was changed elsewhere, for example by an AI. The latest version is shown; make your change again.', th: 'test นี้ถูกแก้จากที่อื่น เช่น โดย AI ตอนนี้แสดงเวอร์ชันล่าสุดแล้ว แก้ใหม่อีกครั้ง' },
   'uitests.save': { en: 'Save', th: 'บันทึก' },
   'uitests.cancel': { en: 'Cancel', th: 'ยกเลิก' },
   'uitests.edit': { en: 'Edit', th: 'แก้' },

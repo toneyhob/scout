@@ -86,7 +86,9 @@ struct TestStore: Sendable {
         return t
     }
 
-    func save(_ t: UITestCase) throws {
+    /// Returns the new `updatedAt`.
+    @discardableResult
+    func save(_ t: UITestCase) throws -> Double {
         var t = t
         t.updatedAt = Date().timeIntervalSince1970
         try write(t)
@@ -113,10 +115,11 @@ struct TestStore: Sendable {
             }
         }
         // Recorded responses of deleted steps go with them; with data that can't be read, at a later save.
-        guard var data = try? loadData(bundleId: t.bundleId, testId: t.id) else { return }
+        guard var data = try? loadData(bundleId: t.bundleId, testId: t.id) else { return t.updatedAt }
         let before = data.entries.count
         data.entries.removeAll { e in e.step.map { !keep.contains($0) } ?? false }
         if data.entries.count != before { try saveData(data, bundleId: t.bundleId, testId: t.id) }
+        return t.updatedAt
     }
 
     /// The test's recorded responses; none when it has no `data.json`. Throws `.dataUnreadable` when there is one that can't

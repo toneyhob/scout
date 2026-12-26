@@ -61,8 +61,9 @@ export const api = {
     list: (bundleId: string) => request<{ items: TestSummary[] }>(`/api/tests?bundleId=${enc(bundleId)}`).then((r) => r.items),
     create: (body: { name: string; bundleId: string; udid: string }) => request<UITestCase>('/api/tests', post(body)),
     get: (bundleId: string, id: string) => request<UITestCase>(testPath(bundleId, id)),
+    /** Refused when `t.updatedAt` isn't the stored one; the answer has the new one. */
     save: (t: UITestCase) =>
-      request<void>(testPath(t.bundleId, t.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }),
+      request<{ updatedAt: number }>(testPath(t.bundleId, t.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(t) }),
     remove: (bundleId: string, id: string) => request<void>(testPath(bundleId, id), { method: 'DELETE' }),
     /** A screen pass can replace an unsettled recording image with a settled played one: `version` keeps the browser
      *  from showing a cached one. */

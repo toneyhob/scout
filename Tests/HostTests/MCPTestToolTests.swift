@@ -372,6 +372,84 @@ final class MCPTestToolTests: XCTestCase {
         XCTAssertNil(now.settings?.player)
     }
 
+    private let changedSince = Script.Answer.no(.conflict, testChanged)
+
+    /// A stand-in where the page saves the test just after a tool has read it.
+    private func changedMeanwhile(_ test: UITestCase) async throws -> (Script, UITestCase) {
+        let script = try await useScript()
+        var later = test
+        later.updatedAt += 1
+        later.settings?.stepTimeout = 33
+        await show(test, in: script)
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)", [.json(test), .json(later)])
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)/steps/\(test.steps[0].id)/screen", [.json(StepScreen())])
+        await script.set("POST /api/tests/\(Self.app)/\(test.id)/duplicate", [.json(test)])
+        return (script, later)
+    }
+
+    /// The change is made again on the test as the page left it, once.
+    func testAnEditOnAnOldCopyIsMadeAgain() async throws {
+        let test = try saveTest(), path = "/api/tests/\(Self.app)/\(test.id)"
+        let edits: [(tool: String, input: [String: Any])] = [
+            ("edit_test", ["settings": ["quiet": 1]]), ("set_video", ["video": "app"]),
+            ("add_check", ["step": 1, "kind": "noApiErrors"]), ("duplicate_test", ["name": "Copy"]),
+        ]
+        for (tool, input) in edits {
+            let (script, later) = try await changedMeanwhile(test)
+            await script.set("PUT \(path)", [changedSince, .json(SavedAt(updatedAt: 9))])
+            if tool == "add_check" {
+                var made = later
+                made.steps[0].checks.append(Check(id: "c-0000000a", kind: .noApiErrors))
+                await script.set("GET \(path)", [.json(test), .json(later), .json(made)])
+            } else if tool == "duplicate_test" {
+                await script.set("GET \(path)", [.json(test), .json(test), .json(later)])
+            }
+            _ = try await text(tool, of(test, input))
+            let puts = await script.asked.filter { $0.what == "PUT \(path)" }
+            XCTAssertEqual(puts.count, 2, tool)
+            let sent = try JSONDecoder().decode(UITestCase.self, from: XCTUnwrap(puts.last).body)
+            XCTAssertEqual(sent.updatedAt, later.updatedAt, tool)
+            XCTAssertEqual(sent.settings?.stepTimeout, 33, tool)
+            switch tool {
+            case "edit_test": XCTAssertEqual(sent.settings?.quiet, 1)
+            case "set_video": XCTAssertNil(sent.settings?.player)
+            case "add_check": XCTAssertEqual(sent.steps[0].checks.last?.kind, .noApiErrors)
+            default: XCTAssertEqual(sent.name, "Copy")
+            }
+
+            await script.set("GET \(path)", [.json(test)])
+            await script.set("PUT \(path)", [changedSince])
+            let refused = try await refusal(tool, of(test, input))
+            XCTAssertEqual(refused, "This test was changed on the page at the same moment; read it again with get_test", tool)
+            let all = await script.asked.filter { $0.what == "PUT \(path)" }
+            XCTAssertEqual(all.count, 4, tool)
+        }
+    }
+
+    /// The person agreed to a change of another state, so they are asked again.
+    func testACodeIsVoidAfterAChangeInBetween() async throws {
+        var test = try saveTest()
+        test.steps[0].checks = [Check(id: "c-0000000b", kind: .noApiErrors)]
+        let path = "/api/tests/\(Self.app)/\(test.id)"
+        for (tool, input) in [("remove_check", ["check": "c-0000000b"]), ("edit_test", ["delete_step": 1])] as [(String, [String: Any])] {
+            let (script, later) = try await changedMeanwhile(test)
+            await script.set("GET \(path)", [.json(test), .json(test), .json(later)])
+            await script.set("PUT \(path)", [changedSince, .json(SavedAt(updatedAt: 9))])
+            var input = of(test, input)
+            input["code"] = try code(in: try await text(tool, input))
+            let again = try await text(tool, input)
+            assert(again, has: "That code doesn't allow this", "Nothing has changed yet")
+            var puts = await script.asked.filter { $0.what == "PUT \(path)" }
+            XCTAssertEqual(puts.count, 1, tool)
+
+            input["code"] = try code(in: again)
+            _ = try await text(tool, input)
+            puts = await script.asked.filter { $0.what == "PUT \(path)" }
+            XCTAssertEqual(puts.count, 2, tool)
+            XCTAssertEqual(try JSONDecoder().decode(UITestCase.self, from: XCTUnwrap(puts.last).body).updatedAt, later.updatedAt)
+        }
+    }
+
     func testEditLockGoesOnInOrder() async throws {
         actor Log {
             var all: [Int] = []

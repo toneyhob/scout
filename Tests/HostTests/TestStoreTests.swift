@@ -157,7 +157,7 @@ final class TestStoreTests: XCTestCase {
         var t = try make()
         t.steps = [Step(id: "s1", action: .press(.up), screenshot: false)]
         t.settings = TestSettings(mockEndpoints: ["GET a.com/x"])
-        try store.save(t)
+        t.updatedAt = try store.save(t)
         let data = RecordedData(entries: [entry("d-00000001", step: nil), entry("d-00000002", step: "s1")])
         try store.saveData(data, bundleId: bundle, testId: t.id)
         let path = root.appendingPathComponent("tests/\(bundle)/\(t.id)/data.json").path

@@ -93,7 +93,8 @@ struct TestImports: Sendable {
         if mode == .new, try store.exists(bundleId: bundleId, id: testId) { throw TestImportError.alreadyExists }
         let taken = try claim(token: token)
         defer { try? FileManager.default.removeItem(at: taken) }
-        return try store.install(taken.appendingPathComponent("content"), mode: mode)
+        // An edit must not compare itself with the test that this replaces.
+        return try TestStore.editLock.withLock { try store.install(taken.appendingPathComponent("content"), mode: mode) }
     }
 
     /// Takes the token's folder away, so a second confirm finds none. Dated now, or `reset` could remove a folder

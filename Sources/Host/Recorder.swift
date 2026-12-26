@@ -348,9 +348,10 @@ actor Recorder {
         let launchScreen = await launchWindow(final, player: player)
         let saved: Result<UITestCase, Error> = Result {
             var test = try store.load(bundleId: final.bundleId, id: final.testId)
+            // Nothing recorded replaces nothing, and an open copy of the test can still be saved.
+            guard !final.steps.isEmpty else { return test }
             let replaced = test.steps.dropFirst(final.keep)
-            // A re-record that recorded nothing replaces nothing.
-            if !final.steps.isEmpty { test.steps = Array(test.steps.prefix(final.keep)) + final.steps }
+            test.steps = Array(test.steps.prefix(final.keep)) + final.steps
             if let launchScreen {
                 // A new launch screen (a recording from step 1) makes the launch's baselines stale. Failing to drop
                 // them must not lose the recording.
@@ -360,7 +361,7 @@ actor Recorder {
             }
             // Saving the test drops the answers of replaced steps, and the mocked ones are to stay: they move to the
             // new steps first, so that no failure in between loses an edited one.
-            let before = keepMocks && !final.steps.isEmpty ? try store.loadData(bundleId: final.bundleId, testId: final.testId) : nil
+            let before = keepMocks ? try store.loadData(bundleId: final.bundleId, testId: final.testId) : nil
             if let before {
                 try store.saveData(recordedData(old: before, test: test, session: final),
                                    bundleId: final.bundleId, testId: final.testId)
@@ -373,20 +374,17 @@ actor Recorder {
                 throw error
             }
             // Failing to log must not lose the recording.
-            if !final.steps.isEmpty {
-                if final.keep == 0 {
-                    // A take-over keeps the launch's recorded answers, `keepMocks` the mocked ones; edited ones
-                    // too (`recordedData`).
-                    try? store.removeUndoneChanges(bundleId: final.bundleId, testId: final.testId, keepAnswers: tookOver || keepMocks)
-                } else {
-                    let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .rerecorded, step: final.keep + 1,
-                                            weakens: replaced.contains { !$0.checks.isEmpty })
-                    try? store.addChanges([change], bundleId: final.bundleId, testId: final.testId)
-                }
+            if final.keep == 0 {
+                // A take-over keeps the launch's recorded answers, `keepMocks` the mocked ones; edited ones
+                // too (`recordedData`).
+                try? store.removeUndoneChanges(bundleId: final.bundleId, testId: final.testId, keepAnswers: tookOver || keepMocks)
+            } else {
+                let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .rerecorded, step: final.keep + 1,
+                                        weakens: replaced.contains { !$0.checks.isEmpty })
+                try? store.addChanges([change], bundleId: final.bundleId, testId: final.testId)
             }
-            // Without kept mocks the data follows the steps: saved only once the test is, and untouched when nothing
-            // was recorded.
-            if !final.steps.isEmpty, before == nil {
+            // Without kept mocks the data follows the steps: saved only once the test is.
+            if before == nil {
                 // The first recording of a test keeps nothing of the old data, so it needn't be readable.
                 let old = final.keep == 0 && !tookOver ? RecordedData()
                     : try store.loadData(bundleId: final.bundleId, testId: final.testId)

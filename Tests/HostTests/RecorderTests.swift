@@ -1047,6 +1047,21 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(logged, [])
     }
 
+    /// The page's copy of the test, and a code given for it, stay good.
+    func testRecordingNothingSavesNothing() async throws {
+        try saveSteps(3)
+        let file = store.root.appendingPathComponent("tests/\(bundle)/\(test.id)/test.json")
+        let before = try Data(contentsOf: file), saved = try store.load(bundleId: bundle, id: test.id)
+        try await takeOver(keep: 2)
+        let retaken = try await recorder.stop()
+        XCTAssertEqual(retaken, saved)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        try await startRecording()
+        let again = try await recorder.stop()
+        XCTAssertEqual(again, saved)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+    }
+
     func testTakeOverKeepsOpeningScreen() async throws {
         try allowLaunchSettle()
         try saveSteps(1)

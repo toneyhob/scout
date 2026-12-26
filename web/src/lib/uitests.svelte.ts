@@ -4,8 +4,13 @@ import { lang } from './lang.svelte'
 import { justPlayed, type ReportRun } from './report'
 import { session } from './session.svelte'
 import { afterImport, saveFile } from './transfer'
-import { LAUNCH_ID, mergedSettings, recordedScreens, restoredSettings, withChecks } from './ui'
+import { LAUNCH_ID, checksOf, mergedSettings, recordedScreens, restoredSettings, withChecks } from './ui'
 import type { Check, RecordedPlayer, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
+
+/** The Host's refusal of an edit made from an old copy of the test. */
+const CHANGED = 'This test changed since it was opened'
+
+type EndpointSettings = Pick<TestSettings, 'mockEndpoints'> | Pick<TestSettings, 'backgroundOverrides'>
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -56,7 +61,7 @@ class UITests {
   private playerReads = new Map<string, object>()
   /** The test whose runs are known: until then the open test may be about to show one. */
   private runsOf = $state<string | null>(null)
-  /** The last settings save under way of each test, by test id: the test as saved, or null when it failed. */
+  /** The last edit or read under way of each test, by test id: the test as saved or read, or null when it failed. */
   private saves = new Map<string, Promise<UITestCase | null>>()
   private bundleId = ''
   private udid = ''
@@ -95,10 +100,8 @@ class UITests {
     if (!bundleId) return
     this.error = ''
     try {
-      const t = await api.tests.get(bundleId, id)
-      if (this.bundleId !== bundleId) return
-      this.select(t)
-      await this.loadRuns()
+      await this.reread(bundleId, id, (t) => { if (this.bundleId === bundleId) this.select(t) })
+      if (this.bundleId === bundleId) await this.loadRuns()
     } catch (e) {
       this.error = message(e)
     }
@@ -277,7 +280,7 @@ class UITests {
     }
   }
 
-  /** Whether a recording may start on the test it was asked for: waits for that test's settings saves (the Host reads
+  /** Whether a recording may start on the test it was asked for: waits for that test's edits (the Host reads
    *  the video to play from the saved test), and says no when one failed or another test was opened meanwhile. */
   private async canRecord(test: UITestCase): Promise<boolean> {
     for (let save; (save = this.saves.get(test.id)); ) if (!(await save)) return false
@@ -323,48 +326,85 @@ class UITests {
     }
   }
 
+  /** Runs `work` on a test once what is under way for it has ended, telling it how: the test as saved or read, null when
+   *  that failed. So no edit starts from a copy that another one is about to replace. */
+  private inOrder<T extends UITestCase | null>(id: string, work: (before?: UITestCase | null) => Promise<T>): Promise<T> {
+    const before = this.saves.get(id)
+    const run = async () => {
+      try {
+        return await work(before && (await before))
+      } finally {
+        if (this.saves.get(id) === ended) this.saves.delete(id)
+      }
+    }
+    const job = run()
+    const ended: Promise<UITestCase | null> = job.catch(() => null)
+    this.saves.set(id, ended)
+    return job
+  }
+
+  /** Reads a test again after its edits under way; `use` gets it before the next edit starts. */
+  private reread(bundleId: string, id: string, use: (t: UITestCase) => void): Promise<UITestCase> {
+    return this.inOrder(id, async () => {
+      const t = await api.tests.get(bundleId, id)
+      use(t)
+      return t
+    })
+  }
+
+  /** Saves `next`, made from the test as last read. When the test was changed elsewhere since, nothing is saved: the page
+   *  shows the latest version, and the error says so. */
+  private async put(next: UITestCase): Promise<UITestCase> {
+    const show = (t: UITestCase) => { if (this.current?.id === t.id) this.current = t }
+    try {
+      const saved = { ...next, ...(await api.tests.save(next)) }
+      show(saved)
+      return saved
+    } catch (e) {
+      if (message(e) !== CHANGED) throw e
+      show(await api.tests.get(next.bundleId, next.id))
+      await this.load(this.bundleId, this.udid)
+      throw new Error(t('uitests.changedElsewhere'))
+    }
+  }
+
+  /** Saves `change` of the open test, then runs `after`; null when that failed. After an edit under way it builds on what
+   *  that one saved, and stops when it failed, so its error stays on the page. The user may have opened another test
+   *  meanwhile; that one is left alone. */
+  private async edit(change: (t: UITestCase) => UITestCase, after?: (saved: UITestCase) => Promise<unknown>): Promise<UITestCase | null> {
+    const opened = this.current
+    if (!opened || this.recording || this.run) return null
+    return this.inOrder(opened.id, async (before) => {
+      if (before === null) return null
+      this.error = ''
+      try {
+        const saved = await this.put(change(this.current?.id === opened.id ? this.current : (before ?? opened)))
+        await after?.(saved)
+        return saved
+      } catch (e) {
+        this.error = message(e)
+        return null
+      }
+    })
+  }
+
   /** Saves these replay settings of the open test, keeping its others; null restores the defaults. True when saved. */
   async saveSettings(changes: Partial<TestSettings> | null): Promise<boolean> {
-    const t = this.current
-    if (!t || this.recording || this.run) return false
-    const save = this.putSettings(t, changes, this.saves.get(t.id)).finally(() => { if (this.saves.get(t.id) === save) this.saves.delete(t.id) })
-    this.saves.set(t.id, save)
-    return (await save) != null
-  }
-
-  /** `before` is the save of the same test under way: this one builds on what it saved, and stops when it failed, so
-   *  its error stays on the page. The user may have opened another test meanwhile; that one is left alone. */
-  private async putSettings(opened: UITestCase, changes: Partial<TestSettings> | null, before?: Promise<UITestCase | null>): Promise<UITestCase | null> {
-    let test = opened
-    if (before) {
-      const saved = await before
-      if (!saved) return null
-      test = this.current?.id === saved.id ? this.current : saved
-    }
-    this.error = ''
-    const next = { ...test, settings: changes ? mergedSettings(test.settings, changes) : restoredSettings(test.settings) }
-    try {
-      await api.tests.save(next)
-      if (this.current?.id === next.id) this.current = next
-    } catch (e) {
-      this.error = message(e)
-      return null
-    }
     // The list shows how many endpoints a test mocks.
-    await this.load(this.bundleId, this.udid)
-    return next
+    return !!(await this.edit((t) => ({ ...t, settings: changes ? mergedSettings(t.settings, changes) : restoredSettings(t.settings) }),
+      () => this.load(this.bundleId, this.udid)))
   }
 
-  /** Saves a change to the test's mocked or background endpoints, keeping its other settings. The test is read again
-   *  first, so steps or settings changed elsewhere while the panel was open are kept. Throws when the Host refuses:
+  /** Saves a change to the test's mocked or background endpoints, keeping its other settings. `change` gets the settings
+   *  as they are now, so what was changed elsewhere while the panel was open is kept. Throws when the Host refuses:
    *  the caller shows it, since the API data panel covers the page's own error banner. */
-  async saveEndpointSettings(test: UITestCase, patch: Pick<TestSettings, 'mockEndpoints'> | Pick<TestSettings, 'backgroundOverrides'>): Promise<UITestCase> {
-    const fresh = await api.tests.get(test.bundleId, test.id)
-    const next = { ...fresh, settings: mergedSettings(fresh.settings, patch) }
-    await api.tests.save(next)
-    if (this.current?.id === next.id) this.current = next
-    await this.load(this.bundleId, this.udid)
-    return next
+  saveEndpointSettings(test: UITestCase, change: (settings: TestSettings) => EndpointSettings): Promise<UITestCase> {
+    return this.inOrder(test.id, async () => {
+      const fresh = await api.tests.get(test.bundleId, test.id)
+      const saved = await this.put({ ...fresh, settings: mergedSettings(fresh.settings, change(mergedSettings(fresh.settings, {}))) })
+      await this.load(this.bundleId, this.udid)
+      return saved
+    })
   }
 
   async stopRecording() {
@@ -377,9 +417,12 @@ class UITests {
       const ended = this.recording
       this.recording = null
       this.leadNote = ''
-      if (this.current?.id === t.id) this.current = t
-      // `setRecording` sees no recording end when this comes first.
-      if (ended) this.recorded(ended)
+      // `setRecording` sees no recording end when this comes first. When it saw one it has read the test again, which
+      // may have been edited since: this answer is older.
+      if (ended) {
+        if (this.current?.id === t.id) this.current = t
+        this.recorded(ended)
+      }
       await this.load(this.bundleId, this.udid)
       await this.loadDataCount()
     } catch (e) {
@@ -420,36 +463,24 @@ class UITests {
     await this.open(t.id)
   }
 
-  /** Replaces the checks of one saved step, or of the opening screen for `LAUNCH_ID`; true when saved. */
-  async saveChecks(stepId: string, checks: Check[]) {
-    const t = this.current
-    if (!t || this.recording || this.run) return false
-    this.error = ''
-    try {
-      const next = withChecks(t, stepId, checks)
-      await api.tests.save(next)
-      if (this.current?.id === next.id) this.current = next
-      return true
-    } catch (e) {
-      this.error = message(e)
-      return false
-    }
+  /** Changes the checks of one saved step, or of the opening screen for `LAUNCH_ID`; true when saved. */
+  async saveChecks(stepId: string, change: (checks: Check[]) => Check[], after?: (saved: UITestCase) => Promise<unknown>) {
+    return !!(await this.edit((t) => withChecks(t, stepId, change(checksOf(t, stepId) ?? [])), after))
   }
 
   /** Appends a check to one saved step or the opening screen of the open test, unless another one than `testId` is
    *  open by now. The Host assigns its id, so the test is reloaded after saving; true when saved. */
   async addCheckTo(testId: string, stepId: string, check: Check) {
-    const t = this.current?.id === testId ? this.current : null
-    const step = t?.steps.find((s) => s.id === stepId)
-    const checks = stepId === LAUNCH_ID ? t?.launchChecks : step && (step.checks ?? [])
-    if (!t || !checks || !(await this.saveChecks(stepId, [...checks, { ...check, id: '' }]))) return false
-    try {
-      const fresh = await api.tests.get(t.bundleId, t.id)
-      if (this.current?.id === fresh.id) this.current = fresh
-    } catch (e) {
-      this.error = message(e)
-    }
-    return true
+    const t = this.current
+    if (t?.id !== testId || !checksOf(t, stepId)) return false
+    return this.saveChecks(stepId, (checks) => [...checks, { ...check, id: '' }], async () => {
+      try {
+        const fresh = await api.tests.get(t.bundleId, t.id)
+        if (this.current?.id === fresh.id) this.current = fresh
+      } catch (e) {
+        this.error = message(e)
+      }
+    })
   }
 
   /** No ids plays every test of the selected app. */
@@ -500,17 +531,7 @@ class UITests {
   }
 
   async deleteStep(stepId: string) {
-    const t = this.current
-    if (!t || this.recording || this.run) return
-    this.error = ''
-    try {
-      const next = { ...t, steps: t.steps.filter((s) => s.id !== stepId) }
-      await api.tests.save(next)
-      if (this.current?.id === next.id) this.current = next
-      await this.load(this.bundleId, this.udid)
-    } catch (e) {
-      this.error = message(e)
-    }
+    await this.edit((t) => ({ ...t, steps: t.steps.filter((s) => s.id !== stepId) }), () => this.load(this.bundleId, this.udid))
   }
 
   /** This recording has replaced files of its test. The opening screen has the same id in every one. */
@@ -525,9 +546,7 @@ class UITests {
     this.recording = r
     if (!r) this.leadNote = ''
     if (ended && !r && this.current?.id === ended.testId) {
-      const bundleId = ended.bundleId
-      api.tests.get(bundleId, ended.testId).then((t) => {
-        if (this.current?.id === t.id) this.current = t
+      this.reread(ended.bundleId, ended.testId, (t) => { if (this.current?.id === t.id) this.current = t }).then(() => {
         this.recorded(ended)
         this.loadDataCount()
         this.loadBaselines()

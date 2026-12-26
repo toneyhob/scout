@@ -13,7 +13,8 @@ interface Store {
   load(bundleId: string, udid: string): Promise<void>
   open(id: string): Promise<void>
   saveSettings(changes: Partial<TestSettings> | null): Promise<boolean>
-  saveChecks(stepId: string, checks: Check[]): Promise<boolean>
+  saveChecks(stepId: string, change: (checks: Check[]) => Check[]): Promise<boolean>
+  saveEndpointSettings(test: UITestCase, change: (s: TestSettings) => Partial<TestSettings>): Promise<UITestCase>
   deleteStep(stepId: string): Promise<void>
   rerecord(stepId: string): Promise<void>
   startRecording(player?: { player: PlayerSettings | undefined }): Promise<void>
@@ -38,6 +39,19 @@ let vite: ViteDevServer
 let u: Store
 let calls: { what: string; body?: { settings?: TestSettings; testId?: string; fromStepId?: string } }[] = []
 let refuseSave = false
+/** Tests as the Host has them, once saved or changed elsewhere. It refuses a save that isn't made from this state. */
+let disk: Record<string, UITestCase> = {}
+const onDisk = (id = 't-1') => host?.tests[id] ?? disk[id] ?? recorded(id)
+function write(x: UITestCase) {
+  const now = { ...x, updatedAt: onDisk(x.id).updatedAt + 0.1 }
+  if (host) host.tests[x.id] = now
+  else disk[x.id] = now
+  return now.updatedAt
+}
+/** Runs when a save arrives, before the Host looks at it. */
+let onSave = () => {}
+let holdStop = false
+let holdGet = false
 /** Lets every held answer to a save, or to the list, go. */
 let held: (() => void)[] = []
 const release = () => held.splice(0).forEach((go) => go())
@@ -68,17 +82,30 @@ before(async () => {
     if (init?.method === 'PUT') {
       calls.push({ what, body: JSON.parse(String(init.body)) })
       if (holdSave) await new Promise<void>((done) => held.push(done))
-      return refuseSave ? new Response('{"error":{"message":"Refused"}}', { status: 400 }) : new Response(null, { status: 204 })
+      if (refuseSave) return new Response('{"error":{"message":"Refused"}}', { status: 400 })
+      onSave()
+      const x: UITestCase = JSON.parse(String(init.body))
+      if (x.updatedAt !== onDisk(x.id).updatedAt) return Response.json({ error: { message: 'This test changed since it was opened' } }, { status: 409 })
+      const named = (checks: Check[] = []) => checks.map((c, i) => ({ ...c, id: c.id || `c-${x.updatedAt}-${i}` }))
+      return Response.json({ updatedAt: write({ ...x, launchChecks: named(x.launchChecks), steps: x.steps.map((s) => ({ ...s, checks: named(s.checks) })) }) })
     }
     if (String(path) === '/api/record/start') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return new Response(null, { status: 204 }) }
     if (what === 'POST /api/reports') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return makeReport() }
     if (path === '/api/reports/rp-1') return new Response('<html>', { headers: { 'Content-Disposition': "attachment; filename*=UTF-8''Home.html" } })
     if (init?.method === 'DELETE') return new Response(null, { status: 204 })
     const id = /^\/api\/tests\/com\.example\.app\/([^/]+)$/.exec(String(path))?.[1]
+    if (path === '/api/record/stop') {
+      const x = onDisk()
+      if (holdStop) await new Promise<void>((done) => held.push(done))
+      return Response.json(x)
+    }
+    if (id) {
+      const x = onDisk(id)
+      if (holdGet) await new Promise<void>((done) => held.push(done))
+      return Response.json(x)
+    }
     if (host) {
       const [, , , , test, kind, name, file] = String(path).split('/')
-      if (id) return Response.json(host.tests[id])
-      if (path === '/api/record/stop') return Response.json(host.tests['t-1'])
       if (kind === 'steps' && file === 'screen') { reads.push(`${test}/${name}`); return host.screen(name) }
       if (kind === 'runs' && name) return Response.json({ id: name, testId: test, steps: [] })
       if (kind === 'runs') {
@@ -86,7 +113,6 @@ before(async () => {
         return Response.json({ items: (host.runs[test] ?? []).map((x) => ({ id: x })) })
       }
     }
-    if (id) return Response.json(recorded(id))
     if (holdList && String(path).startsWith('/api/tests?')) await new Promise<void>((done) => held.push(done))
     return Response.json({ items: [] })
   }
@@ -96,7 +122,11 @@ before(async () => {
 after(() => vite.close())
 
 beforeEach(async () => {
-  refuseSave = holdSave = holdList = holdRuns = false
+  refuseSave = holdSave = holdList = holdRuns = holdStop = holdGet = false
+  // What a failed test left waiting.
+  if (held.length) { release(); await wait() }
+  onSave = () => {}
+  disk = {}
   host = null
   reads = []
   saved = []
@@ -194,6 +224,7 @@ test('Record with a new choice does not start when another test is opened during
 
 test('Re-record does not start when another test is opened during a save, and else takes the step of its own test', async () => {
   for (const leaves of [true, false]) {
+    disk = {}
     u.current = recorded()
     calls = []
     holdSave = true
@@ -209,7 +240,8 @@ test('Re-record does not start when another test is opened during a save, and el
 })
 
 test('a finished save of checks or steps leaves the test opened meanwhile', async () => {
-  for (const save of [() => u.saveChecks('t-1-s', []), () => u.deleteStep('t-1-s')]) {
+  for (const save of [() => u.saveChecks('t-1-s', () => []), () => u.deleteStep('t-1-s')]) {
+    disk = {}
     u.current = recorded()
     holdSave = true
     const saving = save()
@@ -264,6 +296,150 @@ test('restoring the defaults keeps the video choice', async () => {
   assert.deepEqual(calls[0].body?.settings, { ...DEFAULT_SETTINGS, player: { video: 'scout' } })
 })
 
+// The Host refuses an edit made from an old copy: a person editing alone never sees that, one who edits what was changed
+// elsewhere is told.
+
+const CHANGED = 'This test was changed elsewhere, for example by an AI. The latest version is shown; make your change again.'
+const chk = (id: string): Check => ({ id, kind: 'playerNoErrors' })
+const without = (id: string) => (checks: Check[]) => checks.filter((c) => c.id !== id)
+/** The open test, as the Host has it: two steps with two checks each. */
+const editable = () => {
+  const made = recorded()
+  made.steps = [1, 2].map((n) => ({ ...made.steps[0], id: `s${n}`, checks: [chk(`c${n}a`), chk(`c${n}b`)] }))
+  disk = { 't-1': made }
+  u.current = structuredClone(made)
+  u.error = ''
+  calls = []
+}
+const edits: Record<string, () => Promise<unknown>> = {
+  settings: () => u.saveSettings({ stepTimeout: 9 }),
+  check: () => u.saveChecks('s1', without('c1a')),
+  otherCheck: () => u.saveChecks('s1', without('c1b')),
+  add: () => u.addCheckTo('t-1', 's1', chk('')),
+  mock: () => u.saveEndpointSettings(recorded(), (s) => ({ mockEndpoints: [...s.mockEndpoints, 'GET a'] })),
+  mockMore: () => u.saveEndpointSettings(recorded(), (s) => ({ mockEndpoints: [...s.mockEndpoints, 'GET b'] })),
+  step: () => u.deleteStep('s2'),
+  reset: () => u.saveSettings({ quiet: 1 }),
+}
+function assertAllSaved() {
+  assert.equal(u.error, '')
+  assert.equal(calls.length, Object.keys(edits).length)
+  const x = onDisk()
+  assert.deepEqual(x.steps.map((s) => s.id), ['s1'])
+  assert.equal(x.steps[0].checks?.length, 1)
+  assert.match(x.steps[0].checks![0].id, /^c-/)
+  assert.deepEqual(x.settings, { ...stored, stepTimeout: 9, quiet: 1, mockEndpoints: ['GET a', 'GET b'] })
+  assert.deepEqual(u.current, x)
+}
+
+test('one edit after another is saved, of every kind', async () => {
+  editable()
+  for (const edit of Object.values(edits)) await edit()
+  assertAllSaved()
+})
+
+test('edits made faster than they are saved all arrive', async () => {
+  editable()
+  holdSave = true
+  const all = Object.values(edits).map((edit) => edit())
+  await wait()
+  assert.equal(calls.length, 1)
+  holdSave = false
+  release()
+  await Promise.all(all)
+  assertAllSaved()
+})
+
+test('an edit of a test changed elsewhere is dropped, and the latest version is shown', async () => {
+  for (const kind of ['settings', 'check', 'add', 'step']) {
+    editable()
+    write({ ...onDisk(), name: 'By an AI' })
+    const theirs = onDisk()
+    const all = [edits[kind](), edits.otherCheck()]
+    await Promise.all(all)
+    assert.equal(calls.length, 1, kind)
+    assert.equal(u.error, CHANGED, kind)
+    assert.deepEqual(onDisk(), theirs, kind)
+    assert.deepEqual(u.current, theirs, kind)
+    await edits[kind]()
+    assert.equal(u.error, '', kind)
+    assert.notDeepEqual(onDisk(), theirs, kind)
+    assert.equal(onDisk().name, 'By an AI', kind)
+  }
+})
+
+test('the endpoint panel starts from the latest version, and says when that changes before it is saved', async () => {
+  editable()
+  write({ ...onDisk(), settings: { ...stored, mockEndpoints: ['GET ai'] } })
+  await edits.mock()
+  assert.deepEqual(onDisk().settings?.mockEndpoints, ['GET ai', 'GET a'])
+  onSave = () => { write({ ...onDisk(), name: 'By an AI' }) }
+  await assert.rejects(edits.mockMore, new Error(CHANGED))
+  assert.deepEqual(onDisk().settings?.mockEndpoints, ['GET ai', 'GET a'])
+  assert.deepEqual(u.current, onDisk())
+})
+
+test('Record does not start on a test changed elsewhere when its new choice was not saved', async () => {
+  editable()
+  write(onDisk())
+  await u.startRecording({ player: { video: 'scout' } })
+  assert.deepEqual(calls.map((c) => c.what), [SAVE])
+  assert.equal(u.error, CHANGED)
+})
+
+test('an edit after a recording is saved, whoever hears of the end first and however late', async () => {
+  for (const order of ['stop', 'message', 'late stop']) {
+    editable()
+    u.setRecording(rec([step('n1')]))
+    write({ ...onDisk(), steps: [step('n1')] })
+    if (order === 'stop') { await u.stopRecording(); u.setRecording(null) }
+    if (order === 'message') u.setRecording(null)
+    let stopping: Promise<void> | undefined
+    if (order === 'late stop') { holdStop = true; stopping = u.stopRecording(); await wait(); u.setRecording(null) }
+    await u.saveSettings({ stepTimeout: 9 })
+    holdStop = false
+    release()
+    await stopping
+    await wait()
+    await u.saveSettings({ quiet: 1 })
+    assert.equal(u.error, '', order)
+    assert.deepEqual(onDisk().steps.map((s) => s.id), ['n1'], order)
+    assert.deepEqual(u.current, onDisk(), order)
+  }
+})
+
+test('an edit while the test is read again waits for it', async () => {
+  editable()
+  holdSave = true
+  const first = edits.settings()
+  const opening = u.open('t-1')
+  await wait()
+  holdSave = false
+  holdGet = true
+  release()
+  await wait()
+  const second = edits.check()
+  await wait()
+  holdGet = false
+  release()
+  await Promise.all([first, opening, second])
+  assert.equal(u.error, '')
+  assert.deepEqual(onDisk().steps[0].checks?.map((c) => c.id), ['c1b'])
+  assert.equal(onDisk().settings?.stepTimeout, 9)
+  assert.deepEqual(u.current, onDisk())
+})
+
+test('an edit after a failed one is saved', async () => {
+  editable()
+  refuseSave = true
+  await edits.check()
+  assert.equal(u.error, 'Refused')
+  refuseSave = false
+  await edits.check()
+  assert.equal(u.error, '')
+  assert.deepEqual(u.current, onDisk())
+})
+
 // The recorded screens' players. The timeline asks for them whenever anything it shows changes; `look` is that.
 
 const look = async () => { u.readPlayers(); await wait() }
@@ -283,7 +459,7 @@ test('opening a test without runs reads each recorded screen once, and saving a 
   await reopen()
   assert.deepEqual(reads, steps(20).map((s) => `t-1/${s.id}`))
   assert.equal(u.players.s3.playerEvents?.[0].name, 's3')
-  await u.saveChecks('s1', [])
+  await u.saveChecks('s1', () => [])
   await look()
   await u.addCheckTo('t-1', 's2', { id: '', kind: 'playerNoErrors' })
   await look()

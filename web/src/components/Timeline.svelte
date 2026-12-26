@@ -93,30 +93,20 @@
 
   const editable = (c: Check) => c.kind === 'textIs' || c.kind === 'textContains' || c.kind === 'apiCalled' || (c.kind === 'eventSent' && !!Object.keys(c.params ?? {}).length)
 
-  /** The saved checks of a step, or of the opening screen for `LAUNCH_ID`; undefined for an unknown step. */
-  function checksOf(stepId: string): Check[] | undefined {
-    if (stepId === LAUNCH_ID) return test.launchChecks
-    const step = test.steps.find((x) => x.id === stepId)
-    return step && (step.checks ?? [])
-  }
-
   async function saveEdit() {
     const e = editing
-    const saved = e && checksOf(e.stepId)
-    if (!e || !saved) return
-    const checks = saved.map((c): Check => {
+    if (!e) return
+    editing = null
+    await u.saveChecks(e.stepId, (checks) => checks.map((c) => {
       if (c.id !== e.checkId) return c
       if (c.kind === 'apiCalled') return { ...c, api: e.api.trim() }
       if (c.kind === 'eventSent') return { ...c, params: e.params }
       return { ...c, text: e.text }
-    })
-    editing = null
-    await u.saveChecks(e.stepId, checks)
+    }))
   }
 
   function removeCheck(stepId: string, checkId: string) {
-    const checks = checksOf(stepId)
-    if (checks) u.saveChecks(stepId, checks.filter((c) => c.id !== checkId))
+    u.saveChecks(stepId, (checks) => checks.filter((c) => c.id !== checkId))
   }
 
   /** The check whose chip menu (edit / delete) is open. */

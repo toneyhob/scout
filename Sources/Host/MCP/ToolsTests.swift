@@ -92,7 +92,7 @@ extension MCPTool {
                         + "null goes back to SCOUT's automatic rule."),
                     app, code,
                 ], asksFirst: true) { args, _ in
-                MCPResult(text: try await c.edits.run { try await c.editTest(args) })
+                MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.editTest(args) } })
             },
             addCheck(c, group),
             MCPTool(name: "remove_check", title: "Remove a check", group: group, description: """
@@ -100,7 +100,7 @@ extension MCPTool {
                 person agrees. get_test shows the ids.
                 """, input: [test, MCPField(name: "check", type: .string, description: "The check's id.", required: true), app, code],
                 asksFirst: true) { args, _ in
-                MCPResult(text: try await c.edits.run { try await c.removeCheck(args) })
+                MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.removeCheck(args) } })
             },
             MCPTool(name: "set_video", title: "Choose the video", group: group, description: """
                 Chooses which video the app plays in a test, and whether loading it fails, to test error screens and retries. What \
@@ -115,7 +115,7 @@ extension MCPTool {
                     MCPField(name: "fail_loads", type: .integer, description: "Only the first so many loads fail. 0 means every load."),
                     app,
                 ]) { args, _ in
-                MCPResult(text: try await c.edits.run { try await c.setVideo(args) })
+                MCPResult(text: try await c.edits.run { try await c.onLatest { try await c.setVideo(args) } })
             },
             MCPTool(name: "duplicate_test", title: "Copy a test", group: group, description: """
                 Makes a copy of a test with its checks, settings and recorded answers, and answers the copy's id. Use it to try a \
@@ -299,6 +299,15 @@ extension ToolContext {
 
     func save(_ t: SavedTest) async throws {
         do { _ = try await scout.data("PUT", t.path, body: try JSONSerialization.data(withJSONObject: t.json)) } catch { throw helped(error) }
+    }
+
+    /// Runs `edit`, which reads a test and saves it, and once more when the page saved the test in between. The whole edit runs
+    /// again, so a code that the person gave for the test as it was allows nothing now.
+    func onLatest<T>(_ edit: () async throws -> T) async throws -> T {
+        do { return try await edit() } catch let e as MCPToolError where e.message == testChanged {}
+        do { return try await edit() } catch let e as MCPToolError where e.message == testChanged {
+            throw MCPToolError(message: "This test was changed on the page at the same moment; read it again with get_test")
+        }
     }
 
     /// The test's recorded answers, which aren't part of the test itself; nil when SCOUT can't read them.
@@ -541,10 +550,14 @@ extension ToolContext {
         if name == "" { throw MCPToolError(message: "`name` can't be empty") }
         let t = try await test(args)
         let made = try await scout.send("POST", t.path + "/duplicate", body: nil, as: UITestCase.self)
-        var copy = try await saved(made.bundleId, made.id)
         if let name {
-            copy.json["name"] = name
-            try await save(copy)
+            try await edits.run {
+                try await onLatest {
+                    var copy = try await saved(made.bundleId, made.id)
+                    copy.json["name"] = name
+                    try await save(copy)
+                }
+            }
         }
         return "Copied \(t.title) to “\(oneLine(name ?? made.name))” (\(made.id)), \(count(made.steps.count, "step"))."
     }
