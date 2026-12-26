@@ -48,11 +48,22 @@ struct SimulatorDriverFactory: DriverFactory {
 
 protocol ReplaySignals: SettleSignals {
     func stepActivity(udid: String, from: Double, to: Double) async -> (requests: [RunRequest], events: [RunEvent])
+    /// "<version> (<build>)" of the launched app; nil when it did not say.
+    func appVersion(udid: String, bundleId: String) async -> String?
+}
+
+extension ReplaySignals {
+    func appVersion(udid: String, bundleId: String) async -> String? { nil }
 }
 
 extension Hub: ReplaySignals {
     func axSnapshot(udid: String, bundleId: String) async -> AXSnapshot? {
         await axSnapshot(udid: udid, bundleId: bundleId, timeout: .seconds(2))
+    }
+
+    func appVersion(udid: String, bundleId: String) async -> String? {
+        guard let p = replayProbe(udid: udid, bundleId: bundleId), !p.appVersion.isEmpty else { return nil }
+        return p.appBuild.isEmpty ? p.appVersion : "\(p.appVersion) (\(p.appBuild))"
     }
 }
 
@@ -205,6 +216,7 @@ actor Runner {
                 let run = TestRun(id: store.newRunId(), testId: test.id, bundleId: test.bundleId, udid: udid,
                                   device: device, osVersion: osVersion, startedAt: now(), finishedAt: now(),
                                   status: .error, error: message, steps: test.steps.map { RunStep(stepId: $0.id) })
+                try? store.savePlayed(store.played(test, appVersion: nil), runId: run.id)
                 try? store.saveRun(run)
             }
             end()
@@ -299,6 +311,9 @@ actor Runner {
                           steps: steps.map { RunStep(stepId: $0.id) })
         run.screenInputs = screenInputs(test, settings: s)
         run.screensPending = screensPending && save
+        // Written before anything can end the run, so every run has it.
+        let played = save ? store.played(test, appVersion: nil) : nil
+        if let played { try? store.savePlayed(played, runId: run.id) }
         guard test.platform == "tvOS" else {
             return finish(&run, .error, error: "Replay supports tvOS first — iOS comes later", save: save, onUpdate: onUpdate)
         }
@@ -325,6 +340,11 @@ actor Runner {
                                         dataFile: dataFile, recordBodies: leadSteps != nil, player: s.player, readPlayer: true)
         } catch {
             return finish(&run, .error, error: Self.launchMessage(error), save: save, onUpdate: onUpdate)
+        }
+        // The version is known only once the app said hello.
+        if var played {
+            played.appVersion = await signals.appVersion(udid: udid, bundleId: test.bundleId)
+            try? store.savePlayed(played, runId: run.id)
         }
         let launchImage = save ? runImage(run, test, stepId: LaunchScreen.id) : nil
         let launchPrev = save ? prevImage(run, test, stepId: LaunchScreen.id) : nil

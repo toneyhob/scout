@@ -443,7 +443,7 @@ struct TestStore: Sendable {
             .appendingPathComponent("\(stepId).png")
     }
 
-    private func runDir(_ bundleId: String, _ testId: String, _ runId: String) throws -> URL {
+    func runDir(_ bundleId: String, _ testId: String, _ runId: String) throws -> URL {
         guard runId.range(of: "^[a-z]-[0-9a-f]{8}$", options: .regularExpression) != nil else { throw TestStoreError.invalidId }
         return try testDir(bundleId, testId).appendingPathComponent("runs").appendingPathComponent(runId)
     }

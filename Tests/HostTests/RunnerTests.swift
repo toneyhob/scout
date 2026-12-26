@@ -54,6 +54,10 @@ final class FakeSignals: ReplaySignals, @unchecked Sendable {
     /// The `from` of every `stepActivity` call.
     var activityFrom: [Double] { lock.withLock { _activityFrom } }
 
+    /// The launched app's version; nil when it did not say.
+    var version: String? { get { lock.withLock { _version } } set { lock.withLock { _version = newValue } } }
+    private var _version: String?
+    func appVersion(udid: String, bundleId: String) async -> String? { version }
     /// The probe's idle answer; nil like an old probe.
     var idle: IdleReport? { get { lock.withLock { _idle } } set { lock.withLock { _idle = newValue } } }
     private var _idle: IdleReport?
