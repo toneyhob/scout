@@ -934,9 +934,10 @@ final class MCPTestToolTests: XCTestCase {
         var started = try await sent("POST /api/record/start", to: script)
         XCTAssertNil(started)
         assert(try await text("start_recording", input.merging(["from_step": 1]) { $1 }), has: "That code doesn't allow this")
-        assert(try await text("start_recording", input), has: "Recording “Home”", "from step 2", "press")
+        assert(try await text("start_recording", input.merging(["firebase_debug": true]) { $1 }), has: "Recording “Home”", "from step 2", "press")
         started = try await sent("POST /api/record/start", to: script)
-        XCTAssertEqual(started, ["udid": "TV-1", "bundleId": Self.app, "testId": test.id, "fromStepId": "s-00000002", "keepMocks": true])
+        XCTAssertEqual(started, ["udid": "TV-1", "bundleId": Self.app, "testId": test.id, "fromStepId": "s-00000002", "keepMocks": true,
+                                 "firebaseDebug": true])
 
         // A step before failed at its check alone, so what is replaced is what was agreed.
         input["code"] = nil

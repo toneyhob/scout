@@ -77,6 +77,7 @@ Everything else happens at once, without a code:
 - Editing a recorded answer, or putting the recorded one back. This also replaces an edit that you made yourself, and SCOUT doesn't keep that edit. The recorded answer stays, unless the answer was first edited in SCOUT 0.5.0 or older, which didn't keep it.
 - Changing the settings, the name or the video of a test.
 - Clearing the list of requests or events.
+- Ending a recording or a run, also one that you started yourself (`stop_recording`, `stop_run`).
 
 SCOUT keeps a list of the changes to a test, and the report marks those that can hide a failure.
 
@@ -110,7 +111,7 @@ These can still show:
 Files can hold more than the AI reads. Look at what is inside before you share one:
 
 - **HAR file** (`export_har`): secrets are hidden by the same rule, so the same ones can still show. A HAR file saved from SCOUT's page hides only the headers `Authorization`, `Cookie`, `Proxy-Authorization`, `Set-Cookie`, `X-Access-Token`, `X-Api-Key` and `X-Auth-Token`, and nothing at all after "Show tokens" was pressed there.
-- **Test file** (`export_test`): it is not masked this way. It holds real screenshots, texts, events and recorded answers. In recorded answers SCOUT takes out the values of JSON fields and URL parameters that are named exactly `access_token`, `id_token`, `otp`, `password` or `refresh_token`, also in the variables of a GraphQL request, and it leaves out the headers `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`. Other names stay in the file, such as the field `accessToken` and the headers `X-Access-Token`, `X-Api-Key` and `X-Auth-Token`. Nothing else is cleaned: event parameters, the address of the test's own video, and answers that aren't JSON stay as they are.
+- **Test file** (`export_test`): it is not masked this way. It holds real screenshots, texts, events and recorded answers. In recorded answers SCOUT takes out the values of JSON fields and URL parameters that are named exactly `access_token`, `id_token`, `otp`, `password` or `refresh_token`, also in the variables of a GraphQL request, and it leaves out the headers `Authorization`, `Cookie`, `Proxy-Authorization` and `Set-Cookie`. Other names stay in the file, such as the field `accessToken` and the headers `X-Access-Token`, `X-Api-Key` and `X-Auth-Token`. Nothing else is cleaned: event parameters, the address of the test's own video, and answers that aren't JSON stay as they are. This cleaning happens only while SCOUT records: what you or an AI type into an edited answer stays in the file as it is.
 - **Edited answers in a test file:** the file keeps the recorded answer behind each edit. If you edit an answer to remove private data, that data is still in the file.
 - **Report** (`make_report`): it holds real screenshots, the hosts and paths of requests, error texts, the names of Firebase events, what checks expected and found, and the values of Firebase events that a check looks at. It has no query strings, headers or bodies of requests.
 
@@ -507,7 +508,7 @@ Inputs:
 
 #### `compare_screens`: Compare screens again
 
-Compares the screens of a run again with the baselines as they are now, without playing the test, and answers which differ and where. Use it after a baseline changed; a run is compared by itself when it ends.
+Compares the screens of a run again with the baselines as they are now, without playing the test, and answers which differ and where. Use it after a baseline changed; a run is compared by itself when it ends. A screen that has no baseline yet can become its first one, also when the run is old.
 
 Inputs:
 

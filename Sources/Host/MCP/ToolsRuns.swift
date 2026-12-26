@@ -97,7 +97,8 @@ extension MCPTool {
             },
             MCPTool(name: "compare_screens", title: "Compare screens again", group: group, description: """
                 Compares the screens of a run again with the baselines as they are now, without playing the test, and answers which \
-                differ and where. Use it after a baseline changed; a run is compared by itself when it ends.
+                differ and where. Use it after a baseline changed; a run is compared by itself when it ends. \
+                A screen that has no baseline yet can become its first one, also when the run is old.
                 """, input: [test, run, app]) { args, _ in
                 MCPResult(text: try await c.compareScreens(args))
             },

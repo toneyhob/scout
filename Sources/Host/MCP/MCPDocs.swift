@@ -128,6 +128,7 @@ enum MCPDocs {
         keep that edit. The recorded answer stays, unless the answer was first edited in SCOUT 0.5.0 or older, which didn't keep it.
         - Changing the settings, the name or the video of a test.
         - Clearing the list of requests or events.
+        - Ending a recording or a run, also one that you started yourself (`stop_recording`, `stop_run`).
 
         SCOUT keeps a list of the changes to a test, and the report marks those that can hide a failure.
 
@@ -182,7 +183,8 @@ enum MCPDocs {
         \(list(DataRules.secretNames.sorted())), also in the variables of a GraphQL request, and it leaves out the headers \
         \(list(headers(Scrub.credentialHeaders), "and")). Other names stay in the file, such as the field `accessToken` and the headers \
         \(list(headers(Masking.sensitive.subtracting(Scrub.credentialHeaders)), "and")). Nothing else is cleaned: event parameters, the \
-        address of the test's own video, and answers that aren't JSON stay as they are.
+        address of the test's own video, and answers that aren't JSON stay as they are. This cleaning happens only while SCOUT records: \
+        what you or an AI type into an edited answer stays in the file as it is.
         - **Edited answers in a test file:** the file keeps the recorded answer behind each edit. If you edit an answer to remove private \
         data, that data is still in the file.
         - **Report** (`make_report`): it holds real screenshots, the hosts and paths of requests, error texts, the names of Firebase events, what \
