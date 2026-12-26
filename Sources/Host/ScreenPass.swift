@@ -96,13 +96,19 @@ struct ScreenPass: Sendable {
     }
 
     /// Logs the screen as soon as it is the baseline: comparing takes seconds, and a run started meanwhile keeps the
-    /// list it finds.
+    /// list it finds. The run's played test gets it too: a re-record or a replacing import takes it off the test's list.
     private func acceptOne(_ run: TestRun, _ test: UITestCase, stepId: String, by: ChangeAuthor) throws {
         try copyIn(run, test, stepId: stepId)
         let i = test.steps.firstIndex { $0.id == stepId }
         let change = TestChange(at: Date().timeIntervalSince1970, by: by, kind: .screenAccepted, step: i.map { $0 + 1 } ?? 0,
                                 element: i.flatMap { test.steps[$0].target?.label }, run: run.id, weakens: true)
-        try store.addChanges([change], bundleId: run.bundleId, testId: run.testId)
+        try TestStore.editLock.withLock {
+            try store.addChanges([change], bundleId: run.bundleId, testId: run.testId)
+            if var played = store.loadPlayed(bundleId: run.bundleId, testId: run.testId, runId: run.id) {
+                played.changes.append(change)
+                try? store.savePlayed(played, runId: run.id)
+            }
+        }
     }
 
     /// Whether the test has a run whose screens are still to be compared, or being compared or accepted now.

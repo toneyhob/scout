@@ -705,6 +705,40 @@ final class ScreenPassTests: XCTestCase {
         XCTAssertEqual(out.steps[0].screen?.baseline, run.id)
     }
 
+    func testAcceptStaysInTheReportAfterAReRecord() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        let run = makeRun(t, steps: [played("s1")])
+        try store.saveRun(run)
+        try store.savePlayed(store.played(t, appVersion: nil), runId: run.id)
+        try play(run, "s1", squares: [square])
+
+        let out = try await pass().accept(run: run, stepId: "s1", by: .page)
+        let listed = store.loadChanges(bundleId: bundle, testId: t.id)
+        XCTAssertEqual(listed.map(\.kind), [.screenAccepted])
+        var report = try ReportModel.test(store: store, run: out)
+        XCTAssertEqual(report.changes, listed)
+        XCTAssertEqual(report.weakened, 1)
+
+        try store.removeUndoneChanges(bundleId: bundle, testId: t.id, keepAnswers: false)
+        report = try ReportModel.test(store: store, run: out)
+        XCTAssertEqual(report.changes, listed)
+        XCTAssertEqual(report.weakened, 1)
+    }
+
+    func testAcceptOnARunWithoutAPlayedTest() async throws {
+        let t = try makeTest(steps: ["s1"])
+        try record(t, "s1", settled: true)
+        let run = makeRun(t, steps: [played("s1")])
+        try play(run, "s1", squares: [square])
+
+        let out = try await pass().accept(run: run, stepId: "s1", by: .page)
+        XCTAssertEqual(out.steps[0].screen?.status, .match)
+        XCTAssertEqual(store.loadChanges(bundleId: bundle, testId: t.id).map(\.kind), [.screenAccepted])
+        let file = try store.runDir(bundle, t.id, run.id).appendingPathComponent("test.json")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testBusyWhilePendingOrComparing() async throws {
         let t = try makeTest(steps: ["s1"])
         let other = try makeTest(steps: ["s1"])
