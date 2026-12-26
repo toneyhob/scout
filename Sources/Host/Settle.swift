@@ -220,7 +220,8 @@ struct Settler: Sendable {
                             stopped: stopped, videoRect: videoRect)
     }
 
-    private func gateClear(udid: String, bundleId: String, after: Double, settings: TestSettings) async -> Bool {
+    /// Whether the app looks idle now, `quiet` after its last focus change and `after`.
+    func gateClear(udid: String, bundleId: String, after: Double, settings: TestSettings) async -> Bool {
         guard await signals.inFlight(udid: udid, ignoring: settings.waitIgnore) == 0 else { return false }
         let focus = await signals.lastFocusChange(udid: udid) ?? 0
         guard now() - max(focus, after) >= settings.quiet else { return false }

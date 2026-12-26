@@ -34,6 +34,18 @@ struct RecordingState: Codable, Sendable {
 
 enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecording, probeTooOld }
 
+/// What a press made outside a replay asks about the recording it may be part of.
+protocol PressRecorder: Sendable {
+    /// Steps recorded so far in a recording of this app; nil when none runs.
+    func recordedSteps(udid: String, bundleId: String) async -> Int?
+    /// Waits until a step after the first `count` exists and has its final screenshot. False after `timeout`.
+    func waitForStep(after count: Int, timeout: Duration) async -> Bool
+    /// Whether the screen had settled on the newest step's screenshot.
+    func lastStepSettled() async -> Bool
+}
+
+extension Recorder: PressRecorder {}
+
 /// A response the probe reported while recording, as received (secrets still in it).
 struct CapturedResponse: Sendable {
     var ts: Double
@@ -85,6 +97,8 @@ actor Recorder {
     private var session = UUID()
     private var helloWaiter: CheckedContinuation<Bool, Never>?
     private var settleTask: Task<Void, Never>?
+    /// Settle timers whose task has not ended, with the capture it waits for.
+    private var settling = 0
     /// Captures in flight, by step id (`LaunchScreen.id` for the launch screen): at most one per id.
     private var captures: [String: Task<Void, Never>] = [:]
     /// AX snapshots waiting for their step's window to close, by step id (`LaunchScreen.id` for the launch screen).
@@ -284,6 +298,26 @@ actor Recorder {
         restartSettle()
     }
 
+    func recordedSteps(udid: String, bundleId: String) -> Int? {
+        guard let s = state, s.udid == udid, s.bundleId == bundleId else { return nil }
+        return s.steps.count
+    }
+
+    /// Also false once the recording has ended or the caller is cancelled.
+    func waitForStep(after count: Int, timeout: Duration) async -> Bool {
+        let mine = session, end = ContinuousClock.now + timeout
+        while session == mine, let steps = state?.steps {
+            if steps.count > count, steps.last?.screenshot == true, settling == 0, captures.isEmpty { return true }
+            guard ContinuousClock.now < end else { return false }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
+        }
+        return false
+    }
+
+    func lastStepSettled() -> Bool {
+        state?.steps.last.flatMap { keptSettled[$0.id] } ?? false
+    }
+
     /// `by` is who asked for the recording, for the test's list of changes.
     func stop(by: ChangeAuthor = .page) async throws -> UITestCase {
         // Claim the session before the first suspension so an overlapping stop() cannot save it twice.
@@ -451,11 +485,14 @@ actor Recorder {
         settleTask?.cancel()
         let mine = session
         let delay = settle
+        settling += 1
         settleTask = Task { [weak self] in
-            do { try await Task.sleep(for: delay) } catch { return }
-            await self?.captureLast(mine)
+            if (try? await Task.sleep(for: delay)) != nil { await self?.captureLast(mine) }
+            await self?.settleEnded()
         }
     }
+
+    private func settleEnded() { settling -= 1 }
 
     private func captureLast(_ mine: UUID) async {
         guard session == mine, let s = state else { return }

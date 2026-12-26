@@ -133,7 +133,7 @@ final class FakeQueueDriver: ReplayDriver, DriverStopping, @unchecked Sendable {
     private let lock = NSLock()
     private var _stops = 0
     private var _alive = true
-    private var _onPress: (@Sendable () async -> Void)?
+    private var _onPress: (@Sendable () async throws -> Void)?
     private var _onAlive: (@Sendable () async -> Void)?
     private var _onStop: (@Sendable () async -> Void)?
     var isAlive: Bool {
@@ -147,10 +147,10 @@ final class FakeQueueDriver: ReplayDriver, DriverStopping, @unchecked Sendable {
     func die() { lock.withLock { _alive = false } }
     var stops: Int { lock.withLock { _stops } }
     var keys: [RemoteKey] { inner.keys }
-    func set(onPress: @escaping @Sendable () async -> Void) { lock.withLock { _onPress = onPress } }
+    func set(onPress: @escaping @Sendable () async throws -> Void) { lock.withLock { _onPress = onPress } }
     func press(_ key: RemoteKey) async throws -> Int {
         let n = try await inner.press(key)
-        if let hook = lock.withLock({ _onPress }) { await hook() }
+        if let hook = lock.withLock({ _onPress }) { try await hook() }
         return n
     }
     func stop() async {

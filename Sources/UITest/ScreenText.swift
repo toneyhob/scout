@@ -12,6 +12,12 @@ public struct ScreenElement: Codable, Sendable, Equatable {
     public var selected: Bool
     /// What a `Check` takes as `element`.
     public var element: StepTarget
+
+    public init(text: String, value: String? = nil, identifier: String? = nil, kind: String, focused: Bool = false,
+                selected: Bool = false, element: StepTarget) {
+        self.text = text; self.value = value; self.identifier = identifier; self.kind = kind
+        self.focused = focused; self.selected = selected; self.element = element
+    }
 }
 
 /// A snapshot as the texts a person would read off the screen, in reading order.

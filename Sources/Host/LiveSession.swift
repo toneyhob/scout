@@ -16,6 +16,28 @@ struct LiveState: Codable, Sendable, Equatable, ResponseEncodable {
 
 enum LiveError: Error, Equatable { case starting, notOpen, needsOpen, pressing, remoteGone, noMockData }
 
+/// The app's screen as a script or an AI reads it.
+struct LiveScreen: Codable, Sendable, ResponseEncodable {
+    struct Player: Codable, Sendable {
+        var status: String
+        var position: Double
+        var audio, subtitles: String?
+    }
+    var app: String
+    /// False: the app did not answer; `texts` is then empty and means nothing.
+    var answered: Bool
+    var settled: Bool
+    var focus: ScreenElement?
+    var texts: [ScreenElement]
+    /// How many more texts there were.
+    var left: Int
+    /// nil when the app has no player.
+    var player: Player?
+    var state: LiveState
+    /// While recording.
+    var recordedSteps: Int?
+}
+
 /// Owns the driver: keeps it open with one app between requests, and lends it to replays and lead-ins of that app.
 /// Every other replay gets a driver of its own, started and stopped with it.
 actor LiveSession: DriverFactory {
@@ -26,7 +48,11 @@ actor LiveSession: DriverFactory {
     private let store: TestStore
     private let signals: ScreenSource
     private let shots: Screenshotter
+    private let settler: Settler
+    private let recorder: PressRecorder?
     private let idleAfter: Duration
+    /// Seconds a press waits for the screen, and for its step in a recording.
+    private let pressLimit, stepLimit: Double
     private let isBusy: @Sendable () async -> Bool
     private let onChange: @Sendable (LiveState) -> Void
 
@@ -38,15 +64,21 @@ actor LiveSession: DriverFactory {
     /// Changes when a session opens or ends; work under an old token stops its driver and changes nothing.
     private var token = 0
     private var idle: Task<Void, Never>?
+    /// A press of this session is not answered yet.
+    private var pressing = false
 
     /// The inner factory starts one shared driver, so each start waits until the driver before it has stopped.
     private var slotTaken = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(drivers: DriverFactory, launcher: AppRelauncher, store: TestStore, signals: ScreenSource, shots: Screenshotter,
-         idleAfter: Duration = .seconds(600), isBusy: @escaping @Sendable () async -> Bool = { false },
+         idleAfter: Duration = .seconds(600), recorder: PressRecorder? = nil, pressLimit: Double = 10, stepLimit: Double = 2,
+         match: @escaping @Sendable (URL, URL) -> Bool = Snapshot.framesMatch,
+         isBusy: @escaping @Sendable () async -> Bool = { false },
          onChange: @escaping @Sendable (LiveState) -> Void) {
         self.drivers = drivers; self.launcher = launcher; self.store = store; self.signals = signals; self.shots = shots
+        self.settler = Settler(signals: signals, shots: shots, match: match)
+        self.recorder = recorder; self.pressLimit = pressLimit; self.stepLimit = stepLimit
         self.idleAfter = idleAfter; self.isBusy = isBusy; self.onChange = onChange
     }
 
@@ -122,7 +154,7 @@ actor LiveSession: DriverFactory {
                 if await driver.isAlive { return LentDriver(driver: driver, owner: self, token: t) }
                 if t == token {
                     lent = false
-                    await end(reason: "The remote stopped answering — open the app again")
+                    await end(reason: Self.noRemote)
                 } else {
                     await discard(driver)
                 }
@@ -149,9 +181,131 @@ actor LiveSession: DriverFactory {
         opened(testId: nil)
     }
 
+    // MARK: Press and read
+
+    /// Presses the key and answers the screen it led to, settled or not, in about `pressLimit`.
+    func press(_ key: RemoteKey) async throws -> LiveScreen {
+        let t = token
+        try checkPressable(t)
+        guard !pressing else { throw LiveError.pressing }
+        guard let driver, let udid = state.udid, let bundleId = state.bundleId else { throw LiveError.notOpen }
+        pressing = true
+        // A session opened since has a flag of its own.
+        defer { if t == token { pressing = false } }
+        restartIdle()
+        let steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
+        try checkPressable(t)
+        do {
+            _ = try await driver.press(key)
+        } catch let e as CancellationError {
+            // The caller went away, not the remote.
+            throw e
+        } catch {
+            guard t == token else { throw LiveError.notOpen }
+            remoteGone()
+            throw LiveError.remoteGone
+        }
+        try checkPressable(t)
+        let settled = await settle(udid: udid, bundleId: bundleId, recorded: steps)
+        try Task.checkCancellation()
+        try checkPressable(t)
+        return try await read(t, udid: udid, bundleId: bundleId, settled: settled)
+    }
+
+    /// The screen as it is now; `settled` says whether the app looks idle, without comparing frames.
+    func screen() async throws -> LiveScreen {
+        let t = token
+        guard state.status == .ready, let udid = state.udid, let bundleId = state.bundleId else { throw LiveError.notOpen }
+        let idle = await settler.gateClear(udid: udid, bundleId: bundleId, after: 0, settings: settings(bundleId))
+        return try await read(t, udid: udid, bundleId: bundleId, settled: idle)
+    }
+
+    /// A small JPEG of the screen.
+    func screenshot() async throws -> Data {
+        let t = token
+        guard state.status == .ready, let udid = state.udid else { throw LiveError.notOpen }
+        let png = Settler.scratchRoot.appendingPathComponent("scout-live-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: png) }
+        try FileManager.default.createDirectory(at: Settler.scratchRoot, withIntermediateDirectories: true)
+        try await shots.capture(udid: udid, to: png)
+        guard t == token else { throw LiveError.notOpen }
+        guard let jpeg = ReportImage.jpeg(png: png) else { throw CocoaError(.fileReadCorruptFile) }
+        return jpeg
+    }
+
+    /// Asked again after each wait of a press.
+    private func checkPressable(_ t: Int) throws {
+        guard t == token, state.status == .ready else { throw LiveError.notOpen }
+        guard !lent else { throw RunnerError.busy }
+        guard !state.needsOpen else { throw LiveError.needsOpen }
+    }
+
+    private func remoteGone() {
+        let old = detach()
+        var s = state
+        s.status = .failed
+        s.reason = Self.noRemote
+        set(s)
+        // Not waited for: a dead driver can take half a minute to stop, and the caller may be cancelled.
+        if let old { Task { await discard(old) } }
+    }
+
+    private func settings(_ bundleId: String) -> TestSettings {
+        state.testId.flatMap { try? store.load(bundleId: bundleId, id: $0) }?.settings ?? TestSettings()
+    }
+
+    /// Waits for the screen after a press made now. False when it did not settle; nil when the app does not answer.
+    /// `steps`: how many the recording had before the press.
+    private func settle(udid: String, bundleId: String, recorded steps: Int?) async -> Bool? {
+        let pressed = Date().timeIntervalSince1970, deadline = pressed + pressLimit
+        // Early enough that an app that has left the screen is known to be gone by the deadline.
+        let askAt = pressed + pressLimit * 0.7
+        let signals = signals
+        let answers: @Sendable () async -> Bool = { await signals.axSnapshot(udid: udid, bundleId: bundleId) != nil }
+
+        if let steps, let recorder {
+            func done(by end: Double) async -> Bool {
+                await recorder.waitForStep(after: steps, timeout: .seconds(max(0, end - Date().timeIntervalSince1970)))
+            }
+            // The recording captures the step itself; a second settle would compete with it.
+            if await done(by: pressed + stepLimit) { return await recorder.lastStepSettled() }
+            if let now = await recorder.recordedSteps(udid: udid, bundleId: bundleId), now > steps {
+                if await done(by: askAt) { return await recorder.lastStepSettled() }
+                guard await answers() else { return nil }
+                return await done(by: deadline) ? await recorder.lastStepSettled() : false
+            }
+        }
+        let check = AnswerCheck(at: askAt, answers: answers)
+        let result = await settler.settledFrame(udid: udid, bundleId: bundleId, to: nil, after: pressed, deadline: deadline,
+                                                settings: settings(bundleId), isStopped: { await check.isGone() })
+        return await check.gone ? nil : result.settled
+    }
+
+    /// `settled` nil: the app is known not to answer.
+    private func read(_ t: Int, udid: String, bundleId: String, settled: Bool?) async throws -> LiveScreen {
+        let snapshot = settled == nil ? nil : await signals.axSnapshot(udid: udid, bundleId: bundleId)
+        var player: LiveScreen.Player?
+        if snapshot != nil {
+            let now = Date().timeIntervalSince1970
+            if case .window(let w) = await signals.playerReading(udid: udid, bundleId: bundleId, from: now - 1, to: now),
+               let p = w.current?.state {
+                player = .init(status: p.status.rawValue, position: p.position, audio: p.audio?.name, subtitles: p.subtitle?.name)
+            }
+        }
+        let steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
+        guard t == token else { throw LiveError.notOpen }
+        let (texts, left) = snapshot.map { ScreenText.elements($0) } ?? ([], 0)
+        let focus = texts.first(where: \.focused) ?? snapshot.flatMap { ScreenText.focus($0) }.map {
+            ScreenElement(text: $0.label ?? "", identifier: $0.identifier, kind: "other", focused: true, element: $0)
+        }
+        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: settled ?? false, focus: focus, texts: texts,
+                          left: left, player: player, state: state, recordedSteps: steps)
+    }
+
     // MARK: Session
 
     private static let otherApp = "Another app was played or recorded"
+    private static let noRemote = "The remote stopped answering — open the app again"
 
     private func isOpen(_ udid: String, _ bundleId: String) -> Bool {
         state.udid == udid && state.bundleId == bundleId
@@ -178,7 +332,7 @@ actor LiveSession: DriverFactory {
 
     /// Makes all work of the session old. Returns the driver, which is now the caller's; nil while a replay has it.
     private func detach() -> Remote? {
-        defer { driver = nil; lent = false }
+        defer { driver = nil; lent = false; pressing = false }
         token += 1
         idle?.cancel()
         idle = nil
@@ -209,7 +363,7 @@ actor LiveSession: DriverFactory {
         guard t == token, !Task.isCancelled else { return }
         // This task must not cancel itself: the driver's stop waits with sleeps, which end at once in a cancelled task.
         idle = nil
-        if busy || lent { return restartIdle() }
+        if busy || lent || pressing { return restartIdle() }
         await end(reason: "Closed after 10 minutes without a press")
     }
 
@@ -240,6 +394,23 @@ actor LiveSession: DriverFactory {
     /// Hands the slot to the first that waits.
     private func freeSlot() {
         if waiting.isEmpty { slotTaken = false } else { waiting.removeFirst().resume() }
+    }
+}
+
+/// Asks an app that is not settled at `at` whether it answers at all: in the background it never does.
+private actor AnswerCheck {
+    private let at: Double
+    private let answers: @Sendable () async -> Bool
+    private var asked = false
+    private(set) var gone = false
+
+    init(at: Double, answers: @escaping @Sendable () async -> Bool) { self.at = at; self.answers = answers }
+
+    func isGone() async -> Bool {
+        guard !asked, Date().timeIntervalSince1970 >= at else { return gone }
+        asked = true
+        gone = !(await answers())
+        return gone
     }
 }
 

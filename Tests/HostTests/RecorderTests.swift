@@ -1710,4 +1710,74 @@ extension RecorderTests {
         XCTAssertEqual(try Data(contentsOf: image), Data([1]))
     }
 
+    // MARK: Waiting for a step
+
+    func testWaitForStepUntilScreenshot() async throws {
+        try await startRecording()
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        var done = await recorder.waitForStep(after: 0, timeout: .seconds(5))
+        XCTAssertTrue(done)
+        var state = await recorder.state
+        XCTAssertEqual(state?.steps.map(\.screenshot), [true])
+        let settled = await recorder.lastStepSettled()
+        XCTAssertTrue(settled)
+
+        // A focus change takes the screenshot again: that one is the final one.
+        let taken = shots.calls
+        await recorder.focusChanged(udid: udid)
+        done = await recorder.waitForStep(after: 0, timeout: .seconds(5))
+        XCTAssertTrue(done)
+        XCTAssertGreaterThan(shots.calls, taken)
+
+        // Only a newer step counts.
+        let r = recorder!, u = udid
+        let waiting = Task { await r.waitForStep(after: 1, timeout: .seconds(5)) }
+        try await Task.sleep(for: .milliseconds(30))
+        await r.press(udid: u, key: .down, target: nil, ts: 2)
+        done = await waiting.value
+        XCTAssertTrue(done)
+        state = await recorder.state
+        XCTAssertEqual(state?.steps.map(\.screenshot), [true, true])
+    }
+
+    func testWaitForStepTimesOut() async throws {
+        recorder = Recorder(store: store, link: link, shots: EmptyShots(), screens: screens, settle: .milliseconds(10),
+                            helloTimeout: .milliseconds(200), match: Self.bytesMatch, onChange: { _ in })
+        try await startRecording()
+        var done = await recorder.waitForStep(after: 0, timeout: .milliseconds(40))
+        XCTAssertFalse(done)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        done = await recorder.waitForStep(after: 0, timeout: .milliseconds(40))
+        XCTAssertFalse(done)
+    }
+
+    func testWaitForStepEndsWithTheRecording() async throws {
+        let done = await recorder.waitForStep(after: 0, timeout: .seconds(60))
+        XCTAssertFalse(done)
+    }
+
+    func testUnsettledStepSaysSo() async throws {
+        try await startRecording()
+        screens.inFlight = 1
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        let done = await recorder.waitForStep(after: 0, timeout: .seconds(5))
+        XCTAssertTrue(done)
+        let settled = await recorder.lastStepSettled()
+        XCTAssertFalse(settled)
+    }
+
+    func testRecordedStepsOnlyForItsApp() async throws {
+        var steps = await recorder.recordedSteps(udid: udid, bundleId: bundle)
+        XCTAssertNil(steps)
+        try await startRecording()
+        steps = await recorder.recordedSteps(udid: udid, bundleId: bundle)
+        XCTAssertEqual(steps, 0)
+        await recorder.press(udid: udid, key: .down, target: nil, ts: 1)
+        steps = await recorder.recordedSteps(udid: udid, bundleId: bundle)
+        XCTAssertEqual(steps, 1)
+        steps = await recorder.recordedSteps(udid: "SIM-2", bundleId: bundle)
+        XCTAssertNil(steps)
+        steps = await recorder.recordedSteps(udid: udid, bundleId: "com.example.other")
+        XCTAssertNil(steps)
+    }
 }
