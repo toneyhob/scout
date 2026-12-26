@@ -77,8 +77,14 @@ extension Masking {
             if let parts = multipart(t, depth) { return parts }
             let isOneWord = !t.contains(where: \.isSpace)
             if isOneWord, isURL(s) { return url(s, depth) }
-            if isForm(t) { return fields(s[...], depth) }
-            if isOneWord, let decoded = s.unpercented {
+            if isForm(t) {
+                guard hasOpeningApostrophe(t) else { return fields(s[...], depth) }
+                // An & can be in single quotes or end a value with an apostrophe in it: masked as both.
+                var scan = MaskScan(t, depth: depth)
+                return fields(scan.run()[...], depth)
+            }
+            // With an = in it, decoding could turn a part of a value into an & that ends it.
+            if isOneWord, !t.contains(UInt8(ascii: "=")), let decoded = s.unpercented {
                 let masked = body(decoded, depth + step)
                 return masked == decoded ? s : masked
             }
@@ -89,7 +95,7 @@ extension Masking {
 
     /// A multipart form; its first line is the boundary.
     private static func multipart(_ t: [UInt8], _ depth: Int) -> String? {
-        let boundary = [10] + t.prefix { !$0.isNewline }
+        let boundary = [10] + t[t.skipSpace(0)...].prefix { !$0.isNewline }
         guard boundary.starts(with: "\n--".utf8),
               String(decoding: t, as: UTF8.self).range(of: "content-disposition:", options: .caseInsensitive) != nil else { return nil }
         func text(_ part: Range<Int>) -> String { String(decoding: t[part], as: UTF8.self) }
@@ -119,10 +125,15 @@ extension Masking {
         return !s[..<query].contains { ":=\"'".contains($0) }
     }
 
-    /// `name=value&…`. An & inside quotes or JSON doesn't end a value, so those are no form.
+    /// `name=value&…`. An & inside double quotes or JSON doesn't end a value, so those are no form.
     private static func isForm(_ t: [UInt8]) -> Bool {
         guard let equals = t.firstIndex(of: UInt8(ascii: "=")), equals > 0 else { return false }
-        return t[..<equals].allSatisfy(\.isInName) && !t.contains { $0.isQuote || $0.isNewline || "{<".utf8.contains($0) }
+        return t[..<equals].allSatisfy(\.isInName) && !t.contains { $0.isNewline || "\"{<".utf8.contains($0) }
+    }
+
+    /// One that could open a quote, unlike the one in "don't".
+    private static func hasOpeningApostrophe(_ t: [UInt8]) -> Bool {
+        t.indices.contains { t[$0] == UInt8(ascii: "'") && ($0 == 0 || !(t[$0 - 1].isLetter || t[$0 - 1].isDigit)) }
     }
 
     fileprivate static func url(_ s: String, _ depth: Int) -> String {
@@ -161,13 +172,17 @@ extension Masking {
     private static func field(_ s: Substring, _ depth: Int) -> String {
         guard let equals = s.firstIndex(of: "=") else { return body(String(s), depth + step) }
         let name = String(s[..<equals]), value = String(s[s.index(after: equals)...])
-        if hides(name.unpercented ?? name) { return name + "=" + mark }
+        return name + "=" + (hides(name.unpercented ?? name) ? mark : encoded(value, depth))
+    }
+
+    /// Masks inside a value that can be percent-encoded.
+    fileprivate static func encoded(_ value: String, _ depth: Int) -> String {
         let decoded = value.replacingOccurrences(of: "+", with: " ")
         let plain = decoded.unpercented ?? decoded
         let masked = body(plain, depth + step)
-        if masked == plain { return String(s) }
-        guard value.contains(where: { $0 == "%" || $0 == "+" }) else { return name + "=" + masked }
-        return name + "=" + (masked.addingPercentEncoding(withAllowedCharacters: .urlFieldValue) ?? mark)
+        if masked == plain { return value }
+        guard value.contains(where: { $0 == "%" || $0 == "+" }) else { return masked }
+        return masked.addingPercentEncoding(withAllowedCharacters: .urlFieldValue) ?? mark
     }
 }
 
@@ -226,6 +241,7 @@ private struct MaskScan {
                 _ = json(depth)
                 continue
             case UInt8(ascii: "<"): if element() { continue }
+            case UInt8(ascii: "%"): if encoded(in: quote) { continue }
             case UInt8(ascii: ":"), UInt8(ascii: "="):
                 if c == UInt8(ascii: ":"), address(in: quote) { continue }
                 let name = nameBefore(i)
@@ -430,6 +446,25 @@ private struct MaskScan {
         i = j
     }
 
+    /// The percent-encoded word around here, such as the value in `GET /a?next=%2Fb%3Ftoken%3D1 HTTP/1.1`.
+    private mutating func encoded(in quote: UInt8?) -> Bool {
+        guard String(decoding: t[i..<min(i + 3, t.count)], as: UTF8.self).unpercented != nil else { return false }
+        let start = (t[floor..<i].lastIndex { !($0.isLetter || $0.isDigit || "_-.".utf8.contains($0)) } ?? floor - 1) + 1
+        let end = t[i...].firstIndex { $0.isSpace || $0 == quote || "\"&#=<>{}\\".utf8.contains($0) } ?? t.count
+        if let colon = t[i..<end].firstIndex(of: UInt8(ascii: ":")) {
+            let name = String(decoding: t[start..<colon], as: UTF8.self)
+            if Masking.hides(name.unpercented ?? name) { copy(to: colon); return true }
+        }
+        let word = String(decoding: t[start..<end], as: UTF8.self), masked = Masking.encoded(word, depth)
+        if masked == word { copy(to: end) } else {
+            out.removeLast(i - start)
+            write(masked)
+            i = end
+            floor = end
+        }
+        return true
+    }
+
     private func isPair(_ start: Int) -> Bool {
         guard let end = t[start...].firstIndex(where: { !($0.isLetter || $0.isDigit || "_-.".utf8.contains($0)) }) else { return false }
         return end > start && t[end] == UInt8(ascii: "=")
@@ -452,14 +487,21 @@ private struct MaskScan {
         return true
     }
 
-    /// `<token>…</token>`: masks to the closing tag, or to the end.
+    /// `<token>…</token>`: masks to the closing tag, or to the end. `<token/>` hides only its attributes.
     private mutating func element() -> Bool {
-        let end = t[(i + 1)...].firstIndex { !($0.isLetter || $0.isDigit || "_-.:".utf8.contains($0)) } ?? t.count
-        let name = String(decoding: t[(i + 1)..<end], as: UTF8.self)
+        let nameEnd = t[(i + 1)...].firstIndex { !($0.isLetter || $0.isDigit || "_-.:".utf8.contains($0)) } ?? t.count
+        let name = String(decoding: t[(i + 1)..<nameEnd], as: UTF8.self)
         guard Masking.hides(name) else { return false }
-        write("<\(name)>\(Masking.mark)")
-        let close = Array("</\(name)".utf8)
-        i = t.find(close, from: end) ?? t.count
+        // The end of the tag; a > in quotes is part of an attribute.
+        var end = nameEnd
+        while end < t.count, !"<>".utf8.contains(t[end]) { end = t[end].isQuote ? t.stringEnd(end) ?? t.count : end + 1 }
+        if end < t.count, t[end] == UInt8(ascii: ">"), t[end - 1] == UInt8(ascii: "/") {
+            write("<\(name)" + (t[nameEnd..<(end - 1)].allSatisfy(\.isSpace) ? "" : " \(Masking.mark)") + "/>")
+            i = end + 1
+        } else {
+            write("<\(name)>\(Masking.mark)")
+            i = t.find(Array("</\(name)".utf8), from: nameEnd) ?? t.count
+        }
         floor = i
         return true
     }

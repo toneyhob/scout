@@ -132,7 +132,36 @@ final class MCPRulesTests: XCTestCase {
         }
     }
 
+    func testFormWithApostrophe() {
+        assertMasked("comment=It's+great&password=a%26abc123&x=1", "comment=It's+great&password=[masked]&x=1")
+        assertMasked("note=It's%20great&password=a%26abc123", "note=It's%20great&password=[masked]")
+        for body in ["comment=It's great, thanks&redirect=https%3A%2F%2Fe.com%2F%3Ftoken%3Dabc123", "q='tis&password=x'abc123&id=1",
+                     "q='tis&password=a%26abc123", #"q="a"&password=a%26abc123"#] {
+            assertNoSecret(body)
+        }
+        // Single quotes around a value still hold it together.
+        for body in ["level=info msg='Cookie: a=1&abc123'", "msg='Cookie:a=1&abc123'", "msg='Cookie:%20a=1&abc123'",
+                     "state={'a':'b&c','password':'q&abc123'}", "x='y' token='a&abc123'"] {
+            assertNoSecret(body)
+        }
+    }
+
+    func testEncodedTextInsideText() {
+        assertMasked("GET /a?next=%2Fb%3Ftoken%3Dabc123 HTTP/1.1", "GET /a?next=/b?token%3D[masked] HTTP/1.1")
+        assertMasked(#"{"links":"see /a?next=%2Fb%3Ftoken%3Dabc123 now"}"#, #"{"links":"see /a?next=/b?token%3D[masked] now"}"#)
+        assertMasked(#"<a href="/a?next=%2Fb%3Ftoken%3Dabc123">b</a>"#, #"<a href="/a?next=/b?token%3D[masked]">b</a>"#)
+        assertMasked("</a?next=%2Fb%3Ftoken%3Dabc123>; rel=next", "</a?next=/b?token%3D[masked]>; rel=next")
+        for body in ["GET /to/https%3A%2F%2Fe.com%3Ftoken%3Dabc123 HTTP/1.1", "see token%3Dabc123 now", "a: token%3Dx:abc123 b",
+                     "a=1\nnext=%2F%3Ftoken%3Dabc123", "x token%20id:abc123", "%7B%22token%22:%22a&abc123%22%7D"] {
+            assertNoSecret(body)
+        }
+        assertUnchanged("GET /a%20b?next=%2Fb%3Fid%3D1&x=100% HTTP/1.1")
+    }
+
     func testMultipartEndsAtItsBoundary() {
+        assertMasked("\r\n--b\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\nabc123\r\n--b--\r\n",
+                     "\r\n--b\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n[masked]\r\n--b--\r\n")
+
         for name in [#"name="token""#, "name=token", "name*=UTF-8''token", #"filename="\#(String(repeating: "a", count: 300))"; name="token""#] {
             for end in ["\r\n", "\n"] {
                 let start = ["--b", "Content-Disposition: form-data; \(name)", "", ""].joined(separator: end)
@@ -181,6 +210,12 @@ final class MCPRulesTests: XCTestCase {
 
     func testMarkup() {
         assertMasked("<a><Token>abc123</Token><id>1</id></a>", "<a><Token>[masked]</Token><id>1</id></a>")
+        assertMasked("<r><sessionId/><title>One</title><year>1911</year></r>", "<r><sessionId/><title>One</title><year>1911</year></r>")
+        assertMasked("<r><AuthInfo /><id>1</id></r>", "<r><AuthInfo/><id>1</id></r>")
+        assertMasked(#"<r><AuthToken xsi:nil="true"/><id>1</id></r>"#, "<r><AuthToken [masked]/><id>1</id></r>")
+        assertMasked(#"<r><Auth token="abc123"/><id>1</id></r>"#, "<r><Auth [masked]/><id>1</id></r>")
+        assertMasked(#"<Auth value="x/>abc123"/><id>1</id>"#, "<Auth [masked]/><id>1</id>")
+        assertMasked("<Auth><b/>abc123</Auth><id>1</id>", "<Auth>[masked]</Auth><id>1</id>")
         assertMasked("<a><token>abc123", "<a><token>[masked]")
         assertUnchanged(#"<div id="auth-page"><p class="a">1 < 2</p></div>"#)
     }
@@ -213,7 +248,8 @@ final class MCPRulesTests: XCTestCase {
         assertNoSecret("{" + String(repeating: #""value":"a","#, count: 50_000) + #""name":"token","value":"abc123"}"#)
         let row = #"{"id":1,"title":"A title: one","image":"https://example.com/a.jpg?w=100","token":"abc123"},"#
         assertNoSecret("[" + String(repeating: row, count: 3000))
-        for part in ["a ", "<a", "a=", "\"", "\\", "token", "[{", "[", "{\"a\":", "<key>", "x=", "Cookie:\n", "%41", "https://", "<token ", "{\"value\":1,", "\"value\":1,"] { _ = Masking.body("x " + String(repeating: part, count: 20_000)) }
+        for part in ["a ", "<a", "a=", "\"", "\\", "token", "[{", "[", "{\"a\":", "<key>", "x=", "Cookie:\n", "%41", "https://", "<token ", "{\"value\":1,", "\"value\":1,", "a=%41", "%41 ", "%41:", "%41\\", "<token/>",
+                     "<token </token", "a='%25"] { _ = Masking.body("x " + String(repeating: part, count: 20_000)) }
         _ = Masking.body(String(repeating: "--b\ncontent-disposition: form-data; name=x\n\n1\n", count: 20_000))
         XCTAssertLessThan(Date().timeIntervalSince(start), 30)
     }
