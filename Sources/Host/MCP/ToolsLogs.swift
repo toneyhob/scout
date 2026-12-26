@@ -118,21 +118,21 @@ private func list(_ items: [(id: Int, text: String)], more: Bool, _ what: String
 }
 
 private func line(_ r: Row, hasApp: Bool, whole: Bool = false) -> String {
-    let url = Masking.url(r.url ?? "")
+    let url = oneLine(Masking.url(r.url ?? ""))
     var parts = ["#\(r.id)", clock(r.ts), "\(r.method ?? "GET") \(r.status.map(String.init) ?? "no answer")"]
     if let ms = r.durationMs { parts.append("\(ms) ms") }
     parts.append(whole ? shorten(url) : url.count <= 300 ? url : url.prefix(300) + "…")
-    if let op = r.op { parts.append("(\(op))") }
+    if let op = r.op { parts.append("(\(oneLine(op)))") }
     if let cat = r.cat { parts.append("[\(cat)]") }
     if r.served == true { parts.append("answered by a test's mock") }
-    if let error = r.error { parts.append("failed: " + Masking.body(error)) }
+    if let error = r.error { parts.append("failed: " + oneLine(Masking.body(error))) }
     if hasApp, let app = r.bundleId { parts.append(app) }
     return parts.joined(separator: "  ")
 }
 
 private func line(_ e: AnaEvent, hasApp: Bool) -> String {
     let parts = ["#\(e.id)", clock(e.ts), e.name, e.params.map { Masking.body(Hub.paramText($0)) }, hasApp ? e.bundleId : nil]
-    return parts.compactMap { $0 }.joined(separator: "  ")
+    return oneLine(parts.compactMap { $0 }.joined(separator: "  "))
 }
 
 private extension ToolContext {
@@ -168,7 +168,7 @@ private extension ToolContext {
             return "\(isRequest ? "Request" : "Response") body, \(path): " + (try (isRequest ? request : response).value(at: path))
         }
         func headers(_ h: [String: String]) -> String {
-            h.isEmpty ? " none" : shorten(Masking.headers(h).sorted { $0.key < $1.key }.map { "\n\($0.key): \($0.value)" }.joined())
+            h.isEmpty ? " none" : shorten(Masking.headers(h).sorted { $0.key < $1.key }.map { "\n" + oneLine("\($0.key): \($0.value)") }.joined())
         }
         var parts = [line(d.row, hasApp: true, whole: true)]
         if part != "response" { parts += ["Request headers:" + headers(d.reqHeaders), "Request body: " + request.shown] }
@@ -246,13 +246,13 @@ private extension ToolContext {
 // MARK: - Storage
 
 private extension PrefEntry {
-    var maskedKey: String { Masking.body(key) }
+    var maskedKey: String { oneLine(Masking.body(key)) }
     var maskedValue: String {
         if Masking.hides(key) { return Masking.mark }
         return (value ?? json).map(Masking.body) ?? "\(size ?? 0) bytes of data"
     }
     /// In a list, where one value must not hide the others.
-    var brief: String { maskedValue.count <= 300 ? maskedValue : maskedValue.prefix(300) + "… [cut]" }
+    var brief: String { oneLine(maskedValue.count <= 300 ? maskedValue : maskedValue.prefix(300) + "… [cut]") }
     var name: String { "\(maskedKey) (\(type.rawValue))" }
 
     /// This entry with `text` as its value, read as SCOUT will when it writes. Throws what SCOUT would refuse.
@@ -283,7 +283,7 @@ private func brief(_ a: String, _ b: String) -> (String, String) {
     let same = zip(a, b).prefix { $0 == $1 }.count
     let start = same > 200 && a != b ? same - 100 : 0
     func part(_ s: String) -> String {
-        (start > 0 ? "[cut] …" : "") + s.dropFirst(start).prefix(300) + (s.count > start + 300 ? "… [cut]" : "")
+        (start > 0 ? "[cut] …" : "") + oneLine(String(s.dropFirst(start).prefix(300))) + (s.count > start + 300 ? "… [cut]" : "")
     }
     return (part(a), part(b))
 }
@@ -295,6 +295,7 @@ private extension ToolContext {
         let app = try args.string("app"), sim = try await scout.simulator(try? args.string("simulator"))
         var query: [String: String?] = ["udid": sim.udid, "bundleId": app]
         let files = try await scout.get("/api/prefs/files", query, as: Items<PrefFileItem>.self).items
+            .map { PrefFileItem(id: $0.id, label: oneLine($0.label)) }
         let wanted = (try? args.string("file")) ?? "app:\(app).plist"
         guard let file = files.first(where: { $0.id == wanted }) ?? files.first(where: { $0.label == wanted }) else {
             throw MCPToolError(message: "\(app) has no preferences file “\(wanted)”; it has: " + files.map(\.label).joined(separator: ", "))

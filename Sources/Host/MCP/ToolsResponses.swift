@@ -67,7 +67,7 @@ struct RecordedEndpoint {
     /// A login or token host.
     var isNeverMocked: Bool
 
-    var name: String { Masking.url(key) }
+    var name: String { oneLine(Masking.url(key)) }
 
     /// Those that their step doesn't tell apart.
     var twins: [DataEntrySummary] { entries.filter { e in entries.count { $0.step == e.step } > 1 } }
@@ -136,7 +136,7 @@ private struct AnswerChange {
         guard (try? JSONPath.get(body, path)) != nil else { return "nothing" }
         // Under a masked name the path leads nowhere.
         let value = (try? JSONPath.get(Masking.body(body), path)) ?? Masking.mark
-        return value.count <= 200 ? value : value.prefix(200) + "… [cut]"
+        return oneLine(value.count <= 200 ? value : value.prefix(200) + "… [cut]")
     }
 }
 
@@ -147,7 +147,7 @@ private extension UITestCase {
         return steps.firstIndex { $0.id == step }.map { "step \($0 + 1)" } ?? "a step no longer in the test"
     }
 
-    func label(_ e: DataEntrySummary) -> String { "\(e.id) (\(place(e.step)))" }
+    func label(_ e: DataEntrySummary) -> String { "\(oneLine(e.id)) (\(place(e.step)))" }
 }
 
 extension ToolContext {
@@ -204,7 +204,7 @@ private extension ToolContext {
             let use = p.isNeverMocked ? "real API, never mocked: its host is one of dataExcludeHosts" : mocked.contains(p.key) ? "mocked" : "real API"
             let background = (chosen[p.key] ?? auto.contains(p.key) ? "" : "not ") + "background (\(chosen[p.key] == nil ? "automatic" : "chosen"))"
             return ["\(p.name), \(use), \(count(p.entries.count, "answer")), \(background):"] + p.entries.map { e in
-                let parts = [e.id, t.test.place(e.step), "\(e.status)", "\(e.size) bytes", e.edited ? "edited" : nil, requests[e.id]]
+                let parts = [oneLine(e.id), t.test.place(e.step), "\(e.status)", "\(e.size) bytes", e.edited ? "edited" : nil, requests[e.id]]
                 return "   " + parts.compactMap { $0 }.joined(separator: "  ")
             }
         }
@@ -234,7 +234,7 @@ private extension ToolContext {
         if let path { return "\(e.id), \(path): " + shorten(try JSONPath.get(body, path)) }
         let edited = e.edited ? ", edited" + (e.original.map { "; the recorded status was \($0.status)" } ?? "; the recorded answer wasn't kept") : ""
         let short = shorten(body)
-        return "\(e.id), \(t.test.place(e.step)): \(e.method) \(Masking.url(e.url))\(e.op.map { " (\($0))" } ?? "")\n"
+        return oneLine("\(e.id), \(t.test.place(e.step)): \(e.method) \(Masking.url(e.url))\(e.op.map { " (\($0))" } ?? "")") + "\n"
             + (e.vars.map { "Variables: \(shorten(Masking.body($0), limit: 2_000))\n" } ?? "")
             + "Status \(e.status)\(edited)\nBody:\(body.isEmpty ? " none" : "\n" + short)" + (short == body ? "" : "\n[`path` reads one part of it]")
     }

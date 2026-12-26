@@ -258,7 +258,7 @@ private struct RunText {
     }
 
     private func misses(_ all: [RunRequest]) -> [String] {
-        all.map(masked).map { "   \(words.dataMiss): \($0.method ?? "GET") \($0.host ?? "")\($0.path ?? "")\($0.op.map { " (\($0))" } ?? "")" }
+        all.map(masked).map { "   \(words.dataMiss): " + oneLine("\($0.method ?? "GET") \($0.host ?? "")\($0.path ?? "")\($0.op.map { " (\($0))" } ?? "")") }
     }
 
     /// Nothing for a screen that matches.
@@ -330,7 +330,7 @@ private extension ToolContext {
 
     /// The tests that play now, one line each.
     func text(_ p: RunProgress) async throws -> String {
-        let names = Dictionary(try await scout.tests(of: p.bundleId).map { ($0.id, "“\($0.name)”") }) { $1 }
+        let names = Dictionary(try await scout.tests(of: p.bundleId).map { ($0.id, "“\(oneLine($0.name))”") }) { $1 }
         func name(_ id: String) -> String { names[id] ?? id }
         // While the next test opens there is no current one.
         let current = p.current?.testId ?? (p.queue.indices.contains(p.index) ? p.queue[p.index] : "")
@@ -395,7 +395,7 @@ private extension ToolContext {
         }
         guard Set(tests.map(\.bundleId)).count == 1 else {
             throw MCPToolError(message: "These are tests of several apps — play those of one app at a time:\n"
-                + tests.map { "\($0.name) (\($0.id)), \($0.bundleId)" }.joined(separator: "\n"))
+                + tests.map { "\(oneLine($0.name)) (\($0.id)), \($0.bundleId)" }.joined(separator: "\n"))
         }
         return (tests[0].bundleId, tests)
     }
@@ -684,7 +684,7 @@ private extension ToolContext {
             app = last.app
             let tests = try await tests(of: last)
             wanted = tests.compactMap { test in test.run.map { Wanted(testId: test.id, runId: $0.id) } }
-            notPlayed = tests.filter { $0.run == nil }.compactMap { t in t.name.map { "“\($0)”" } }
+            notPlayed = tests.filter { $0.run == nil }.compactMap { t in t.name.map { "“\(oneLine($0))”" } }
             deleted = tests.filter { $0.name == nil }.map(\.id)
             guard !wanted.isEmpty else { throw MCPToolError(message: "None of the last tests was played to a result — call run_tests again") }
         }

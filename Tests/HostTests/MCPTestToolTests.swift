@@ -203,7 +203,7 @@ final class MCPTestToolTests: XCTestCase {
         assert(text, has: "Home", test.id, "0. ", "1. down", "c-00000001", "No API errors", #"2. select on "Live" (tab_live)"#,
                "stepTimeout 12", "waitIgnore /ping", "SCOUT's test video", "GET api.example.com/home")
         let step = try await self.text("get_test", of(test, ["step": 1]))
-        assert(step, has: "Live [button] (tab_live)", "> Watch now", "Episode 3", "GET /home 200", "screen_view", "user_token=[masked]",
+        assert(step, has: #""Live" [button] (tab_live)"#, #"> "Watch now""#, #""Episode 3""#, "GET /home 200", "screen_view", "user_token=[masked]",
                "playing at 22.4 s")
         assert(step, hasNot: "s3cret")
         assert(try await refusal("get_test", of(test, ["step": 2])), has: "No screen data", "start_recording")
@@ -514,20 +514,22 @@ final class MCPTestToolTests: XCTestCase {
         var test = try saveTest()
         test.steps[1].target?.label = "Live\n3. menu"
         test.steps[1].checks = [Check(id: "c-00000002", kind: .textIs, element: test.steps[1].target, onFocus: false, text: "A\nB")]
+        test.settings?.mockEndpoints = ["GET api.example.com/a\nb"]
         try store.save(test)
         var screen = try XCTUnwrap(store.stepScreen(bundleId: Self.app, testId: test.id, stepId: "s-00000001"))
-        screen.snapshot?.nodes[0].label = "Live\nnow"
-        screen.events = [RunEvent(name: "a\nb", params: ["x": "1\n2"])]
+        screen.snapshot?.nodes[0].label = "Live\r\nnow"
+        screen.events = [RunEvent(name: "a\u{2028}b", params: ["x": "1\n2"])]
         screen.player?.audioOptions[1].name = "Fre\nnch"
         try store.saveStepScreen(screen, bundleId: Self.app, testId: test.id, stepId: "s-00000001")
-        assert(try await text("get_test", of(test)), has: #""Live\n3. menu""#, #"A\nB"#)
-        assert(try await text("get_test", of(test, ["step": 1])), has: #"a\nb  x=1\n2"#, #"Fre\nnch"#)
-        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "visible", "element": "Nope"])), has: #"Live\nnow (tab_live)"#)
-        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "eventSent", "event": "Nope"])), has: #"recorded: a\nb"#)
-        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "playerAudio", "text": "Nope"])), has: #"Fre\nnch (fr)"#)
+        assert(try await text("get_test", of(test)), has: #""Live 3. menu""#, #""A B""#, "Mocked: GET api.example.com/a b")
+        assert(try await text("get_test", of(test, ["step": 1])), has: #""Live now""#, "a b  x=1 2", "Fre nch")
+        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "visible", "element": "Nope"])), has: #""Live now" (tab_live)"#)
+        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "eventSent", "event": "Nope"])), has: "recorded: a b")
+        assert(try await refusal("add_check", of(test, ["step": 1, "kind": "playerAudio", "text": "Nope"])), has: "Fre nch (fr)")
         // As it was listed.
-        assert(try await text("add_check", of(test, ["step": 1, "kind": "textIs", "element": #"Live\nnow"#, "text": "Nope"])),
-               has: #"found "Live\nnow""#)
+        assert(try await text("add_check", of(test, ["step": 1, "kind": "textIs", "element": "Live now", "text": "Nope"])),
+               has: #"found "Live now""#)
+        assert(try await text("edit_test", of(test, ["name": "C\nD"])), has: "name to “C D”")
     }
 
     func testCheckOnLiveScreen() async throws {
@@ -569,7 +571,7 @@ final class MCPTestToolTests: XCTestCase {
         let test = try saveTest()
         let input = of(test, ["step": 1, "kind": "visible", "element": "Nope"])
         // It plays with a mock and SCOUT's video, which the app shows only when it is opened with the test.
-        assert(try await refusal("add_check", input), has: "Nope", "Live (tab_live)", "Episode 3", "open_app with `test`")
+        assert(try await refusal("add_check", input), has: "Nope", #""Live" (tab_live)"#, #""Episode 3""#, "open_app with `test`")
         let script = try await useScript()
         await script.set("GET /api/tests/\(Self.app)/\(test.id)/steps/s-00000001/screen",
                          [.json(try JSONDecoder().decode(StepScreen.self, from: Data(Self.recorded.utf8)))])
@@ -583,7 +585,7 @@ final class MCPTestToolTests: XCTestCase {
         }
         await show(test, in: script)
         await script.set("GET /api/live/screen", [.json(screen(element("Try again", id: "retry")))])
-        assert(try await refusal("add_check", input), has: "Live (tab_live)", "Try again (retry)", "open_app with `test`")
+        assert(try await refusal("add_check", input), has: #""Live" (tab_live)"#, #""Try again" (retry)"#, "open_app with `test`")
     }
 
     func testRemoveCheck() async throws {
@@ -867,7 +869,7 @@ final class MCPTestToolTests: XCTestCase {
     func testStartRecording() async throws {
         let (script, _) = try await recorder()
         assert(try await text("start_recording", ["name": "New", "app": Self.app]),
-               has: "Recording “New”", "t-new", "press", "stop_recording", "> Live [button] (tab_live)", "0 steps so far")
+               has: "Recording “New”", "t-new", "press", "stop_recording", #"> "Live" [button] (tab_live)"#, "0 steps so far")
         let created = try await sent("POST /api/tests", to: script), started = try await sent("POST /api/record/start", to: script)
         XCTAssertEqual(created, ["name": "New", "bundleId": Self.app, "udid": "TV-1"])
         XCTAssertEqual(started, ["udid": "TV-1", "bundleId": Self.app, "testId": "t-new", "keepMocks": false])
@@ -1164,11 +1166,11 @@ final class MCPTestToolTests: XCTestCase {
     /// An imported file can hold any name.
     func testNamesStayOnOneLine() async throws {
         let test = try saveTest("A\nB"), file = root.appendingPathComponent("home.scout").path
-        assert(try await text("list_tests", ["app": Self.app]), has: #"A\nB (\#(test.id))"#)
-        assert(try await text("get_test", of(test)), has: #"“A\nB”"#)
+        assert(try await text("list_tests", ["app": Self.app]), has: "A B (\(test.id))")
+        assert(try await text("get_test", of(test)), has: "“A B”")
         _ = try await text("export_test", of(test, ["file": file]))
         let refused = try await refusal("import_test", ["file": file])
-        assert(refused, has: #"“A\nB”"#)
+        assert(refused, has: "“A B”")
         assert(refused, hasNot: "A\nB")
         assert(try await text("import_test", ["file": file, "mode": "copy"]), hasNot: "A\nB")
         assert(try await text("duplicate_test", of(test)), hasNot: "A\nB")

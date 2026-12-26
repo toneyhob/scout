@@ -102,7 +102,7 @@ private struct Candidate: Equatable {
     var target: StepTarget
     var focused: Bool
 
-    var line: String { oneLine(text + (target.identifier.map { " (\($0))" } ?? "")) }
+    var line: String { oneLine("\"\(text)\"" + (target.identifier.map { " (\($0))" } ?? "")) }
 
     /// As the page lists them, which also decides which one has focus.
     static func recorded(_ s: StepScreen) -> [Candidate] {
@@ -144,7 +144,7 @@ private struct Candidate: Equatable {
         }
         throw MCPToolError(message: "\(found.count) elements match “\(wanted)” — give one of these as `element`:\n"
             + found.enumerated().map { i, c in
-                "\(wanted) #\(i + 1)\(c.line == wanted ? "" : ": \(c.line)") at \(Int(c.target.frame.x)), \(Int(c.target.frame.y))"
+                "\(oneLine(wanted)) #\(i + 1)\(c.line == "\"\(oneLine(wanted))\"" ? "" : ": \(c.line)") at \(Int(c.target.frame.x)), \(Int(c.target.frame.y))"
             }.joined(separator: "\n"))
     }
 
@@ -272,12 +272,12 @@ extension ToolContext {
             let name = try args.string("event"), params = (try? args.map("params")) ?? [:], named = screen.events.filter { $0.name == name }
             func names(_ all: [String]) -> String { oneLine(Set(all).sorted().joined(separator: ", ")) }
             guard !named.isEmpty else {
-                throw MCPToolError(message: "\(place) recorded no event “\(name)”; it recorded: \(names(screen.events.map(\.name)))")
+                throw MCPToolError(message: "\(place) recorded no event “\(oneLine(name))”; it recorded: \(names(screen.events.map(\.name)))")
             }
             guard named.contains(where: { e in params.keys.allSatisfy { e.params[$0] != nil } }) else {
                 let known = names(named.flatMap(\.params.keys))
                 let missing = names(params.keys.filter { p in !named.contains { $0.params[p] != nil } })
-                throw MCPToolError(message: "\(name) was recorded without \(missing.isEmpty ? "all of these at once" : missing); "
+                throw MCPToolError(message: "\(oneLine(name)) was recorded without \(missing.isEmpty ? "all of these at once" : missing); "
                     + "its parameters: \(known.isEmpty ? "none" : known)")
             }
             check.event = name

@@ -157,7 +157,7 @@ Inputs:
 
 #### `get_screen`: Read the screen
 
-*Only reads.* Answers what the open tvOS app shows, as text: one line an element in reading order, `> ` before the focused one, its kind in [ ], its identifier in ( ), then the player. Also waits for an app that open_app is still opening.
+*Only reads.* Answers what the open tvOS app shows, as text: one line an element in reading order, its text in quotes, `> ` before the focused one, its kind in [ ], its identifier in ( ), then the player. Also waits for an app that open_app is still opening.
 
 No inputs.
 

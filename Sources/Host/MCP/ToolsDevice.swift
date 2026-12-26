@@ -173,8 +173,8 @@ extension MCPTool {
                 MCPResult(text: try await c.close(app: try? args.string("app"), simulator: try? args.string("simulator")))
             },
             MCPTool(name: "get_screen", title: "Read the screen", group: group, description: """
-                Answers what the open tvOS app shows, as text: one line an element in reading order, `> ` before the focused one, \
-                its kind in [ ], its identifier in ( ), then the player. Also waits for an app that open_app is still opening.
+                Answers what the open tvOS app shows, as text: one line an element in reading order, its text in quotes, `> ` before \
+                the focused one, its kind in [ ], its identifier in ( ), then the player. Also waits for an app that open_app is still opening.
                 """, input: [], readOnly: true) { _, call in
                 try await c.screen(until: .now + c.limit, call)
             },
@@ -311,14 +311,14 @@ extension ToolContext {
         if sim.isRunning {
             let apps = try await scout.installedApps(on: sim)
             parts.append(apps.isEmpty ? "No apps are installed on \(sim.label)." : "Installed on \(sim.label):\n"
-                + apps.map { "\($0.bundleId), \($0.name) \($0.version)" }.joined(separator: "\n"))
+                + apps.map { oneLine("\($0.bundleId), \($0.name) \($0.version)") }.joined(separator: "\n"))
         } else {
             parts.append("\(sim.label) isn't running, so its apps can't be listed. open_app starts it.")
         }
         let platform = sim.isTV ? "appletvsimulator" : "iphonesimulator"
         let builds = try await scout.get("/api/builds", as: Items<AppBuild>.self).items.filter { $0.configuration.hasSuffix(platform) }
         parts.append(builds.isEmpty ? "No builds for it were found on this Mac." : "Builds on this Mac:\n" + builds.map {
-            "\($0.bundleId), \($0.name) \($0.version) (\($0.build)), \($0.configuration), \(clock($0.modified, "yyyy-MM-dd HH:mm")): \($0.path)"
+            oneLine("\($0.bundleId), \($0.name) \($0.version) (\($0.build)), \($0.configuration), \(clock($0.modified, "yyyy-MM-dd HH:mm")): \($0.path)")
         }.joined(separator: "\n"))
         return shorten(parts.joined(separator: "\n\n"))
     }
@@ -341,7 +341,7 @@ extension ToolContext {
         var test: TestSummary?
         if let wanted { test = try await scout.test(wanted, of: app) }
         let live = LiveStartRequest(udid: sim.udid, bundleId: app, testId: test?.id, firebaseDebug: firebaseDebug)
-        let text = "Opened \(app) on \(sim.label)\(test.map { ", with the mocked answers and video of “\($0.name)”" } ?? ""). "
+        let text = "Opened \(app) on \(sim.label)\(test.map { ", with the mocked answers and video of “\(oneLine($0.name))”" } ?? ""). "
             + "A person can watch at \(page)."
         try await opening.begin(app, "\(app) on \(sim.label)", hasRemote: sim.isTV) { [scout, poll] in
             if build != nil || !sim.isTV {
@@ -501,7 +501,7 @@ extension ToolContext {
                 guard [focus?.text, focus?.value, focus?.identifier].contains(where: {
                     $0?.range(of: wanted, options: .caseInsensitive) != nil
                 }) else {
-                    let place = focus.map { "on “\($0.text.isEmpty ? $0.identifier ?? "" : $0.text)”" } ?? "nowhere"
+                    let place = focus.map { "on “\(oneLine($0.text.isEmpty ? $0.identifier ?? "" : $0.text))”" } ?? "nowhere"
                     throw MCPToolError(message: stopped("focus is \(place), not on “\(wanted)”.", s))
                 }
             }
@@ -541,8 +541,8 @@ func screenText(_ s: LiveScreen, isNew: Bool = false) -> String {
         if s.focus == nil { lines.append("Nothing has focus.") }
     }
     if let p = s.player {
-        lines.append("Player: \(p.status) at \(String(format: "%.1f", p.position)) s" + (p.audio.map { ", audio \($0)" } ?? "")
-            + (p.subtitles.map { ", subtitles \($0)" } ?? ", no subtitles"))
+        lines.append(oneLine("Player: \(p.status) at \(String(format: "%.1f", p.position)) s" + (p.audio.map { ", audio \($0)" } ?? "")
+            + (p.subtitles.map { ", subtitles \($0)" } ?? ", no subtitles")))
     }
     if s.left > 0 { lines.append("\(s.left) more text\(s.left == 1 ? " is" : "s are") left out.") }
     if let steps = s.recordedSteps { lines.append("Recording: \(steps) step\(steps == 1 ? "" : "s") so far.") }
@@ -550,10 +550,10 @@ func screenText(_ s: LiveScreen, isNew: Bool = false) -> String {
     return lines.joined(separator: "\n")
 }
 
-/// `> Live = value [button, selected] (tab_live)`
+/// `> "Live" = "value" [button, selected] (tab_live)`
 func elementText(_ e: ScreenElement) -> String {
     let kinds = (["text", "other"].contains(e.kind) ? [] : [e.kind]) + (e.selected ? ["selected"] : [])
-    let parts = [e.text.isEmpty ? "(no text)" : e.text, e.value.map { "= \($0)" }, kinds.isEmpty ? nil : "[\(kinds.joined(separator: ", "))]",
+    let parts = [e.text.isEmpty ? "(no text)" : "\"\(e.text)\"", e.value.map { "= \"\($0)\"" }, kinds.isEmpty ? nil : "[\(kinds.joined(separator: ", "))]",
                  e.identifier.map { "(\($0))" }]
-    return (e.focused ? "> " : "") + parts.compactMap { $0 }.joined(separator: " ").replacingOccurrences(of: "\n", with: "\\n")
+    return (e.focused ? "> " : "") + oneLine(parts.compactMap { $0 }.joined(separator: " "))
 }

@@ -167,6 +167,18 @@ final class MCPRunToolTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(dest))
     }
 
+    /// A text of the app can't look like a line of the answer.
+    func testNamesOfARunStayOnOneLine() async throws {
+        let test = try saveTest("A\nB")
+        var run = failedRun(test)
+        run.steps[1].dataMisses = [RunRequest(method: "GET", host: "api.example.com", path: "/a\u{2028}b", op: "Home\nPage")]
+        try store.saveRun(run)
+        assert(try await text("get_run", of(test)), has: "GET api.example.com/a b (Home Page)")
+        let script = try await useScript(test)
+        await script.set("GET /api/run", [playing(test)])
+        assert(try await text("get_run"), has: "Playing “A B”")
+    }
+
     /// A stored run whose screens of steps 1 and 2 are black where the recording is white.
     private func runWithOtherScreens(_ t: UITestCase) throws -> TestRun {
         var run = failedRun(t)

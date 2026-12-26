@@ -249,7 +249,9 @@ func object(_ value: some Encodable) throws -> [String: Any] {
 func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 
 /// A text of the app, which must not look like a line of the answer.
-func oneLine(_ s: String) -> String { s.replacingOccurrences(of: "\n", with: "\\n") }
+func oneLine(_ s: String) -> String {
+    s.replacingOccurrences(of: "\r\n|[\r\n\u{2028}\u{2029}\u{85}]", with: " ", options: .regularExpression)
+}
 
 /// `all` is nil when SCOUT can't read the test's answers.
 private func count(answers all: [DataEntrySummary]?) -> String {
@@ -364,14 +366,14 @@ extension ToolContext {
         let s = test.settings ?? TestSettings(), json = try object(s)
         var settings = settingNumbers.compactMap { name, _ in (json[name] as? NSNumber).map { "\(name) \($0)" } }
         settings += settingLists.compactMap { name, _ in
-            (json[name] as? [String]).flatMap { $0.isEmpty ? nil : "\(name) \($0.map(Masking.body).joined(separator: " "))" }
+            (json[name] as? [String]).flatMap { $0.isEmpty ? nil : oneLine("\(name) \($0.map(Masking.body).joined(separator: " "))") }
         }
-        var lines = ["\(t.title), \(test.bundleId), recorded on \(test.device), \(test.platform) \(test.osVersion), "
-            + "\(count(test.steps.count, "step")):", "0. opening screen"]
+        var lines = [oneLine("\(t.title), \(test.bundleId), recorded on \(test.device), \(test.platform) \(test.osVersion), "
+            + "\(count(test.steps.count, "step")):"), "0. opening screen"]
         lines += test.launchChecks.map(line) + stepLines(test)
         lines.append("Settings: " + settings.joined(separator: ", "))
-        lines.append("Video: " + describe(s.player))
-        if !s.mockEndpoints.isEmpty { lines.append("Mocked: " + s.mockEndpoints.map(Masking.url).joined(separator: ", ")) }
+        lines.append(oneLine("Video: " + describe(s.player)))
+        if !s.mockEndpoints.isEmpty { lines.append(oneLine("Mocked: " + s.mockEndpoints.map(Masking.url).joined(separator: ", "))) }
         return shorten(lines.joined(separator: "\n"))
     }
 
@@ -436,7 +438,7 @@ extension ToolContext {
 
         var t = try await test(args)
         let old = t, background = try await backgroundChoices(given, of: old)
-        if let name, name != old.test.name { t.json["name"] = name; changes.append("name to “\(name)”") }
+        if let name, name != old.test.name { t.json["name"] = name; changes.append("name to “\(oneLine(name))”") }
         if let given {
             try t.change { s in
                 for (key, _) in settingNumbers {
@@ -448,7 +450,7 @@ extension ToolContext {
                     guard let lines = try? given.strings(key) else { continue }
                     let kept = lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                     guard kept != s[key] as? [String] ?? [] else { continue }
-                    changes.append("\(key) to " + (kept.isEmpty ? "nothing" : kept.map(Masking.body).joined(separator: " ")))
+                    changes.append("\(key) to " + (kept.isEmpty ? "nothing" : oneLine(kept.map(Masking.body).joined(separator: " "))))
                     s[key] = kept
                 }
                 var chosen = s["backgroundOverrides"] as? [String: Any] ?? [:]
