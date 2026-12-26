@@ -222,6 +222,13 @@ def set_up(player):
     return line
 
 
+def video_set_up(section):
+    """The video in the set-up block of a test's section; nothing without the block or without a video in it."""
+    block = re.search(r'<h3>Set up for this test</h3>\n<dl class="card pad">(.*?)</dl>', section, re.S)
+    video = block and re.search(r"<dt>Video</dt><dd>(.*?)</dd>", block[1])
+    return html.unescape(video[1]) if video else ""
+
+
 def report(name, played):
     """Makes one report of the runs, each with its test as it was played, and compares it with them. Returns its HTML."""
     name = "report, " + name
@@ -248,8 +255,8 @@ def report(name, played):
     check(name + ": its counts are those of the runs", found and found[1] == line, (found and found[1], line))
     screens = [s.count('<div class="card step">') for s in sections]
     check(name + ": every screen is there", screens == [len(places(r)) for _, r in played], screens)
-    wrong = [(t["name"], set_up(t["settings"]["player"])) for (t, _), s in zip(played, sections)
-             if set_up(t["settings"]["player"]) not in html.unescape(s.split("<h3>Steps</h3>")[0])]
+    wrong = [(t["name"], set_up(t["settings"]["player"]), video_set_up(s)) for (t, _), s in zip(played, sections)
+             if set_up(t["settings"]["player"]) != video_set_up(s)]
     check(name + ": replaced and failing streams are in the set-up", not wrong, wrong)
 
     images = page.count("<img ")
@@ -474,6 +481,12 @@ def recording():
     report_queue("recording", [(recorded, run)])
 
 
+def stored(test):
+    """What SCOUT keeps of a test and its runs, without the pictures."""
+    files = glob.glob("%s/tests/%s/%s/**" % (ROOT, APP, test["id"]), recursive=True)
+    return b"".join(open(f, "rb").read() for f in files if os.path.isfile(f) and not f.endswith(".png"))
+
+
 class Clip(http.server.SimpleHTTPRequestHandler):
     """Serves the clip, and keeps what each playlist was asked for with."""
     asked = []  # (path with its query, Authorization header)
@@ -526,8 +539,14 @@ def loosened():
           "Check removed" in marked[0] and "Player is paused" in marked[0] and
           "Setting changed" in marked[1] and "10 s → 20 s" in marked[1], marked)
     check("report, loosened: the top says so", "2 changes can hide a failure" in page.split("<section")[0])
-    found = [s for s in [of_app, of_test, "token=", "Bearer", "#EXTM3U"] if s in page]
-    check("report, loosened: no token, header or answer is in it", not found, found)
+    found = [s for s in [of_test, "token="] if s in page]
+    check("report, loosened: the token SCOUT keeps is not in it", not found, found)
+    # Weaker: SCOUT never stores these, so their absence says nothing of how a report leaves things out.
+    unstored = [of_app, "Bearer sample", "#EXTM3U"]
+    kept = [s for s in unstored if s.encode() in stored(test)]
+    check("loosened: SCOUT stores no token or header of the app, and no playlist", not kept, kept)
+    found = [s for s in unstored if s in page]
+    check("report, loosened: nor are those, which it never had", not found, found)
 
 
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
