@@ -29,6 +29,9 @@ enum LiveError: Error, Equatable {
     }
 }
 
+/// An app being opened by anyone but the session; `number` counts the launches on its Simulator.
+struct LiveLaunch: Sendable { let udid, bundleId: String; let number: Int }
+
 /// The app's screen as a script or an AI reads it.
 struct LiveScreen: Codable, Sendable, ResponseEncodable {
     struct Player: Codable, Sendable {
@@ -83,6 +86,8 @@ actor LiveSession: DriverFactory {
     private var unanswered: [String: Int] = [:]
     /// The number of the latest launch on each Simulator, the session's own included.
     private var launches: [String: Int] = [:]
+    /// How many of them have not ended. Any of them can bring its app to the front, so no press goes out meanwhile.
+    private var inFlight: [String: Int] = [:]
     /// The key that this session's driver has not answered yet, and what became of it.
     private var call: Task<Error?, Never>?
     /// A press's wait for its screen; cancelled when the session ends or a replay takes the driver.
@@ -139,7 +144,8 @@ actor LiveSession: DriverFactory {
         do {
             if remote == nil { remote = try await startDriver(udid: udid, bundleId: bundleId, for: t) }
             if t == token {
-                launch = nextLaunch(udid)
+                launch = beginLaunch(udid)
+                defer { inFlight[udid]! -= 1 }
                 try await launcher.relaunch(udid: udid, bundleId: bundleId, firebaseDebug: firebaseDebug, dataFile: dataFile,
                                             recordBodies: false, player: player, readPlayer: true)
             }
@@ -157,11 +163,8 @@ actor LiveSession: DriverFactory {
             return
         }
         driver = remote
-        if launch == launches[udid] {
-            // After a launch that `willLaunch` counted while the driver started.
-            state.needsOpen = false
-            state.testId = testId
-        }
+        state.needsOpen = launch != launches[udid]
+        if !state.needsOpen { state.testId = testId }
         state.status = .ready
         onChange(state)
         restartIdle()
@@ -210,45 +213,42 @@ actor LiveSession: DriverFactory {
         if unanswered[udid, default: 0] > 0 { throw LiveError.pressing }
     }
 
-    /// Asked right before anyone but the session opens an app; throws as `checkAnswered`. Presses are refused until
-    /// `appLaunched` or `recordingBegan` says, with the number returned here, that the session's own app is open.
-    @discardableResult
-    func willLaunch(udid: String, bundleId: String) throws -> Int {
+    /// Asked right before anyone but the session opens an app; throws as `checkAnswered`. Presses on the Simulator are
+    /// refused until `launchEnded` or `recordingBegan` gets what this returns: every path must end it, also a failed one.
+    func willLaunch(udid: String, bundleId: String) throws -> LiveLaunch {
         try checkAnswered(udid: udid)
-        let launch = nextLaunch(udid)
+        let launch = LiveLaunch(udid: udid, bundleId: bundleId, number: beginLaunch(udid))
         guard state.udid == udid, state.status == .starting || state.status == .ready else { return launch }
-        if state.bundleId == bundleId {
-            settling?.cancel()
-            needOpen()
-        } else {
-            end(reason: Self.otherOpened)
-        }
+        if state.bundleId == bundleId { settling?.cancel() } else { end(reason: Self.otherOpened) }
         return launch
     }
 
     /// The app was opened to record it, with the mocks and video of `testId`, or of no test.
-    func recordingBegan(udid: String, bundleId: String, testId: String?, launch: Int) {
-        if state.status == .ready, !isOpen(udid, bundleId) {
-            end(reason: Self.otherApp)
-            return
-        }
-        appLaunched(udid: udid, bundleId: bundleId, testId: testId, launch: launch)
-        if state.status == .ready { restartIdle() }
+    func recordingBegan(_ launch: LiveLaunch, testId: String?) {
+        launchEnded(launch, opened: true, testId: testId)
+        guard state.status == .ready else { return }
+        if state.udid == launch.udid { restartIdle() } else { end(reason: Self.otherApp) }
     }
 
-    /// The app is open, from the page with no test's mocks or video. Presses go on only after the latest launch: a later
-    /// one is still opening the app, or failed. Another app is now in front of the session's: its launch began before
-    /// the session, or it would have ended it then.
-    func appLaunched(udid: String, bundleId: String, testId: String? = nil, launch: Int) {
-        guard state.udid == udid, state.status == .starting || state.status == .ready else { return }
-        guard state.bundleId == bundleId else {
+    /// `opened`: the app is open, with the mocks and video of `testId`, or of no test. Only the latest launch says where
+    /// the session's app is; after a failed one nobody knows which app is in front.
+    func launchEnded(_ launch: LiveLaunch, opened: Bool, testId: String? = nil) {
+        inFlight[launch.udid]! -= 1
+        guard state.udid == launch.udid, state.status == .starting || state.status == .ready else { return }
+        let own = state.bundleId == launch.bundleId
+        if opened, !own {
+            // Its launch began before the session, or it would have ended it then.
             end(reason: Self.otherOpened)
-            return
+        } else if opened, launch.number == launches[launch.udid] {
+            self.opened(testId: testId)
+        } else {
+            needOpen()
         }
-        if launch == launches[udid] { opened(testId: testId) }
     }
 
-    private func nextLaunch(_ udid: String) -> Int {
+    /// Returns the launch's number.
+    private func beginLaunch(_ udid: String) -> Int {
+        inFlight[udid, default: 0] += 1
         launches[udid, default: 0] += 1
         return launches[udid]!
     }
@@ -332,6 +332,7 @@ actor LiveSession: DriverFactory {
     private func checkPressable(_ t: Int) throws {
         guard t == token, state.status == .ready else { throw LiveError.notOpen }
         guard !lent else { throw RunnerError.busy }
+        if let udid = state.udid, inFlight[udid, default: 0] > 0 { throw LiveError.starting }
         guard !state.needsOpen else { throw LiveError.needsOpen }
     }
 

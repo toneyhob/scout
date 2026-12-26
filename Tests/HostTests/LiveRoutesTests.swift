@@ -202,7 +202,7 @@ final class LiveRoutesTests: XCTestCase {
         } catch is Failed {}
         await expect(.conflict, needsOpen) { try await pressLive("up", live: live) }
         let result = try await launchApp(request, live: live) { r in
-            do { _ = try await live.press(.up); XCTFail("expected needsOpen") } catch LiveError.needsOpen {}
+            do { _ = try await live.press(.up); XCTFail("expected starting") } catch LiveError.starting {}
             return LaunchResult(bundleId: r.bundleId ?? "", pid: 1)
         }
         XCTAssertEqual(result.bundleId, bundle)
@@ -232,7 +232,7 @@ final class LiveRoutesTests: XCTestCase {
             }
             gates[0].open()
             _ = try await tasks[0].value
-            await expect(.conflict, LiveError.needsOpen.message) { try await pressLive("up", live: live) }
+            await expect(.conflict, LiveError.starting.message) { try await pressLive("up", live: live) }
             gates[1].open()
             do { _ = try await tasks[1].value; XCTAssertFalse(fails) } catch is Failed { XCTAssertTrue(fails) }
             let state = await live.state
@@ -243,22 +243,83 @@ final class LiveRoutesTests: XCTestCase {
         XCTAssertEqual(driver.keys, [.up])
     }
 
-    /// Its launch began before there was a session to end.
+    /// Its launch began before there was a session to end, and brings it to the front at any moment.
     func testAppThatOpensOverTheSessionEndsIt() async throws {
-        let live = makeLive(), udid = udid, begun = Gate(), gate = Gate()
-        let launch = Task {
-            try await launchApp(LaunchRequest(udid: udid, bundleId: "com.example.other"), live: live) { r in
-                begun.open()
-                await gate.pass()
-                return LaunchResult(bundleId: r.bundleId ?? "", pid: 1)
+        struct Failed: Error {}
+        for fails in [false, true] {
+            let live = makeLive(), udid = udid, begun = Gate(), gate = Gate()
+            let launch = Task {
+                try await launchApp(LaunchRequest(udid: udid, bundleId: "com.example.other"), live: live) { r in
+                    begun.open()
+                    await gate.pass()
+                    if fails { throw Failed() }
+                    return LaunchResult(bundleId: r.bundleId ?? "", pid: 1)
+                }
             }
+            await begun.pass()
+            try await open(live)
+            await expect(.conflict, LiveError.starting.message) { try await pressLive("up", live: live) }
+            gate.open()
+            _ = try? await launch.value
+            let state = await live.state
+            XCTAssertEqual(state, fails ? LiveState(status: .ready, udid: udid, bundleId: bundle, needsOpen: true)
+                           : LiveState(status: .idle, reason: "Another app was opened"))
+            // Nothing is left behind.
+            try await open(live)
+            _ = try await live.press(.up)
+            await live.close()?.value
         }
-        await begun.pass()
+        XCTAssertEqual(remotes.driver.keys, [.up, .up])
+    }
+
+    func testLaunchOnAnotherSimulatorLeavesPressesAlone() async throws {
+        let live = makeLive()
         try await open(live)
-        gate.open()
-        _ = try await launch.value
-        let state = await live.state
-        XCTAssertEqual(state, LiveState(status: .idle, reason: "Another app was opened"))
+        _ = try await launchApp(LaunchRequest(udid: "SIM-2", bundleId: bundle), live: live) { _ in
+            _ = try await live.press(.up)
+            return LaunchResult(bundleId: "com.example.app", pid: 1)
+        }
+        XCTAssertEqual(remotes.driver.keys, [.up])
+    }
+
+    /// One left behind would refuse presses for good.
+    func testEndedRecordingLeavesNoLaunchBehind() async throws {
+        let live = makeLive(), gate = Gate()
+        let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001")
+        struct Failed: Error {}
+        let run = TestRun(id: "r-1", testId: "t-00000001", bundleId: bundle, udid: udid, device: "Apple TV", osVersion: "27.0",
+                          startedAt: 0, status: .passed, steps: [])
+        var stopped = run, failed = run
+        stopped.status = .stopped
+        failed.status = .error
+        let sleep: @Sendable () async throws -> Void = { gate.open(); try await Task.sleep(for: .seconds(60)) }
+        let ends: [(String, @Sendable () async throws -> Void)] = [
+            ("launch failed", { try await recordApp(request, live: live, record: { try await $0(nil) }) { _ in throw Failed() } }),
+            ("record failed", { try await recordApp(request, live: live, record: { try await $0(nil); throw Failed() }) { _ in } }),
+            ("record cancelled", { try await recordApp(request, live: live, record: { try await $0(nil) }) { _ in try await sleep() } }),
+            ("lead failed", { [failed] in _ = try await reRecordApp(request, live: live, lead: { failed }) { _ in } }),
+            ("lead stopped", { [stopped] in _ = try await reRecordApp(request, live: live, lead: { stopped }) { _ in } }),
+            ("lead threw", { _ = try await reRecordApp(request, live: live, lead: { throw Failed() }) { _ in } }),
+            ("lead cancelled", { _ = try await reRecordApp(request, live: live, lead: { try await sleep(); return run }) { _ in } }),
+            ("take-over failed", { _ = try await reRecordApp(request, live: live, lead: { run }) { _ in throw Failed() } }),
+        ]
+        for (i, (name, end)) in ends.enumerated() {
+            try await open(live)
+            let task = Task { try await end() }
+            if name.hasSuffix("cancelled") {
+                // The gate stays open after the first; a cancel before the sleep ends it too.
+                await gate.pass()
+                task.cancel()
+            }
+            _ = try? await task.value
+            var state = await live.state
+            XCTAssertTrue(state.needsOpen, name)
+            try await open(live)
+            do { _ = try await live.press(.up) } catch { XCTFail("\(name): \(error)") }
+            state = await live.state
+            XCTAssertFalse(state.needsOpen, name)
+            XCTAssertEqual(remotes.driver.keys.count, i + 1, name)
+        }
     }
 
     func testRecordingKeepsPressesOut() async throws {
@@ -266,11 +327,14 @@ final class LiveRoutesTests: XCTestCase {
         let ready = LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001")
         let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001", keepMocks: true)
         struct Failed: Error {}
+        let opening: @Sendable () async throws -> Void = {
+            do { _ = try await live.press(.up); XCTFail("expected starting") } catch LiveError.starting {}
+        }
         let refused: @Sendable () async throws -> Void = {
             do { _ = try await live.press(.up); XCTFail("expected needsOpen") } catch LiveError.needsOpen {}
         }
         try await open(live)
-        try await recordApp(request, live: live, record: { try await $0(nil); try await refused() }) { _ in try await refused() }
+        try await recordApp(request, live: live, record: { try await $0(nil); try await opening() }) { _ in try await opening() }
         var state = await live.state
         XCTAssertEqual(state, ready)
         // The app didn't open, and it opened but didn't connect.
@@ -316,18 +380,21 @@ final class LiveRoutesTests: XCTestCase {
         let live = makeLive(), udid = udid, bundle = bundle
         let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001", keepMocks: true)
         struct Failed: Error {}
+        let opening: @Sendable () async throws -> Void = {
+            do { _ = try await live.press(.up); XCTFail("expected starting") } catch LiveError.starting {}
+        }
         let refused: @Sendable () async throws -> Void = {
             do { _ = try await live.press(.up); XCTFail("expected needsOpen") } catch LiveError.needsOpen {}
         }
         func lead(_ status: RunStatus, error: String? = nil) -> () async throws -> TestRun {
             {
-                try await refused()
+                try await opening()
                 return TestRun(id: "r-1", testId: "t-00000001", bundleId: bundle, udid: udid, device: "Apple TV", osVersion: "27.0",
                                startedAt: 0, status: status, error: error, steps: [])
             }
         }
         try await open(live)
-        let played = try await reRecordApp(request, live: live, lead: lead(.passed)) { _ in try await refused() }
+        let played = try await reRecordApp(request, live: live, lead: lead(.passed)) { _ in try await opening() }
         XCTAssertEqual(played?.status, .passed)
         var state = await live.state
         XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001"))

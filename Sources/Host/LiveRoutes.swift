@@ -67,10 +67,15 @@ func launchApp(_ r: LaunchRequest, live: LiveSession,
     let build = r.appPath.flatMap { $0.isEmpty ? nil : $0 }
     // Without an id the launcher refuses the request.
     guard let bundleId = build.map({ Simctl.appInfo(at: $0)?.bundleId }) ?? r.bundleId else { return try await launch(r) }
-    let n = try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: bundleId) }
-    let launched = try await launch(r)
-    await live.appLaunched(udid: r.udid, bundleId: launched.bundleId, launch: n)
-    return launched
+    let opening = try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: bundleId) }
+    do {
+        let launched = try await launch(r)
+        await live.launchEnded(opening, opened: true)
+        return launched
+    } catch {
+        await live.launchEnded(opening, opened: false)
+        throw error
+    }
 }
 
 /// Records from the app's start, with no live press landing in it. `record` opens the app with the closure it gets.
@@ -79,26 +84,38 @@ func recordApp(_ r: RecordStartRequest, live: LiveSession,
                launch: @escaping @Sendable (PlayerSettings?) async throws -> Void) async throws {
     // Before the page shows a recording; `willLaunch` decides.
     try await mapLiveError { try await live.checkAnswered(udid: r.udid) }
-    let n = OSAllocatedUnfairLock(initialState: 0)
-    try await record { player in
-        let number = try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
-        n.withLock { $0 = number }
-        do { try await launch(player) } catch { throw LaunchFailed(underlying: error) }
+    let opening = OSAllocatedUnfairLock<LiveLaunch?>(initialState: nil)
+    do {
+        try await record { player in
+            let l = try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
+            opening.withLock { $0 = l }
+            do { try await launch(player) } catch { throw LaunchFailed(underlying: error) }
+        }
+    } catch {
+        if let l = opening.withLock({ $0 }) { await live.launchEnded(l, opened: false) }
+        throw error
     }
-    await live.recordingBegan(udid: r.udid, bundleId: r.bundleId, testId: r.keepMocks == true ? r.testId : nil,
-                              launch: n.withLock { $0 })
+    if let l = opening.withLock({ $0 }) { await live.recordingBegan(l, testId: r.keepMocks == true ? r.testId : nil) }
 }
 
 /// Plays the steps before the ones to record, then `takeOver` records. nil when the lead-in was stopped.
 func reRecordApp(_ r: RecordStartRequest, live: LiveSession, lead: () async throws -> TestRun,
                  takeOver: (TestRun) async throws -> Void) async throws -> TestRun? {
-    let n = try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
-    let run = try await lead()
-    if run.status == .stopped { return nil }
-    if run.status == .error { throw HTTPError(.badGateway, message: run.error ?? "Couldn't play before recording") }
-    try await takeOver(run)
-    await live.recordingBegan(udid: r.udid, bundleId: r.bundleId, testId: r.keepMocks == true ? r.testId : nil, launch: n)
-    return run
+    let opening = try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
+    do {
+        let run = try await lead()
+        if run.status == .stopped {
+            await live.launchEnded(opening, opened: false)
+            return nil
+        }
+        if run.status == .error { throw HTTPError(.badGateway, message: run.error ?? "Couldn't play before recording") }
+        try await takeOver(run)
+        await live.recordingBegan(opening, testId: r.keepMocks == true ? r.testId : nil)
+        return run
+    } catch {
+        await live.launchEnded(opening, opened: false)
+        throw error
+    }
 }
 
 /// The served file of a recording that keeps the test's mocked answers on; nil when the test mocks nothing.
