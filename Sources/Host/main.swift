@@ -12,6 +12,8 @@ usage:
             start SCOUT and open http://127.0.0.1:7420 in the default browser
             (--no-open leaves the browser alone; serve is the same command;
             --test-root keeps tests and everything else SCOUT saves in <dir>, and opens no Simulator window)
+  scout mcp [--port 7420]
+            let an AI client use SCOUT: speaks MCP on stdin and stdout
   scout snapcheck <udid> [--runs 3] [--out dir]
   scout diff <a.png> <b.png>
   scout stats <file.jsonl> [--from ts] [--to ts]
@@ -57,6 +59,8 @@ case "run", "serve":
     }
     opt.openBrowser = !args.contains("--no-open")
     try await Server.run(opt)
+case "mcp":
+    await MCPServer.serve(version: version)
 case "snapcheck" where args.count >= 2:
     try Snapshot.check(udid: args[1], runs: Int(option("--runs") ?? "") ?? 3, outDir: option("--out") ?? "build/snap")
 case "diff" where args.count >= 3:
