@@ -768,27 +768,26 @@ enum Server {
                 }
                 let parts = sim.runtime.split(separator: " ", maxSplits: 1).map(String.init)
                 try await checkNotOpening(live)
-                try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
-                let lead = try await mapRunError {
-                    try await runner.lead(test: test, steps: k, udid: r.udid, device: sim.name,
-                                          osVersion: parts.count > 1 ? parts[1] : "",
-                                          firebaseDebug: r.firebaseDebug ?? false, drivers: live,
-                                          onProgress: { runSink.yield($0) })
-                }
-                if lead.status == .stopped { return Response(status: .noContent) }
-                if lead.status == .error {
-                    throw HTTPError(.badGateway, message: lead.error ?? "Couldn't play before recording")
-                }
+                let played = try await reRecordApp(r, live: live, lead: {
+                    try await mapRunError {
+                        try await runner.lead(test: test, steps: k, udid: r.udid, device: sim.name,
+                                              osVersion: parts.count > 1 ? parts[1] : "",
+                                              firebaseDebug: r.firebaseDebug ?? false, drivers: live,
+                                              onProgress: { runSink.yield($0) })
+                    }
+                }, takeOver: { lead in
+                    let keep = Runner.keep(after: lead)
+                    let launchStart = openingScreenStart(lead: lead, keep: keep)
+                    try await mapTestError {
+                        try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep,
+                                                    openingScreen: launchStart != nil, launchStart: launchStart,
+                                                    launchSettledAt: launchStart != nil ? lead.launch?.settledAt : nil,
+                                                    keepMocks: keepMocks)
+                    }
+                })
+                guard let lead = played else { return Response(status: .noContent) }
                 // After a failed lead-in, QA's catch-up presses replace the saved steps from the first one not replayed.
                 let keep = Runner.keep(after: lead)
-                let launchStart = openingScreenStart(lead: lead, keep: keep)
-                try await mapTestError {
-                    try await recorder.takeOver(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keep: keep,
-                                                openingScreen: launchStart != nil, launchStart: launchStart,
-                                                launchSettledAt: launchStart != nil ? lead.launch?.settledAt : nil,
-                                                keepMocks: keepMocks)
-                }
-                await live.recordingBegan(udid: r.udid, bundleId: r.bundleId, testId: keepMocks ? r.testId : nil)
                 guard let answer = LeadFailedAnswer(lead: lead, keep: keep) else { return Response(status: .noContent) }
                 var headers = HTTPFields()
                 headers[.contentType] = "application/json"
@@ -801,21 +800,18 @@ enum Server {
                     try await checkNotOpening(live)
                     if keepMocks, await recorder.state != nil { throw RecorderError.alreadyRecording }
                     let dataFile = keepMocks ? try keptMocks(test, store: store) : nil
-                    try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keepMocks: keepMocks) { player in
-                        try await mapLiveError { try await live.willLaunch(udid: r.udid, bundleId: r.bundleId) }
-                        do {
-                            _ = try await Launcher.launch(
-                                LaunchRequest(recording: r, player: player, dataFile: dataFile),
-                                hub: hub, firebaseLog: firebaseLog, probePath: probePath, port: opt.port, playerServer: playerServer)
-                        } catch { throw LaunchFailed(underlying: error) }
-                    }
+                    try await recordApp(r, live: live, record: { launch in
+                        try await recorder.start(udid: r.udid, bundleId: r.bundleId, testId: r.testId, keepMocks: keepMocks,
+                                                 launch: launch)
+                    }, launch: { player in
+                        _ = try await launcher.launch(LaunchRequest(recording: r, player: player, dataFile: dataFile))
+                    })
                 }
             } catch let failed as LaunchFailed {
                 let detail = (failed.underlying as? HTTPError)?.body ?? String(describing: failed.underlying)
                 throw HTTPError(.badGateway, message: "Couldn't open the app — check that it's installed in the Simulator"
                                 + (detail.isEmpty ? "" : ": \(detail)"))
             }
-            await live.recordingBegan(udid: r.udid, bundleId: r.bundleId, testId: keepMocks ? r.testId : nil)
             return Response(status: .noContent)
         }
         api.post("record/stop") { req, _ in

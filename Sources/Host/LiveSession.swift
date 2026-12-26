@@ -21,7 +21,7 @@ enum LiveError: Error, Equatable {
         switch self {
         case .starting: return "SCOUT is still opening the app — try again when it is open"
         case .notOpen: return "No app is open — open one first"
-        case .needsOpen: return "The app is in the state a test left it in — open it again first"
+        case .needsOpen: return "A test or a relaunch changed where the app is — open it again first"
         case .pressing: return "The last press isn't done yet"
         case .remoteGone: return LiveSession.noRemote
         case .noMockData: return Runner.noMockData
@@ -81,6 +81,8 @@ actor LiveSession: DriverFactory {
     private var pressing = false
     /// Keys no driver has answered yet, those of ended sessions too, by Simulator.
     private var unanswered: [String: Int] = [:]
+    /// The number of the latest launch on each Simulator, the session's own included.
+    private var launches: [String: Int] = [:]
     /// The key that this session's driver has not answered yet, and what became of it.
     private var call: Task<Error?, Never>?
     /// A press's wait for its screen; cancelled when the session ends or a replay takes the driver.
@@ -119,13 +121,14 @@ actor LiveSession: DriverFactory {
             // The key was meant for the app as it was: the driver answers it before the app opens again.
             let failed = await unanswered?.value is LiveError
             await finishOpen(t, old: old, keepOld: same && !failed, udid: udid, bundleId: bundleId,
-                             firebaseDebug: firebaseDebug, dataFile: dataFile, player: test?.settings?.player)
+                             firebaseDebug: firebaseDebug, testId: test?.id, dataFile: dataFile, player: test?.settings?.player)
         }
     }
 
     private func finishOpen(_ t: Int, old: Remote?, keepOld: Bool, udid: String, bundleId: String, firebaseDebug: Bool,
-                            dataFile: URL?, player: PlayerSettings?) async {
+                            testId: String?, dataFile: URL?, player: PlayerSettings?) async {
         var remote = old
+        var launch = 0
         if let old {
             let keep = keepOld ? await old.isAlive : false
             if !keep {
@@ -136,6 +139,7 @@ actor LiveSession: DriverFactory {
         do {
             if remote == nil { remote = try await startDriver(udid: udid, bundleId: bundleId, for: t) }
             if t == token {
+                launch = nextLaunch(udid)
                 try await launcher.relaunch(udid: udid, bundleId: bundleId, firebaseDebug: firebaseDebug, dataFile: dataFile,
                                             recordBodies: false, player: player, readPlayer: true)
             }
@@ -153,6 +157,11 @@ actor LiveSession: DriverFactory {
             return
         }
         driver = remote
+        if launch == launches[udid] {
+            // After a launch that `willLaunch` counted while the driver started.
+            state.needsOpen = false
+            state.testId = testId
+        }
         state.status = .ready
         onChange(state)
         restartIdle()
@@ -196,36 +205,52 @@ actor LiveSession: DriverFactory {
         return LentDriver(driver: try await startDriver(udid: udid, bundleId: bundleId), owner: self, token: nil)
     }
 
-    /// Asked right before anyone but the session opens an app. Throws `.pressing` while a key is on its way: it could land
-    /// in that app. Presses are refused until `appLaunched` or `recordingBegan` says that the session's own app is open.
-    func willLaunch(udid: String, bundleId: String) throws {
+    /// Throws `.pressing` while a key is on its way to the Simulator: it could land in an app that opens now.
+    func checkAnswered(udid: String) throws {
         if unanswered[udid, default: 0] > 0 { throw LiveError.pressing }
-        guard state.udid == udid, state.status == .starting || state.status == .ready else { return }
-        guard state.bundleId == bundleId else {
-            // The remote presses whatever is in front.
-            end(reason: "Another app was opened")
-            return
+    }
+
+    /// Asked right before anyone but the session opens an app; throws as `checkAnswered`. Presses are refused until
+    /// `appLaunched` or `recordingBegan` says, with the number returned here, that the session's own app is open.
+    @discardableResult
+    func willLaunch(udid: String, bundleId: String) throws -> Int {
+        try checkAnswered(udid: udid)
+        let launch = nextLaunch(udid)
+        guard state.udid == udid, state.status == .starting || state.status == .ready else { return launch }
+        if state.bundleId == bundleId {
+            settling?.cancel()
+            needOpen()
+        } else {
+            end(reason: Self.otherOpened)
         }
-        guard state.status == .ready else { throw LiveError.starting }
-        settling?.cancel()
-        needOpen()
+        return launch
     }
 
     /// The app was opened to record it, with the mocks and video of `testId`, or of no test.
-    func recordingBegan(udid: String, bundleId: String, testId: String?) {
-        guard state.status == .ready else { return }
-        guard isOpen(udid, bundleId) else {
+    func recordingBegan(udid: String, bundleId: String, testId: String?, launch: Int) {
+        if state.status == .ready, !isOpen(udid, bundleId) {
             end(reason: Self.otherApp)
             return
         }
-        opened(testId: testId)
-        restartIdle()
+        appLaunched(udid: udid, bundleId: bundleId, testId: testId, launch: launch)
+        if state.status == .ready { restartIdle() }
     }
 
-    /// The page opened the app, with no test's mocks or video.
-    func appLaunched(udid: String, bundleId: String) {
-        guard state.status == .ready, isOpen(udid, bundleId) else { return }
-        opened(testId: nil)
+    /// The app is open, from the page with no test's mocks or video. Presses go on only after the latest launch: a later
+    /// one is still opening the app, or failed. Another app is now in front of the session's: its launch began before
+    /// the session, or it would have ended it then.
+    func appLaunched(udid: String, bundleId: String, testId: String? = nil, launch: Int) {
+        guard state.udid == udid, state.status == .starting || state.status == .ready else { return }
+        guard state.bundleId == bundleId else {
+            end(reason: Self.otherOpened)
+            return
+        }
+        if launch == launches[udid] { opened(testId: testId) }
+    }
+
+    private func nextLaunch(_ udid: String) -> Int {
+        launches[udid, default: 0] += 1
+        return launches[udid]!
     }
 
     // MARK: Press and read
@@ -373,6 +398,7 @@ actor LiveSession: DriverFactory {
 
     // MARK: Session
 
+    private static let otherOpened = "Another app was opened"
     private static let otherApp = "Another app was played or recorded"
     fileprivate static let noRemote = "The remote stopped answering — open the app again"
 

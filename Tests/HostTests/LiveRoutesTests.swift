@@ -138,7 +138,7 @@ final class LiveRoutesTests: XCTestCase {
         let cases: [(Error, HTTPResponse.Status, String)] = [
             (LiveError.starting, .conflict, "SCOUT is still opening the app — try again when it is open"),
             (LiveError.notOpen, .conflict, "No app is open — open one first"),
-            (LiveError.needsOpen, .conflict, "The app is in the state a test left it in — open it again first"),
+            (LiveError.needsOpen, .conflict, "A test or a relaunch changed where the app is — open it again first"),
             (LiveError.pressing, .conflict, "The last press isn't done yet"),
             (LiveError.remoteGone, .badGateway, "The remote stopped answering — open the app again"),
             (LiveError.noMockData, .conflict, "No recorded data for the mocked endpoints — record the test again or set them to Real"),
@@ -172,7 +172,7 @@ final class LiveRoutesTests: XCTestCase {
 
     // MARK: Beside replays, recordings and launches
 
-    func testRunAndRecordRefusedWhileStarting() async throws {
+    func testCheckNotOpening() async throws {
         let live = makeLive(), gate = Gate(), text = "SCOUT is still opening the app — try again when it is open"
         try await checkNotOpening(live)
         launcher.set(onRelaunch: { await gate.pass() })
@@ -193,7 +193,7 @@ final class LiveRoutesTests: XCTestCase {
     func testLaunchKeepsPressesOut() async throws {
         let live = makeLive(), udid = udid, bundle = bundle
         try await open(live)
-        let needsOpen = "The app is in the state a test left it in — open it again first"
+        let needsOpen = LiveError.needsOpen.message
         let request = LaunchRequest(udid: udid, bundleId: bundle)
         struct Failed: Error {}
         do {
@@ -209,6 +209,143 @@ final class LiveRoutesTests: XCTestCase {
         XCTAssertEqual(remotes.driver.keys, [])
         let state = await live.state
         XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle))
+    }
+
+    /// The app is open only when the last of them has opened it.
+    func testOverlappingLaunchesKeepPressesOut() async throws {
+        let live = makeLive(), request = LaunchRequest(udid: udid, bundleId: bundle), driver = remotes.driver
+        struct Failed: Error {}
+        try await open(live)
+        for fails in [true, false] {
+            let begun = [Gate(), Gate()], gates = [Gate(), Gate()]
+            var tasks: [Task<LaunchResult, Error>] = []
+            for i in 0...1 {
+                tasks.append(Task {
+                    try await launchApp(request, live: live) { r in
+                        begun[i].open()
+                        await gates[i].pass()
+                        if i == 1, fails { throw Failed() }
+                        return LaunchResult(bundleId: r.bundleId ?? "", pid: i)
+                    }
+                })
+                await begun[i].pass()
+            }
+            gates[0].open()
+            _ = try await tasks[0].value
+            await expect(.conflict, LiveError.needsOpen.message) { try await pressLive("up", live: live) }
+            gates[1].open()
+            do { _ = try await tasks[1].value; XCTAssertFalse(fails) } catch is Failed { XCTAssertTrue(fails) }
+            let state = await live.state
+            XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, needsOpen: fails))
+        }
+        XCTAssertEqual(driver.keys, [])
+        _ = try await live.press(.up)
+        XCTAssertEqual(driver.keys, [.up])
+    }
+
+    /// Its launch began before there was a session to end.
+    func testAppThatOpensOverTheSessionEndsIt() async throws {
+        let live = makeLive(), udid = udid, begun = Gate(), gate = Gate()
+        let launch = Task {
+            try await launchApp(LaunchRequest(udid: udid, bundleId: "com.example.other"), live: live) { r in
+                begun.open()
+                await gate.pass()
+                return LaunchResult(bundleId: r.bundleId ?? "", pid: 1)
+            }
+        }
+        await begun.pass()
+        try await open(live)
+        gate.open()
+        _ = try await launch.value
+        let state = await live.state
+        XCTAssertEqual(state, LiveState(status: .idle, reason: "Another app was opened"))
+    }
+
+    func testRecordingKeepsPressesOut() async throws {
+        let live = makeLive(), driver = remotes.driver
+        let ready = LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001")
+        let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001", keepMocks: true)
+        struct Failed: Error {}
+        let refused: @Sendable () async throws -> Void = {
+            do { _ = try await live.press(.up); XCTFail("expected needsOpen") } catch LiveError.needsOpen {}
+        }
+        try await open(live)
+        try await recordApp(request, live: live, record: { try await $0(nil); try await refused() }) { _ in try await refused() }
+        var state = await live.state
+        XCTAssertEqual(state, ready)
+        // The app didn't open, and it opened but didn't connect.
+        do {
+            try await recordApp(request, live: live, record: { try await $0(nil) }) { _ in throw Failed() }
+            XCTFail("expected throw")
+        } catch let e as LaunchFailed { XCTAssertTrue(e.underlying is Failed) }
+        try await refused()
+        try await recordApp(request, live: live, record: { try await $0(nil) }) { _ in }
+        do {
+            try await recordApp(request, live: live, record: { try await $0(nil); throw Failed() }) { _ in }
+            XCTFail("expected throw")
+        } catch is Failed {}
+        try await refused()
+        // The mocks are off without `keepMocks`.
+        try await recordApp(RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001"), live: live,
+                            record: { try await $0(nil) }) { _ in }
+        state = await live.state
+        XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle))
+        XCTAssertEqual(driver.keys, [])
+    }
+
+    /// Before the recorder, which would show a recording on the page.
+    func testRecordingRefusedWhileKeyIsUnanswered() async throws {
+        let live = makeLive(), gate = Gate(), driver = remotes.driver
+        let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001")
+        try await open(live)
+        driver.set(onPress: { await gate.pass() })
+        let press = Task { try await live.press(.down) }
+        try await wait("pressed") { driver.keys == [.down] }
+        await expect(.conflict, "The last press isn't done yet") {
+            try await recordApp(request, live: live, record: { _ in XCTFail("recorded") }) { _ in }
+        }
+        await expect(.conflict, "The last press isn't done yet") {
+            try await reRecordApp(request, live: live, lead: { XCTFail("played"); throw CancellationError() }) { _ in }
+        }
+        await live.close()
+        gate.open()
+        _ = try? await press.value
+    }
+
+    func testReRecordingKeepsPressesOut() async throws {
+        let live = makeLive(), udid = udid, bundle = bundle
+        let request = RecordStartRequest(udid: udid, bundleId: bundle, testId: "t-00000001", keepMocks: true)
+        struct Failed: Error {}
+        let refused: @Sendable () async throws -> Void = {
+            do { _ = try await live.press(.up); XCTFail("expected needsOpen") } catch LiveError.needsOpen {}
+        }
+        func lead(_ status: RunStatus, error: String? = nil) -> () async throws -> TestRun {
+            {
+                try await refused()
+                return TestRun(id: "r-1", testId: "t-00000001", bundleId: bundle, udid: udid, device: "Apple TV", osVersion: "27.0",
+                               startedAt: 0, status: status, error: error, steps: [])
+            }
+        }
+        try await open(live)
+        let played = try await reRecordApp(request, live: live, lead: lead(.passed)) { _ in try await refused() }
+        XCTAssertEqual(played?.status, .passed)
+        var state = await live.state
+        XCTAssertEqual(state, LiveState(status: .ready, udid: udid, bundleId: bundle, testId: "t-00000001"))
+        let stopped = try await reRecordApp(request, live: live, lead: lead(.stopped)) { _ in XCTFail("took over") }
+        XCTAssertNil(stopped)
+        try await refused()
+        await expect(.badGateway, "No app") {
+            try await reRecordApp(request, live: live, lead: lead(.error, error: "No app")) { _ in XCTFail("took over") }
+        }
+        try await refused()
+        _ = try await reRecordApp(request, live: live, lead: lead(.passed)) { _ in }
+        do {
+            _ = try await reRecordApp(request, live: live, lead: lead(.passed)) { _ in throw Failed() }
+            XCTFail("expected throw")
+        } catch is Failed {}
+        state = await live.state
+        XCTAssertTrue(state.needsOpen)
+        XCTAssertEqual(remotes.driver.keys, [])
     }
 
     func testLaunchRefusedWhileKeyIsUnanswered() async throws {
