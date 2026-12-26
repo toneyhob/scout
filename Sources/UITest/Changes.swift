@@ -62,7 +62,8 @@ public enum TestChanges {
                     continue
                 }
                 if old != check {
-                    add(.checkChanged, weakens: loosens(old, check), on: screen, from: old.describe, to: check.describe)
+                    let (from, to) = texts(old, check)
+                    add(.checkChanged, weakens: loosens(old, check), on: screen, from: from, to: to)
                 }
             }
         }
@@ -86,7 +87,9 @@ public enum TestChanges {
         func text(_ key: String, _ path: KeyPath<TestSettings, [String]>) {
             let x = a[keyPath: path], y = b[keyPath: path]
             guard x != y else { return }
-            add(.settingChanged, weakens: false, subject: key,
+            // An empty list brings the defaults back.
+            let weakens = y.contains { !x.contains($0) } || y.isEmpty && !x.isEmpty
+            add(.settingChanged, weakens: weakens, subject: key,
                 from: x.joined(separator: ", "), to: y.joined(separator: ", "))
         }
 
@@ -143,6 +146,35 @@ public enum TestChanges {
         if has.count > had.count, had.allSatisfy({ has[$0.key] == $0.value }) { strict.params = new.params }
         if old.code == nil { strict.code = new.code }
         return strict != new
+    }
+
+    /// `describe` of both; when those are equal, with what differs appended.
+    private static func texts(_ old: Check, _ new: Check) -> (String, String) {
+        var from: [String] = [], to: [String] = []
+        func note<T: Equatable>(_ a: T, _ b: T, _ text: (T) -> String) {
+            if a != b { from.append(text(a)); to.append(text(b)) }
+        }
+        func seconds(_ value: Double?) -> String {
+            value.map { (Int(exactly: $0).map(String.init) ?? "\($0)") + " s" } ?? "default"
+        }
+        guard old.describe == new.describe else { return (old.describe, new.describe) }
+        note(old.within, new.within) { "within \(seconds($0))" }
+        note(old.tolerance, new.tolerance) { "tolerance \(seconds($0))" }
+        note(old.seconds, new.seconds) { "seconds \(seconds($0))" }
+        note(old.option?.language, new.option?.language) { "language \($0 ?? "default")" }
+        note(old.onFocus, new.onFocus) { $0 ? "on focus" : "not on focus" }
+        // Two elements can read the same and be found in different places.
+        let sameName = old.element?.describe == new.element?.describe
+        note(old.element, new.element) { element in
+            guard let element else { return "any element" }
+            guard sameName else { return "element \(element.describe)" }
+            let f = element.frame
+            let id = element.identifier.map { " #\($0)" } ?? ""
+            return "element \(element.describe)\(id) at \(TestSettings.format(f.x)), \(TestSettings.format(f.y)), "
+                + "\(TestSettings.format(f.w))×\(TestSettings.format(f.h))"
+        }
+        guard !from.isEmpty else { return (old.describe, new.describe) }
+        return ("\(old.describe) (\(from.joined(separator: ", ")))", "\(new.describe) (\(to.joined(separator: ", ")))")
     }
 
     private struct Screen {

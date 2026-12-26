@@ -192,12 +192,75 @@ final class ChangesTests: XCTestCase {
         }
     }
 
-    func testDataListsDoNotWeaken() {
-        XCTAssertEqual(settingsDiff { $0.dataExcludeHosts = ["example.com", "example.org"] },
-                       [change(.settingChanged, weakens: false, subject: "dataExcludeHosts", from: "",
-                               to: "example.com, example.org")])
-        XCTAssertEqual(settingsDiff({ $0.volatileParams = [] }, from: TestSettings(volatileParams: ["ts"])),
-                       [change(.settingChanged, weakens: false, subject: "volatileParams", from: "ts", to: "")])
+    func testDataListsWeakenWithAnEntryAddedOrTheDefaultsBack() {
+        let lists: [(String, WritableKeyPath<TestSettings, [String]>)] = [
+            ("dataExcludeHosts", \.dataExcludeHosts), ("volatileParams", \.volatileParams),
+        ]
+        let cases: [(old: [String], new: [String], weakens: Bool)] = [
+            ([], ["a"], true), (["a"], ["a", "b"], true), (["a"], ["b"], true), (["a", "b"], ["c"], true),
+            (["a"], [], true), (["a", "b"], ["a"], false), (["a", "b"], ["b", "a"], false),
+        ]
+        for (key, path) in lists {
+            for c in cases {
+                var old = TestSettings(), new = TestSettings()
+                old[keyPath: path] = c.old
+                new[keyPath: path] = c.new
+                XCTAssertEqual(diff(test(settings: old), test(settings: new)),
+                               [change(.settingChanged, weakens: c.weakens, subject: key,
+                                       from: c.old.joined(separator: ", "), to: c.new.joined(separator: ", "))],
+                               "\(key) \(c.old) to \(c.new)")
+            }
+        }
+    }
+
+    // MARK: diff, texts of a changed check
+
+    private func texts(_ a: Check, _ b: Check) -> [String?] {
+        diff(test(launch: [a]), test(launch: [b])).flatMap { [$0.from, $0.to] }
+    }
+
+    func testEqualTextsSayWhatDiffers() {
+        let home = check(text: "Home")
+        XCTAssertEqual(texts(edited(home) { $0.within = 5 }, edited(home) { $0.within = 20 }),
+                       ["Text is \"Home\" (within 5 s)", "Text is \"Home\" (within 20 s)"])
+        XCTAssertEqual(texts(home, edited(home) { $0.within = 2.5 }),
+                       ["Text is \"Home\" (within default)", "Text is \"Home\" (within 2.5 s)"])
+        let skipped = Check(id: "c", kind: .playerSkipped, seconds: 10)
+        XCTAssertEqual(texts(skipped, edited(skipped) { $0.tolerance = 4 }),
+                       ["Skipped by +10 s (tolerance default)", "Skipped by +10 s (tolerance 4 s)"])
+        XCTAssertEqual(texts(home, edited(home) { $0.onFocus = true; $0.within = 5 }),
+                       ["Text is \"Home\" (within default, not on focus)", "Text is \"Home\" (within 5 s, on focus)"])
+    }
+
+    func testEqualTextsSayWhichElement() {
+        let home = check(text: "Home")
+        let title = StepTarget(label: "Title", frame: Rect(x: 10, y: 20, w: 30, h: 40))
+        XCTAssertEqual(texts(home, edited(home) { $0.element = title }),
+                       ["Text is \"Home\" (any element)", "Text is \"Home\" (element \"Title\")"])
+        var moved = title
+        moved.frame.y = 200
+        XCTAssertEqual(texts(edited(home) { $0.element = title }, edited(home) { $0.element = moved }),
+                       ["Text is \"Home\" (element \"Title\" at 10, 20, 30×40)",
+                        "Text is \"Home\" (element \"Title\" at 10, 200, 30×40)"])
+        var named = title
+        named.identifier = "header"
+        XCTAssertEqual(texts(edited(home) { $0.element = title }, edited(home) { $0.element = named }),
+                       ["Text is \"Home\" (element \"Title\" at 10, 20, 30×40)",
+                        "Text is \"Home\" (element \"Title\" #header at 10, 20, 30×40)"])
+    }
+
+    func testEqualTextsSayWhatRoundingHides() {
+        let position = Check(id: "c", kind: .playerPosition, seconds: 10, compare: .atLeast)
+        XCTAssertEqual(texts(position, edited(position) { $0.seconds = 10.5 }),
+                       ["Position is at least 0:10 (seconds 10 s)", "Position is at least 0:10 (seconds 10.5 s)"])
+        let audio = Check(id: "c", kind: .playerAudio, option: PlayerOption(name: "Main", language: "en"))
+        XCTAssertEqual(texts(audio, edited(audio) { $0.option?.language = nil }),
+                       ["Audio is Main (language en)", "Audio is Main (language default)"])
+    }
+
+    func testDifferentTextsStayAsTheyAre() {
+        XCTAssertEqual(texts(check(text: "Home"), edited(check(text: "Back")) { $0.within = 5 }),
+                       ["Text is \"Home\"", "Text is \"Back\""])
     }
 
     // MARK: loosens
