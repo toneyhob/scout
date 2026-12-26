@@ -14,6 +14,9 @@ enum JSONPath {
 
     /// Creates the last key when it is missing, nothing else.
     static func set(_ json: String, _ path: String, to value: JSONValue) throws -> String {
+        guard !value.isTooLarge else {
+            throw MCPToolError(message: "a whole number beyond 9007199254740991 is too large to be written exactly")
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let new = String(decoding: try encoder.encode(value), as: UTF8.self)
@@ -23,16 +26,16 @@ enum JSONPath {
         var t = [UInt8](json.utf8)
         switch try find(t, path, creating: true) {
         case .value(let range): t.replaceSubrange(range, with: new.utf8)
-        case .missing(let key, let end, let isFirst):
+        case .missing(let key, let end, let needsComma):
             let name = String(decoding: try encoder.encode(key), as: UTF8.self)
-            t.insert(contentsOf: ((isFirst ? "" : ",") + name + ":" + new).utf8, at: end)
+            t.insert(contentsOf: ((needsComma ? "," : "") + name + ":" + new).utf8, at: end)
         }
         return String(decoding: t, as: UTF8.self)
     }
 
     private enum Step { case key(String), index(Int) }
     /// `missing`: the last key isn't there; `end` is where its object closes.
-    private enum Place { case value(Range<Int>), missing(key: String, end: Int, isFirst: Bool) }
+    private enum Place { case value(Range<Int>), missing(key: String, end: Int, needsComma: Bool) }
 
     private static func steps(_ path: String) throws -> [Step] {
         let wrong = MCPToolError(message: "`\(path)` isn't a path; write it like `data.items[0].title`")
@@ -54,7 +57,7 @@ enum JSONPath {
         guard (try? JSONSerialization.jsonObject(with: Data(t), options: .fragmentsAllowed)) != nil else {
             throw MCPToolError(message: "the body isn't valid JSON, so a path can't be used")
         }
-        var at = t.skipSpace(0), here = "", hidden = false
+        var at = t.skipSpace(t.starts(with: [0xEF, 0xBB, 0xBF]) ? 3 : 0), here = "", hidden = false
         for (n, step) in steps.enumerated() {
             let place = here.isEmpty ? "the body" : "`\(here)`"
             let parts = parts(t, at)
@@ -70,7 +73,10 @@ enum JSONPath {
                     // Foundation reads the first of two fields with one name.
                     if let part = parts.first(where: { $0.key == key }) { at = part.at; break }
                     guard creating, n == steps.count - 1 else { throw MCPToolError(message: "\(place) has no `\(key)`; \(has)") }
-                    return .missing(key: key, end: t.valueEnd(at) - 1, isFirst: parts.isEmpty)
+                    let end = t.valueEnd(at) - 1
+                    // Foundation also reads {"a":1,}.
+                    let endsInComma = t[..<end].last { !$0.isSpace } == UInt8(ascii: ",")
+                    return .missing(key: key, end: end, needsComma: !parts.isEmpty && !endsInComma)
                 case UInt8(ascii: "["):
                     let use = parts.isEmpty ? "it is empty" : "use [0] to [\(parts.count - 1)]"
                     throw MCPToolError(message: "\(place) is a list, so it has no `\(key)`; \(use)")
@@ -113,6 +119,18 @@ enum JSONPath {
     }
 }
 
+private extension JSONValue {
+    /// Holds a whole number that a Double can't tell from its neighbours.
+    var isTooLarge: Bool {
+        switch self {
+        case .number(let n): n.magnitude >= 9_007_199_254_740_992 && n.rounded() == n
+        case .array(let items): items.contains(where: \.isTooLarge)
+        case .object(let fields): fields.values.contains(where: \.isTooLarge)
+        default: false
+        }
+    }
+}
+
 /// JSON as bytes. Nothing here needs the text to be whole or valid.
 extension [UInt8] {
     func skipSpace(_ start: Int) -> Int {
@@ -121,11 +139,15 @@ extension [UInt8] {
         return i
     }
 
-    /// After the closing quote of the string that opens at `start`; nil when it was cut.
+    func find(_ s: [UInt8], from start: Int) -> Int? {
+        self[start...].indices.first { self[$0] == s[0] && self[$0...].starts(with: s) }
+    }
+
+    /// After the closing quote of the string that opens at `start`, with either kind of quote; nil when it was cut.
     func stringEnd(_ start: Int) -> Int? {
         var i = start + 1
         while i < count {
-            if self[i] == UInt8(ascii: "\"") { return i + 1 }
+            if self[i] == self[start] { return i + 1 }
             i += self[i] == UInt8(ascii: "\\") ? 2 : 1
         }
         return nil

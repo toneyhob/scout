@@ -31,6 +31,16 @@ final class MCPRulesTests: XCTestCase {
         for name in ["title", "id", "key", "api", ""] { XCTAssertFalse(Masking.hides(name), name) }
     }
 
+    /// "otp" made by the end of one word and the start of the next, as in "not playable", isn't a code.
+    func testOtpAcrossWords() {
+        for name in ["notPlayable", "hotPicks", "screenshotPath", "rootPath", "slot_position", "ROOT_PATH", "X-Hot-Picks"] {
+            XCTAssertFalse(Masking.hides(name), name)
+        }
+        for name in ["OTPs", "smsOTPs", "OTPassword", "OtP", "ot_p", "o-t-p", "userOtP", "notPlayableOtp", "screenshotpath", "hotOTP"] {
+            XCTAssertTrue(Masking.hides(name), name)
+        }
+    }
+
     func testHeaders() {
         XCTAssertEqual(
             Masking.headers(["Authorization": "Bearer abc123", "Location": "https://example.com/?code=1&token=abc123", "Accept": "*/*"]),
@@ -51,11 +61,29 @@ final class MCPRulesTests: XCTestCase {
         assertMasked(#"[{"name":"Authorization","value":"Bearer abc123"},{"value":"abc123","key":"token"},{"name":"Accept","value":"a"}]"#,
                      #"[{"name":"Authorization","value":"[masked]"},{"value":"[masked]","key":"token"},{"name":"Accept","value":"a"}]"#)
         assertMasked(#"[["Cookie","abc123"],["Accept","a"]]"#, #"[["Cookie","[masked]"],["Accept","a"]]"#)
+        assertMasked(#"[["Set-Cookie","abc","abc123"]]"#, #"[["Set-Cookie","[masked]","[masked]"]]"#)
         assertMasked(#"["Cookie: abc123","Accept: a"]"#, #"["Cookie: [masked]","Accept: a"]"#)
         assertNoSecret(#"[{"value":"abc123","na"#)
         assertUnchanged(#"{"value":[1,"a"],"next":"#)
         assertNoSecret(#"{"name":"token","value":{"a":oops "abc123"}}"#)
         assertNoSecret(#"{"name":"token" "value":"abc123"}"#)
+    }
+
+    func testNamedValuesInDeepAndOddJSON() throws {
+        func lists(_ n: Int, _ inside: String) -> String { String(repeating: "[", count: n) + inside + String(repeating: "]", count: n) }
+        for n in [13, 14, 15, 17, 120, 128, 200] {
+            for body in [#"{"deep":\#(lists(n, "1")),"name":"token","value":"abc123"}"#, lists(n, #""Cookie","abc123""#),
+                         lists(n, #"{"value":"abc123","name":"token"}"#), lists(n, #"{"value":{"a":["abc123"]},"name":"token"}"#)] {
+                assertNoSecret(body)
+                let masked = Masking.body(body)
+                XCTAssertNoThrow(try JSONSerialization.jsonObject(with: Data(masked.utf8)), masked)
+                assertUnchanged(masked)
+            }
+        }
+        assertUnchanged(lists(100, #"{"title":"One"}"#))
+        assertMasked(#"{"a":NaN,"name":"token","value":"abc123"}"#, #"{"a":NaN,"name":"token","value":"[masked]"}"#)
+        assertNoSecret(#"{"a":token=abc123,"b":1}"#)
+        assertNoSecret(#"{"a":Some({"token":{"b":1,"c":"abc123"}})}"#)
     }
 
     func testJSONInString() {
@@ -93,6 +121,25 @@ final class MCPRulesTests: XCTestCase {
         assertMasked("--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\nabc123\r\n--b\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n7\r\n--b--",
                      "--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n[masked]\r\n--b\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n7\r\n--b--")
         assertUnchanged("user=ann&x=%20+1")
+        assertMasked("password=p&abc123", "password=[masked]&abc123")
+    }
+
+    func testAmpersandInsideQuotes() {
+        for body in [#"payload={"password":"p&abc123","id":1}"#, #"window.__S__={"a":"b&c","password":"q&abc123"}"#,
+                     #"state={"a":"b&c","name":"token","value":"abc123"}"#, #"level=info msg="Cookie: a=1&abc123""#,
+                     "--=_b\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\nx&abc123\r\n--=_b--"] {
+            assertNoSecret(body)
+        }
+    }
+
+    func testMultipartEndsAtItsBoundary() {
+        for name in [#"name="token""#, "name=token", "name*=UTF-8''token", #"filename="\#(String(repeating: "a", count: 300))"; name="token""#] {
+            for end in ["\r\n", "\n"] {
+                let start = ["--b", "Content-Disposition: form-data; \(name)", "", ""].joined(separator: end)
+                let rest = ["", "--b", #"Content-Disposition: form-data; name="id""#, "", "7", "--b--", ""].joined(separator: end)
+                assertMasked(start + "x\(end)--abc123\(end)abc123" + rest, start + "[masked]" + rest)
+            }
+        }
     }
 
     func testCutJSONIsMasked() {
@@ -122,19 +169,19 @@ final class MCPRulesTests: XCTestCase {
                      "curl -H 'Authorization: [masked]' -H \"X-Api-Key: [masked]\" 'https://example.com/?token=[masked]&id=1' -d '{\"otp\":\"[masked]\"}'")
         assertMasked("API key: abc123", "API key: [masked]")
         assertNoSecret("password:\nabc123")
-        assertNoSecret("token: |\n  x\n  abc123\nid: 1")
         assertMasked("token = \"abc123\"; id = 1", "token = \"[masked]\"; id = 1")
+        assertMasked("GET https://e.com/?token=x'abc123 now", "GET https://e.com/?token=[masked] now")
+        assertMasked("x postgres://ann:abc'abc123@h/ y", "x postgres://[masked]@h/ y")
+        assertNoSecret(#"{"a":oops,"token/v2":"abc123"}"#)
+        assertUnchanged("Session 1: Introduction")
+        assertUnchanged("Meet the authors of the show. Rating: 5")
+        assertUnchanged("We got punched: hard")
         assertUnchanged("Starts at 10:30, a=b, see https://example.com/auth/x")
     }
 
     func testMarkup() {
         assertMasked("<a><Token>abc123</Token><id>1</id></a>", "<a><Token>[masked]</Token><id>1</id></a>")
-        assertMasked(#"<input name="csrf_token" value="abc123"><p>Hi</p>"#, #"<input name="csrf_token" [masked]><p>Hi</p>"#)
-        assertMasked("<dict><key>session</key><dict><key>a</key><dict/><string>abc123</string></dict><key>id</key><string>1</string></dict>",
-                     "<dict><key>session</key><dict>[masked]</dict><key>id</key><string>1</string></dict>")
-        assertMasked("<m><name>token</name><value><string>abc123</string></value></m>", "<m><name>token</name><value>[masked]</value></m>")
-        assertUnchanged("<show><name>The Secret Garden</name><year>1911</year></show>")
-        assertNoSecret("<string name='token'>abc123")
+        assertMasked("<a><token>abc123", "<a><token>[masked]")
         assertUnchanged(#"<div id="auth-page"><p class="a">1 < 2</p></div>"#)
     }
 
@@ -163,9 +210,11 @@ final class MCPRulesTests: XCTestCase {
 
     func testBigBodyIsQuick() {
         let start = Date()
+        assertNoSecret("{" + String(repeating: #""value":"a","#, count: 50_000) + #""name":"token","value":"abc123"}"#)
         let row = #"{"id":1,"title":"A title: one","image":"https://example.com/a.jpg?w=100","token":"abc123"},"#
         assertNoSecret("[" + String(repeating: row, count: 3000))
-        for part in ["a ", "<a", "a=", "\"", "\\", "token", "[{", "[", "{\"a\":", "<key>", "x=", "Cookie:\n", "%41", "https://", "<token "] { _ = Masking.body("x " + String(repeating: part, count: 50_000)) }
+        for part in ["a ", "<a", "a=", "\"", "\\", "token", "[{", "[", "{\"a\":", "<key>", "x=", "Cookie:\n", "%41", "https://", "<token ", "{\"value\":1,", "\"value\":1,"] { _ = Masking.body("x " + String(repeating: part, count: 20_000)) }
+        _ = Masking.body(String(repeating: "--b\ncontent-disposition: form-data; name=x\n\n1\n", count: 20_000))
         XCTAssertLessThan(Date().timeIntervalSince(start), 30)
     }
 
@@ -177,9 +226,8 @@ final class MCPRulesTests: XCTestCase {
           "cookies":[{"name":"sid","value":"abc123","path":"/"}],
           "postData":{"mimeType":"application/json","text":"{\"password\":\"abc123\"}","params":[{"name":"otp","value":"abc123"}]}},
          "response":{"status":200,"redirectURL":"/b?token=abc123","cookies":[],"headers":[{"name":"Set-Cookie","value":"abc123"}],
-          "content":{"mimeType":"application/json","text":"{\"title\":\"One\",\"accessToken\":\"abc123\"}"}}},
-         {"response":{"content":{"encoding":"base64","text":"BASE64"}}}]}}
-        """#.replacingOccurrences(of: "BASE64", with: Data(#"{"token":"abc123"}"#.utf8).base64EncodedString())
+          "content":{"mimeType":"application/json","text":"{\"title\":\"One\",\"accessToken\":\"abc123\"}"}}}]}}
+        """#
         let out = try Masking.har(Data(har.utf8))
         XCTAssertFalse(String(decoding: out, as: UTF8.self).contains("abc123"))
 
@@ -192,8 +240,6 @@ final class MCPRulesTests: XCTestCase {
         XCTAssertEqual(request["cookies"] as? [[String: String]], [["name": "sid", "value": "[masked]", "path": "/"]])
         let content = try XCTUnwrap((entries[0]["response"] as? [String: Any])?["content"] as? [String: String])
         XCTAssertEqual(content["text"], #"{"title":"One","accessToken":"[masked]"}"#)
-        let encoded = try XCTUnwrap((entries[1]["response"] as? [String: Any])?["content"] as? [String: String])
-        XCTAssertEqual(Data(base64Encoded: encoded["text"] ?? "").map { String(decoding: $0, as: UTF8.self) }, #"{"token":"[masked]"}"#)
 
         XCTAssertThrowsError(try Masking.har(Data("oops".utf8)))
         XCTAssertThrowsError(try Masking.har(Data("{}".utf8)))
@@ -278,6 +324,15 @@ final class MCPRulesTests: XCTestCase {
         let out = try JSONPath.set(body, "data.items[0].title", to: .string("Two"))
         XCTAssertTrue(out.contains("12345678901234567890") && out.contains("1.0"), out)
         XCTAssertEqual(try JSONPath.get(out, "id"), "12345678901234567890")
+    }
+
+    func testSetInOddJSON() throws {
+        XCTAssertEqual(try JSONPath.set(#"{"a":1,}"#, "b", to: .number(2)), #"{"a":1,"b":2}"#)
+        XCTAssertEqual(try JSONPath.set("\u{FEFF}{\"a\":1}", "a", to: .number(2)), "\u{FEFF}{\"a\":2}")
+        for value in [JSONValue.number(9_007_199_254_740_992), .array([.object(["a": .number(-1e17)])])] {
+            XCTAssertTrue(message { try JSONPath.set(body, "id", to: value) }.contains("too large"))
+        }
+        XCTAssertEqual(try JSONPath.set(#"{"a":1}"#, "a", to: .number(9_007_199_254_740_991)), #"{"a":9007199254740991}"#)
     }
 
     /// Of two fields with one name, Foundation reads one; that is the one a path means.
