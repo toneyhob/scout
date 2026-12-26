@@ -357,10 +357,11 @@ class UITests {
     })
   }
 
-  /** Shows the latest version of a test that is open. */
+  /** Shows the latest version of a test that is open. One that didn't change stays the same object: a new one would undo
+   *  what is typed in the settings form. */
   private async showLatest(old: UITestCase) {
     const latest = await api.tests.get(old.bundleId, old.id)
-    if (this.current?.id === latest.id) this.current = latest
+    if (this.current?.id === latest.id && this.current.updatedAt !== latest.updatedAt) this.current = latest
     await this.load(this.bundleId, this.udid)
   }
 

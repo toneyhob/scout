@@ -443,6 +443,16 @@ test('an edit after a failed one is saved', async () => {
   assert.deepEqual(u.current, onDisk())
 })
 
+test('a refused save leaves the open test as it is, and with it what is typed in the settings form', async () => {
+  editable()
+  refuseSave = true
+  for (const edit of [edits.settings, () => edits.mock().catch(() => {})]) {
+    const before = u.current
+    await edit()
+    assert.ok(u.current === before)
+  }
+})
+
 test('an edit of a step or check that is gone is not taken for saved', async () => {
   for (const edit of [() => u.saveChecks('gone', (c) => c), () => u.saveChecks('s1', () => null), () => u.addCheckTo('t-1', 'gone', chk(''))]) {
     editable()
