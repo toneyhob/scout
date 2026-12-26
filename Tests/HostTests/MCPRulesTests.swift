@@ -156,6 +156,15 @@ final class MCPRulesTests: XCTestCase {
             assertNoSecret(body)
         }
         assertUnchanged("GET /a%20b?next=%2Fb%3Fid%3D1&x=100% HTTP/1.1")
+        // A colon after the address doesn't make it a name.
+        for (body, rest) in [("GET /a?next=%2Fb%3Ftoken%3Dabc123: 200 OK", " 200 OK"),
+                             (#"{"error":"GET /a?next=%2Fb%3Ftoken%3Dabc123: timeout"}"#, #" timeout"}"#),
+                             ("Error (next=%2Fb%3Ftoken%3Dabc123): x", " x"),
+                             ("GET /a?next=/b?token%3Dabc123%26at%3D10:30 HTTP/1.1", " HTTP/1.1"),
+                             ("GET /a?data=%7B%22token%22%3A%22abc123%22%7D: timeout", " timeout")] {
+            assertNoSecret(body)
+            XCTAssertTrue(Masking.body(body).hasSuffix(rest), Masking.body(body))
+        }
     }
 
     func testMultipartEndsAtItsBoundary() {

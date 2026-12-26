@@ -452,8 +452,9 @@ private struct MaskScan {
         let start = (t[floor..<i].lastIndex { !($0.isLetter || $0.isDigit || "_-.".utf8.contains($0)) } ?? floor - 1) + 1
         let end = t[i...].firstIndex { $0.isSpace || $0 == quote || "\"&#=<>{}\\".utf8.contains($0) } ?? t.count
         if let colon = t[i..<end].firstIndex(of: UInt8(ascii: ":")) {
-            let name = String(decoding: t[start..<colon], as: UTF8.self)
-            if Masking.hides(name.unpercented ?? name) { copy(to: colon); return true }
+            let raw = String(decoding: t[start..<colon], as: UTF8.self), name = raw.unpercented ?? raw
+            // More than a name: the secret can be before the colon.
+            if !name.contains(where: { "=:\"".contains($0) }), Masking.hides(name) { copy(to: colon); return true }
         }
         let word = String(decoding: t[start..<end], as: UTF8.self), masked = Masking.encoded(word, depth)
         if masked == word { copy(to: end) } else {
