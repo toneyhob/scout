@@ -57,7 +57,9 @@ final class MCPRunToolTests: XCTestCase {
     }
 
     /// From here on a stand-in answers instead of the real server; it has `tests`.
-    private func useScript(_ tests: UITestCase...) async throws -> Script {
+    private func useScript(_ tests: UITestCase...) async throws -> Script { try await useScript(tests) }
+
+    private func useScript(_ tests: [UITestCase]) async throws -> Script {
         let script = Script(), port = try CallerCheckTests.freePort(), router = Router()
         for method in [HTTPRequest.Method.get, .post, .put, .delete] {
             router.on("**", method: method) { req, _ -> Response in
@@ -347,6 +349,19 @@ final class MCPRunToolTests: XCTestCase {
         assert(list, hasNot: "abc")
     }
 
+    func testLongRequestsAreCut() async throws {
+        let test = try saveTwins()
+        var data = try store.loadData(bundleId: Self.app, testId: test.id)
+        for i in [6, 7] { data.entries[i].vars = #"{"id":\#(i),"q":"\#(String(repeating: "x", count: 400))","last":\#(i)}"# }
+        try store.saveData(data, bundleId: Self.app, testId: test.id)
+        let all = try await text("list_responses", of(test))
+        assert(all, has: #"{"id":6,"#, "`endpoint` shows more")
+        assert(all, hasNot: String(repeating: "x", count: 151), #""last""#)
+        let one = try await text("list_responses", of(test, ["endpoint": "gql:Row"]))
+        assert(one, has: #""last":6}"#, #""last":7}"#)
+        assert(one, hasNot: "shows more")
+    }
+
     func testMockOneAnswer() async throws {
         let test = try saveTwins(), before = try answers(test)
         let one: [String: Any] = ["endpoint": "/items", "entry": "d-00000006"]
@@ -524,13 +539,110 @@ final class MCPRunToolTests: XCTestCase {
         lead.current?.status = .running
         await script.set("GET /api/run", [.json(RunNow(run: lead)), .json(RunNow(run: nil))])
         _ = try await text("get_run")
-        assert(try await text("get_run"), has: "“Home”", "r-00000001")
+        assert(try await text("get_run"), has: "What was opening on", "played no test to a result", "“Home”", "r-00000001")
         // One that was seen only before its first test began, and did play.
         await script.set("GET /api/run", [.json(RunNow(run: RunProgress(udid: "TV-1", bundleId: Self.app, queue: [other.id])))])
         _ = try await text("get_run")
         await finish(failedRun(other, id: "r-00000002", at: Date().timeIntervalSince1970), in: script)
         await script.set("GET /api/run", [.json(RunNow(run: nil))])
-        assert(try await text("get_run"), has: "“Other”", "r-00000002")
+        let last = try await text("get_run")
+        assert(last, has: "“Other”", "r-00000002")
+        assert(last, hasNot: "What was opening")
+    }
+
+    private func opening(_ t: UITestCase) -> Script.Answer { .json(RunNow(run: RunProgress(udid: "TV-1", bundleId: Self.app, queue: [t.id]))) }
+
+    func testWaitForAQueueThatOnlyOpened() async throws {
+        let home = try saveTest(), script = try await useScript(home), wait: [String: Any] = ["test": "Home", "wait": true]
+        await finish(failedRun(home, id: "r-0000000a", at: 1000), in: script)
+        await script.set("GET /api/run", [opening(home), opening(home), .json(RunNow(run: nil))])
+        let old = try await text("get_run", wait)
+        XCTAssertTrue(old.hasPrefix("What was opening on "), old)
+        assert(old, has: "played no test to a result; the last results before that:", "r-0000000a")
+        // The steps before a recording: they play, but make no run.
+        var lead = RunProgress(udid: "TV-1", bundleId: Self.app, queue: [home.id])
+        lead.phase = .playing
+        lead.current = failedRun(home)
+        lead.current?.status = .running
+        await script.set("GET /api/run", [.json(RunNow(run: lead)), .json(RunNow(run: nil))])
+        let afterLead = try await text("get_run", wait)
+        XCTAssertTrue(afterLead.hasPrefix("What was opening on "), afterLead)
+        // One that did play.
+        await script.set("GET /api/run", [opening(home), playing(home), .json(RunNow(run: nil))])
+        await finish(failedRun(home), in: script)
+        let new = try await text("get_run", wait)
+        assert(new, has: "r-00000001")
+        assert(new, hasNot: "What was opening", "wasn't played")
+    }
+
+    func testStopOfAQueueThatOnlyOpened() async throws {
+        let home = try saveTest(), other = try saveTest("Other"), script = try await useScript(home, other)
+        await script.set("GET /api/run", [playing(home), .json(RunNow(run: nil))])
+        await finish(failedRun(home), in: script)
+        assert(try await text("run_tests", ["tests": ["Home"]]), hasNot: "What was opening")
+        await script.set("GET /api/run", [opening(other), .json(RunNow(run: nil))])
+        await script.set("POST /api/run/stop", [.done])
+        _ = try await text("stop_run")
+        let last = try await text("get_run", ["wait": true])
+        XCTAssertTrue(last.hasPrefix("What was opening on "), last)
+        assert(last, has: "“Home”", "r-00000001")
+        await script.set("POST /api/reports", [.json(ReportFile(id: "x", name: "a.html", path: "/reports/a.html", size: 2_000))])
+        assert(try await text("make_report"), has: "What was opening on")
+    }
+
+    func testRunTestsThatOnlyOpened() async throws {
+        let home = try saveTest(), script = try await useScript(home)
+        await finish(failedRun(home, id: "r-0000000a", at: 1000), in: script)
+        await script.set("GET /api/run", [opening(home), .json(RunNow(run: nil))])
+        let ended = try await text("run_tests")
+        assert(ended, has: "stopped before the end", "“Home” (\(home.id)): not played")
+        assert(ended, hasNot: "r-0000000a", "What was opening")
+    }
+
+    func testOnlyAnOpenedQueueWasSeen() async throws {
+        let home = try saveTest(), script = try await useScript(home)
+        await script.set("GET /api/run", [opening(home), .json(RunNow(run: nil))])
+        _ = try await text("get_run")
+        assert(try await refusal("get_run"), has: "What was opening on", "played no test to a result", "run_tests")
+    }
+
+    func testAnotherQueueRightAfterRunTests() async throws {
+        let home = try saveTest(), other = try saveTest("Other"), script = try await useScript(home, other)
+        await script.set("GET /api/run", [playing(home), playing(other, run: "r-00000002")])
+        await finish(failedRun(home, at: Date().timeIntervalSince1970 + 1), in: script)
+        await finish(failedRun(other, id: "r-00000002"), in: script)
+        let ended = try await text("run_tests", ["tests": ["Home"]])
+        assert(ended, has: "1 test of \(Self.app) on", "done", "“Home”", "r-00000001")
+        assert(ended, hasNot: "“Other”", "r-00000002")
+    }
+
+    /// The results of `n` failed tests with long errors.
+    private func resultsOfLongErrors(_ n: Int) async throws -> (answer: String, tests: [UITestCase]) {
+        let tests = try (1...n).map { try saveTest("Test \($0)") }, script = try await useScript(tests)
+        let id = { (i: Int) in "r-000000\(String(format: "%02d", i))" }
+        var finished: [String: RunSummary] = [:]
+        for (i, t) in tests.enumerated() {
+            var run = failedRun(t, id: id(i))
+            run.error = String(repeating: "e", count: 1_000)
+            run.warning = String(repeating: "w", count: 1_000)
+            finished[t.id] = run.summary
+            await finish(run, in: script)
+        }
+        await script.set("GET /api/run", [playing(tests[n - 1], run: id(n - 1), finished: finished, queue: tests.map(\.id)), .json(RunNow(run: nil))])
+        return (try await text("run_tests"), tests)
+    }
+
+    func testLongErrorsDontCutFailures() async throws {
+        let (answer, tests) = try await resultsOfLongErrors(12)
+        XCTAssertEqual(answer.components(separatedBy: "found GET /home 500").count, tests.count + 1)
+        assert(answer, hasNot: "Failed tests left out")
+    }
+
+    func testFailedTestsThatAreLeftOutAreNamed() async throws {
+        let (answer, tests) = try await resultsOfLongErrors(28)
+        let named = answer[try place("Failed tests left out", in: answer)...]
+        for t in tests.suffix(5) { assert(String(named), has: "“\(t.name)” (\(t.id))") }
+        XCTAssertFalse(named.contains("“Test 1” ("), "it is in the answer")
     }
 
     func testDeletedTestOfTheLastQueue() async throws {
@@ -625,6 +737,13 @@ final class MCPRunToolTests: XCTestCase {
         run.steps[0].screen = ScreenResult(status: .skipped, skip: .editedData)
         try store.saveRun(run)
         assert(try await text("get_run", of(test)), has: "1. down:", "data was edited")
+        // Step 2 is deleted.
+        var changed = test
+        changed.steps.remove(at: 1)
+        try store.save(changed)
+        let deleted = try await text("get_run", of(test))
+        assert(deleted, has: "1 screen not compared, as the step is no longer in the test")
+        assert(deleted, hasNot: "picture that can be read: a step")
     }
 
     func testFailedCheckShowsExpectedAndActual() async throws {

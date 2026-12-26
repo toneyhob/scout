@@ -158,7 +158,10 @@ private extension ToolContext {
             shown = all.filter { $0.key.localizedCaseInsensitiveContains(wanted) }
             if shown.isEmpty { throw unknown(wanted, all, t) }
         }
-        let requests = try await requests(of: shown.flatMap(\.twins), t)
+        let twins = shown.flatMap(\.twins)
+        // One endpoint's fill the answer; all of them only tell its answers apart.
+        let requests = try await args.has("endpoint") ? requests(of: twins, t, limit: max(150, 15_000 / max(1, twins.count)), more: "entry")
+            : requests(of: twins, t, limit: 150, more: "endpoint")
         let lines = shown.flatMap { p -> [String] in
             let use = p.isNeverMocked ? "real API, never mocked: its host is one of dataExcludeHosts" : mocked.contains(p.key) ? "mocked" : "real API"
             return ["\(p.name), \(use), \(count(p.entries.count, "answer")):"] + p.entries.map { e in
@@ -170,12 +173,15 @@ private extension ToolContext {
     }
 
     /// The query and the variables of `entries`, by id. Read one by one, as the list of answers doesn't have them.
-    func requests(of entries: [DataEntrySummary], _ t: SavedTest) async throws -> [String: String] {
+    /// `more` is the input that shows what `limit` cuts off.
+    func requests(of entries: [DataEntrySummary], _ t: SavedTest, limit: Int, more: String) async throws -> [String: String] {
         var all: [String: String] = [:]
         for e in entries {
             let e = try await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self), url = Masking.url(e.url)
             let parts = [url.firstIndex(of: "?").map { String(url[$0...]) }, e.vars.map(Masking.body)].compactMap { $0 }
-            all[e.id] = parts.isEmpty ? "no query" : parts.map { oneLine(shorten($0, limit: 500)) }.joined(separator: "  ")
+            let whole = parts.isEmpty ? "no query" : parts.map(oneLine).joined(separator: "  ")
+            // It is one line, so what `shorten` says of the cut is the next.
+            all[e.id] = whole.utf8.count <= limit ? whole : shorten(whole, limit: limit).prefix { $0 != "\n" } + "… [cut: `\(more)` shows more]"
         }
         return all
     }
