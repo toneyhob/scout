@@ -1,12 +1,21 @@
 import type { ImportMode, ImportPreview } from './types'
 
 /** The file name in an export's `Content-Disposition`; the Host puts the real one in `filename*`. */
-export function attachmentName(header: string | null): string {
+export function attachmentName(header: string | null, fallback = 'test.scout'): string {
   const encoded = header?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   try {
     if (encoded) return decodeURIComponent(encoded)
   } catch {}
-  return 'test.scout'
+  return fallback
+}
+
+/** Saves a file through the browser's own download. */
+export function saveFile({ blob, name }: { blob: Blob; name: string }) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  URL.revokeObjectURL(a.href)
 }
 
 /** How a previewed file may be installed. */

@@ -2,7 +2,8 @@ import { after, before, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type ViteDevServer } from 'vite'
 import { DEFAULT_SETTINGS } from '../src/lib/ui.ts'
-import type { Check, PlayerSettings, RecordedPlayer, RecordingState, RunProgress, Step, StepScreen, TestSettings, UITestCase } from '../src/lib/types.ts'
+import type { ReportRun } from '../src/lib/report.ts'
+import type { Check, PlayerSettings, RecordedPlayer, RecordingState, RunProgress, Step, StepScreen, TestRun, TestSettings, UITestCase } from '../src/lib/types.ts'
 
 /** The real store, compiled by Vite, against a made-up Host. */
 interface Store {
@@ -24,6 +25,13 @@ interface Store {
   images: number
   players: Record<string, RecordedPlayer>
   readPlayers(): void
+  lastPlayed: { bundleId: string; runs: ReportRun[]; comparing: Set<string> } | null
+  reporting: boolean
+  report: TestRun | null
+  exportReport(runs: ReportRun[]): Promise<void>
+  runScreens(bundleId: string, testId: string, runId: string): Promise<void>
+  reconnected(): void
+  remove(id: string): Promise<void>
 }
 
 let vite: ViteDevServer
@@ -38,6 +46,10 @@ let holdList = false
 /** The Host's answers in the tests of the recorded screens; null leaves the plain ones. */
 let host: { tests: Record<string, UITestCase>; runs: Record<string, string[]>; screen: (id: string) => Response | Promise<Response> } | null = null
 let holdRuns = false
+/** Answers the making of a report. */
+let makeReport: () => Response | Promise<Response>
+/** Names of the files the page saved. */
+let saved: string[] = []
 /** Which recorded screens were read, in order. */
 let reads: string[] = []
 
@@ -49,7 +61,8 @@ const recorded = (id = 't-1'): UITestCase => ({
 
 before(async () => {
   const none = { getItem: () => null, setItem: () => {} }
-  Object.assign(globalThis, { localStorage: none, window: { addEventListener() {} }, setInterval: () => 0 })
+  const document = { documentElement: {}, createElement: () => ({ download: '', click() { saved.push(this.download) } }) }
+  Object.assign(globalThis, { document, localStorage: none, window: { addEventListener() {} }, setInterval: () => 0 })
   globalThis.fetch = async (path, init) => {
     const what = `${init?.method ?? 'GET'} ${path}`
     if (init?.method === 'PUT') {
@@ -58,6 +71,9 @@ before(async () => {
       return refuseSave ? new Response('{"error":{"message":"Refused"}}', { status: 400 }) : new Response(null, { status: 204 })
     }
     if (String(path) === '/api/record/start') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return new Response(null, { status: 204 }) }
+    if (what === 'POST /api/reports') { calls.push({ what, body: JSON.parse(String(init?.body)) }); return makeReport() }
+    if (path === '/api/reports/rp-1') return new Response('<html>', { headers: { 'Content-Disposition': "attachment; filename*=UTF-8''Home.html" } })
+    if (init?.method === 'DELETE') return new Response(null, { status: 204 })
     const id = /^\/api\/tests\/com\.example\.app\/([^/]+)$/.exec(String(path))?.[1]
     if (host) {
       const [, , , , test, kind, name, file] = String(path).split('/')
@@ -83,6 +99,8 @@ beforeEach(async () => {
   refuseSave = holdSave = holdList = holdRuns = false
   host = null
   reads = []
+  saved = []
+  makeReport = () => Response.json({ id: 'rp-1', name: 'Home.html', path: '/x/Home.html', size: 6 })
   u.setRecording(null)
   held = []
   await u.load('com.example.app', 'SIM')
@@ -410,4 +428,84 @@ test('a read that ends after another test was opened is dropped', async () => {
   await wait()
   assert.deepEqual(reads, ['t-1/s1'])
   assert.deepEqual(u.players, {})
+})
+
+// Reports.
+
+const queue = (finished: string[], ids = ['t-1', 't-2', 't-3'], bundleId = 'com.example.app') => ({
+  udid: 'SIM', bundleId, queue: ids, index: 0, phase: 'playing',
+  finished: Object.fromEntries(finished.map((id) => [id, { id: id.replace('t', 'r') }])),
+}) as unknown as RunProgress
+const playedRuns = [{ testId: 't-1', runId: 'r-1' }, { testId: 't-2', runId: 'r-2' }]
+const endQueue = async (p = queue(['t-1', 't-2'])) => { u.setRun(p); u.setRun(null); await wait() }
+
+test('a queue that ended leaves its finished tests to report, until the next queue or another app', async () => {
+  await endQueue()
+  assert.deepEqual(u.lastPlayed, { bundleId: 'com.example.app', runs: playedRuns, comparing: new Set(['r-1', 'r-2']) })
+  await u.load('com.example.app', 'SIM')
+  assert.deepEqual(u.lastPlayed?.runs, playedRuns)
+  u.setRun(queue([]))
+  assert.equal(u.lastPlayed, null)
+  // A lead-in finishes no test.
+  u.setRun(null)
+  assert.equal(u.lastPlayed, null)
+  await endQueue()
+  await u.load('com.example.other', 'SIM')
+  assert.equal(u.lastPlayed, null)
+  await endQueue()
+  assert.equal(u.lastPlayed, null)
+})
+
+test('the runs of the queue are waited for until their screens are compared, whichever test is open', async () => {
+  await endQueue()
+  await u.runScreens('com.example.app', 't-2', 'r-2')
+  assert.deepEqual([...u.lastPlayed!.comparing], ['r-1'])
+  u.reconnected()
+  assert.equal(u.lastPlayed!.comparing.size, 0)
+  // The Host sends the end of the queue and the compared screens on separate paths.
+  u.setRun(queue(['t-1', 't-2']))
+  await u.runScreens('com.example.app', 't-2', 'r-2')
+  u.setRun(null)
+  assert.deepEqual([...u.lastPlayed!.comparing], ['r-1'])
+})
+
+test('a deleted test leaves the report', async () => {
+  await endQueue()
+  await u.remove('t-1')
+  assert.deepEqual(u.lastPlayed?.runs, [playedRuns[1]])
+  await u.remove('t-2')
+  assert.equal(u.lastPlayed, null)
+})
+
+test('a report is made once at a time and saved, also when another test and app are chosen meanwhile', async () => {
+  let go!: () => void
+  const answer = makeReport()
+  makeReport = () => new Promise((done) => { go = () => done(answer) })
+  const making = u.exportReport(playedRuns)
+  await u.exportReport(playedRuns)
+  assert.equal(u.reporting, true)
+  await u.open('t-2')
+  await u.load('com.example.other', 'SIM')
+  go()
+  await making
+  assert.deepEqual(calls, [{ what: 'POST /api/reports', body: { bundleId: 'com.example.app', runs: playedRuns, lang: 'en' } }])
+  assert.deepEqual(saved, ['Home.html'])
+  assert.equal(u.reporting, false)
+})
+
+test('a refused report says why', async () => {
+  makeReport = () => new Response('{"error":{"message":"Still comparing"}}', { status: 409 })
+  await u.exportReport(playedRuns)
+  assert.equal(u.error, 'Still comparing')
+  assert.deepEqual(saved, [])
+  assert.equal(u.reporting, false)
+})
+
+test('a new connection reads a run again whose compared screens it may have missed', async () => {
+  serve([recorded()], { 't-1': ['r-1'] })
+  await u.open('t-1')
+  u.report = { ...u.report!, screensPending: true }
+  u.reconnected()
+  await wait()
+  assert.equal(u.report?.screensPending, undefined)
 })

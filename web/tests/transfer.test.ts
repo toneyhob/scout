@@ -12,6 +12,7 @@ test('attachmentName falls back when the header is missing or malformed', () => 
   assert.equal(attachmentName(null), 'test.scout')
   assert.equal(attachmentName('attachment; filename="a.scout"'), 'test.scout')
   assert.equal(attachmentName("attachment; filename*=UTF-8''%E0%A4%A.scout"), 'test.scout')
+  assert.equal(attachmentName(null, 'report.html'), 'report.html')
 })
 
 test('importActions offers a copy or a replace only for a test that exists', () => {

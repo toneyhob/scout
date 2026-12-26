@@ -1,5 +1,7 @@
+import type { Lang } from './i18n'
+import type { ReportRun } from './report'
 import { attachmentName } from './transfer'
-import type { AppBuild, AppStatus, DataEntrySummary, Detail, ImportMode, ImportPreview, InstalledApp, PrefChange, PrefEntry, PrefFile, RecordedEntry, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
+import type { AppBuild, AppStatus, DataEntrySummary, Detail, ImportMode, ImportPreview, InstalledApp, PrefChange, PrefEntry, PrefFile, RecordedEntry, ReportFile, RunSummary, Simulator, StepScreen, TestRun, TestSummary, UITestCase } from './types'
 
 /** The Host's message of an error answer, with its status. */
 async function failure(res: Response) {
@@ -115,5 +117,14 @@ export const api = {
   run: {
     start: (body: { udid: string; bundleId: string; testIds?: string[]; firebaseDebug: boolean }) => request<void>('/api/run/start', post(body)),
     stop: () => request<void>('/api/run/stop', { method: 'POST' }),
+  },
+  reports: {
+    /** Takes seconds, more with many runs. */
+    make: (bundleId: string, runs: ReportRun[], lang: Lang) => request<ReportFile>('/api/reports', post({ bundleId, runs, lang })),
+    download: async (id: string) => {
+      const res = await fetch(`/api/reports/${enc(id)}`)
+      if (!res.ok) throw await failure(res)
+      return { blob: await res.blob(), name: attachmentName(res.headers.get('Content-Disposition'), 'report.html') }
+    },
   },
 }

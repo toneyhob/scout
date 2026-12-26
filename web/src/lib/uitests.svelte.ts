@@ -1,7 +1,9 @@
 import { api } from './api'
 import { t } from './i18n'
+import { lang } from './lang.svelte'
+import { justPlayed, type ReportRun } from './report'
 import { session } from './session.svelte'
-import { afterImport } from './transfer'
+import { afterImport, saveFile } from './transfer'
 import { LAUNCH_ID, mergedSettings, recordedScreens, restoredSettings, withChecks } from './ui'
 import type { Check, RecordedPlayer, RecordingState, RunProgress, RunSummary, TestRun, TestSettings, TestSummary, UITestCase } from './types'
 
@@ -43,6 +45,13 @@ class UITests {
   /** What the player did in the open test's recording, by step id or `LAUNCH_ID`; filled by `readPlayers`. */
   players = $state.raw<Record<string, RecordedPlayer>>({})
 
+  /** The tests of the queue that just ended, for one report; `comparing` has the runs whose screens are still being compared. */
+  lastPlayed = $state.raw<{ bundleId: string; runs: ReportRun[]; comparing: Set<string> } | null>(null)
+  /** A report is being made. */
+  reporting = $state(false)
+
+  /** Runs compared since the queue started: that news can come before the end of the queue. */
+  private compared = new Set<string>()
   /** The screens `players` has or is waiting for, each with its read. */
   private playerReads = new Map<string, object>()
   /** The test whose runs are known: until then the open test may be about to show one. */
@@ -66,6 +75,7 @@ class UITests {
 
   /** Reload the test list for an app; drops the open test when it belongs to another app. */
   async load(bundleId: string, udid: string) {
+    if (bundleId !== this.bundleId) this.lastPlayed = null
     this.bundleId = bundleId
     this.udid = udid
     if (this.current && this.current.bundleId !== bundleId) this.select(null)
@@ -193,6 +203,9 @@ class UITests {
 
   /** The screen pass of a run finished: refetch it when it is the one shown, and refresh the run list's counts. */
   async runScreens(bundleId: string, testId: string, runId: string) {
+    this.compared.add(runId)
+    const last = this.lastPlayed
+    if (last) this.lastPlayed = { ...last, comparing: new Set([...last.comparing].filter((id) => id !== runId)) }
     const t = this.current
     if (!t || t.bundleId !== bundleId || t.id !== testId) return
     try {
@@ -203,6 +216,27 @@ class UITests {
       await this.loadBaselines()
     } catch (e) {
       this.error = message(e)
+    }
+  }
+
+  /** Called after a new connection's snapshot. The end of a comparison may have been missed: nothing waits for it. */
+  reconnected() {
+    if (this.lastPlayed) this.lastPlayed = { ...this.lastPlayed, comparing: new Set() }
+    if (this.report?.screensPending) this.openRun(this.report.id)
+  }
+
+  /** Makes one report of these runs of the selected app and saves it; one at a time. */
+  async exportReport(runs: ReportRun[]) {
+    if (!this.bundleId || this.reporting) return
+    this.reporting = true
+    this.error = ''
+    try {
+      const { id } = await api.reports.make(this.bundleId, runs, lang.value)
+      saveFile(await api.reports.download(id))
+    } catch (e) {
+      this.error = message(e)
+    } finally {
+      this.reporting = false
     }
   }
 
@@ -455,6 +489,10 @@ class UITests {
     try {
       await api.tests.remove(this.bundleId, id)
       if (this.current?.id === id) this.select(null)
+      if (this.lastPlayed) {
+        const runs = this.lastPlayed.runs.filter((r) => r.testId !== id)
+        this.lastPlayed = runs.length ? { ...this.lastPlayed, runs } : null
+      }
       await this.load(this.bundleId, this.udid)
     } catch (e) {
       this.error = message(e)
@@ -501,10 +539,19 @@ class UITests {
   /** Called for every `run` message and snapshot. When the queue ends, reload the last results and show the open test's newest run.
    *  When the open test finishes inside the queue, show its new run at once: the queue moves on and stops reporting it. */
   setRun(p: RunProgress | null) {
-    const ended = !!this.run && !p
+    const before = this.run
+    const ended = !!before && !p
     const id = this.current?.id
     const finished = !!id && !!p?.finished[id] && !this.run?.finished[id]
     this.run = p
+    if (p) {
+      this.lastPlayed = null
+      if (!before) this.compared.clear()
+    } else if (before) {
+      const runs = justPlayed(before)
+      const comparing = new Set(runs.map((r) => r.runId!).filter((r) => !this.compared.has(r)))
+      this.lastPlayed = runs.length && before.bundleId === this.bundleId ? { bundleId: before.bundleId, runs, comparing } : null
+    }
     if (ended || finished) this.runsOf = null
     if (ended) this.load(this.bundleId, this.udid).then(() => this.loadRuns())
     else if (finished) this.loadRuns()

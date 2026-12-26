@@ -545,6 +545,14 @@ export interface TestRun {
   screensPending?: boolean
 }
 
+/** A report the Host made; `path` is where it stays on this Mac. */
+export interface ReportFile {
+  id: string
+  name: string
+  path: string
+  size: number
+}
+
 export type RunPhase = 'preparing' | 'launching' | 'playing'
 
 /** The running queue; null on the wire when idle. */

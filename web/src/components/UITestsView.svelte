@@ -4,6 +4,7 @@
   import { t } from '../lib/i18n'
   import { session as s } from '../lib/session.svelte'
   import { sameVideo, storedVideo, videoReady, videoText } from '../lib/player'
+  import { reportBlocked, type ReportRun } from '../lib/report'
   import { launchFailedNote, recordingText } from '../lib/ui'
   import { uitests as u } from '../lib/uitests.svelte'
   import type { PlayerSettings, RunSummary, TestSummary } from '../lib/types'
@@ -57,6 +58,16 @@
   /** The run the header summary and the history strip point at: the live one while this test plays. */
   const shown = $derived(u.report && u.current && u.report.testId === u.current.id ? u.report : null)
   const selectedRunId = $derived(liveRun?.id ?? shown?.id)
+
+  /** Tests of the last queue whose screens are still being compared. */
+  const comparing = $derived(u.lastPlayed?.runs.filter((r) => u.lastPlayed!.comparing.has(r.runId!)).map((r) => r.testId) ?? [])
+  /** Why the run on show can't be reported yet. The Host refuses every run of a test that is queued or being compared. */
+  const blocked = $derived.by(() => {
+    const id = u.current?.id
+    if (!id) return null
+    return reportBlocked(shown, !!u.run?.queue.includes(id)) ?? (comparing.includes(id) ? 'comparing' : null)
+  })
+  const blockedText = (why: typeof blocked) => (why ? t(why === 'playing' ? 'uitests.reportPlaying' : 'uitests.reportComparing') : undefined)
 
   function span(sec: number): string {
     const s = Math.max(1, Math.round(sec))
@@ -193,6 +204,15 @@
   <button class="btn" onclick={newTest} disabled={isIOS || locked}>{t('uitests.newTestPlus')}</button>
   <button class="btn" onclick={() => u.play()} disabled={isIOS || u.busy || locked || !u.list.length}>{t('uitests.playAllBtn')}</button>
   {@render importButton()}
+  {#if u.lastPlayed}
+    {@render reportButton(u.lastPlayed.runs, comparing.length ? 'comparing' : null)}
+  {/if}
+{/snippet}
+
+{#snippet reportButton(runs: ReportRun[], why: typeof blocked)}
+  <button class="btn" onclick={() => u.exportReport(runs)} disabled={u.reporting || !!why || !runs.length} title={blockedText(why)}>
+    {t(u.reporting ? 'uitests.reporting' : 'uitests.report')}
+  </button>
 {/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions (the Import button does the same from the keyboard) -->
@@ -308,7 +328,10 @@
           </div>
           <div class="small muted summary" aria-live="polite">{summary}</div>
           {#if !live && (u.runs.length || liveRun)}
-            <RunHistory runs={u.runs} live={liveRun} selectedId={selectedRunId} onselect={(id) => u.openRun(id)} />
+            <div class="runs">
+              <RunHistory runs={u.runs} live={liveRun} selectedId={selectedRunId} onselect={(id) => u.openRun(id)} />
+              {@render reportButton(selectedRunId ? [{ testId: u.current.id, runId: selectedRunId }] : [], blocked)}
+            </div>
           {/if}
         </div>
         <div class="scroll">
@@ -369,6 +392,7 @@
   .head-btns { flex: 0 1 auto; min-width: 0; display: flex; gap: 8px; align-items: center; }
   .head-btns > .btn { flex: none; }
   .title { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+  .runs { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
   .summary { overflow-wrap: anywhere; }
   .head-btns > .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
   .icon-btn.bordered { width: 40px; height: 40px; border: 1px solid var(--border-strong); border-radius: var(--radius-lg); }

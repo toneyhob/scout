@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { t } from '../lib/i18n'
+  import { saveFile } from '../lib/transfer'
   import type { TestSummary } from '../lib/types'
   import Modal from './Modal.svelte'
 
@@ -14,14 +15,10 @@
     busy = true
     error = ''
     try {
-      const { blob, name } = await api.tests.export(test.bundleId, test.id)
+      const file = await api.tests.export(test.bundleId, test.id)
       // Closing while the Host still packs the file cancels the download. `open` changes at once; `onclose` can lag.
       if (!dlg?.open) return
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = name
-      a.click()
-      URL.revokeObjectURL(a.href)
+      saveFile(file)
       dlg?.close()
     } catch (e) {
       error = e instanceof Error ? e.message : String(e)
