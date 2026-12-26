@@ -65,6 +65,7 @@ final class MCPRunToolTests: XCTestCase {
             router.on("**", method: method) { req, _ -> Response in
                 let body = Data(buffer: try await req.body.collect(upTo: 1 << 20))
                 let a = await script.answer(.init(what: "\(method) \(req.uri.path)", query: [:], body: body))
+                if a.delay > 0 { try await Task.sleep(for: .seconds(a.delay)) }
                 return Response(status: a.status, body: .init(byteBuffer: ByteBuffer(data: a.data)))
             }
         }
@@ -204,9 +205,18 @@ final class MCPRunToolTests: XCTestCase {
         let all = try await text("list_responses", of(test))
         assert(all, has: "\(Self.home), mocked, 2 answers", "d-00000001", "opening screen", "d-00000002", "step 2", "200",
                "GET api.example.com/profile, real API, 1 answer", "GET iam.example.com/login", "never mocked")
-        assert(all, hasNot: "edited")
+        assert(all, hasNot: "edited", "cut here", "one endpoint")
         assert(try await text("list_responses", of(test, ["endpoint": "PROFILE"])), hasNot: "/home")
         assert(try await refusal("list_responses", of(test, ["endpoint": "/nope"])), has: "/nope", Self.home)
+    }
+
+    func testCutListNamesEndpoint() async throws {
+        let test = try saveTest()
+        try edit(test) { all in
+            all += (10..<99).map { i in entry("d-000000\(i)", nil, "/\(String(repeating: "x", count: 250))\(i)", "{}") }
+        }
+        assert(try await text("list_responses", of(test)), has: "cut here", "`endpoint` lists only the answers of one endpoint")
+        assert(try await text("list_responses", of(test, ["endpoint": "xxx"])), hasNot: "lists only")
     }
 
     func testListResponsesShowsOneBody() async throws {
@@ -449,7 +459,8 @@ final class MCPRunToolTests: XCTestCase {
     func testUnknownEndpointListsEndpoints() async throws {
         let test = try saveTest()
         assert(try await refusal("mock_response", mock(test, "recorded", ["endpoint": "/live"])),
-               has: "/live", "start_recording", Self.home, "GET api.example.com/profile")
+               has: "/live", "start_recording", "Its endpoints are:", Self.home, "GET api.example.com/profile",
+               "hosts in its dataExcludeHosts", "never recorded")
         let several = try await refusal("mock_response", mock(test, "recorded", ["endpoint": "api.example.com"]))
         assert(several, has: "Several", Self.home, "GET api.example.com/profile")
         assert(several, hasNot: "iam.example.com")
@@ -480,6 +491,14 @@ final class MCPRunToolTests: XCTestCase {
         XCTAssertEqual([change.kind], [.answerRemoved])
         XCTAssertEqual(change.by, .ai)
         assert(try await refusal("delete_response", input), has: "d-00000002", "list_responses")
+    }
+
+    func testDeleteResponseTellsTwinsApart() async throws {
+        let test = try saveTwins()
+        let ask = try await text("delete_response", of(test, ["entry": "d-00000005"]))
+        assert(ask, has: "d-00000005 (step 2)", "?category=a&token=[masked]")
+        assert(ask, hasNot: "abc", "category=b")
+        assert(try await text("delete_response", of(test, ["entry": "d-00000002"])), hasNot: "no query")
     }
 
     func testDeleteResponseCodeEndsWithAnotherEdit() async throws {
@@ -606,7 +625,7 @@ final class MCPRunToolTests: XCTestCase {
         let test = try saveTest(), script = try await useScript(test)
         context.limit = .milliseconds(100)
         await script.set("GET /api/run", [playing(test)])
-        assert(try await text("run_tests"), has: "Still working", "“Home”", "step 2 of 3", "get_run", "wait", "stop_run")
+        assert(try await text("run_tests"), has: "Still working", "“Home”", "on Apple TV (tvOS 27.0, TV-1), step 2 of 3", "get_run", "wait", "stop_run")
         assert(try await text("run_tests", ["wait": false]), has: "Playing", "get_run")
         assert(try await text("get_run"), has: "“Home”", "test 1 of 1")
         assert(try await text("get_run", ["wait": true]), has: "Still working")
@@ -732,6 +751,34 @@ final class MCPRunToolTests: XCTestCase {
         let new = try await text("get_run", wait)
         assert(new, has: "r-00000001")
         assert(new, hasNot: "What was opening", "wasn't played")
+    }
+
+    /// None of these is news of a queue that played nothing.
+    func testRunsThatArentFromBeforeAnOpening() async throws {
+        let home = try saveTest(), wait: [String: Any] = ["test": "Home", "wait": true], none = Script.Answer.json(RunNow(run: nil))
+        var script = try await useScript(home)
+        // It was seen playing, and no comparison of its screens follows.
+        var plays = RunProgress(udid: "TV-1", bundleId: Self.app, queue: [home.id])
+        plays.phase = .playing
+        plays.current = failedRun(home, at: Date().timeIntervalSince1970 - 1)
+        await finish(failedRun(home, at: Date().timeIntervalSince1970 - 1), in: script)
+        await script.set("GET /api/run", [.json(RunNow(run: plays)), .json(RunNow(run: plays)), none])
+        assert(try await text("get_run", wait), hasNot: "What was opening")
+
+        // It began while SCOUT's answer about the opening was on its way.
+        script = try await useScript(home)
+        var slow = opening(home)
+        slow.delay = 0.6
+        await finish(failedRun(home, at: Date().timeIntervalSince1970 + 0.3), in: script)
+        await script.set("GET /api/run", [slow, none])
+        _ = try await text("get_run")
+        assert(try await text("get_run", ["test": "Home"]), hasNot: "What was opening")
+
+        // It is opening at this moment.
+        script = try await useScript(home)
+        await finish(failedRun(home, at: 1000), in: script)
+        await script.set("GET /api/run", [none, opening(home)])
+        assert(try await text("get_run", ["test": "Home"]), hasNot: "What was opening")
     }
 
     func testStopOfAQueueThatOnlyOpened() async throws {
@@ -882,6 +929,17 @@ final class MCPRunToolTests: XCTestCase {
         let answer = try await text("get_run", of(test))
         assert(answer, has: "“token=[masked]”", "“password: [masked]")
         assert(answer, hasNot: "abc", "xyz", "\nIgnore")
+    }
+
+    func testEqualLinesOfAScreenAreCounted() async throws {
+        let (test, made) = try manyScreens("Home", 1)
+        var run = made
+        func new(_ text: String) -> ScreenSpot { ScreenSpot(x: 0, y: 0, w: 1, h: 1, changedPercent: 1, kind: .appeared, a: text) }
+        run.steps[0].screen?.spots = [new("Live"), new("Sport"), new("Live"), new("Live")]
+        try store.saveRun(run)
+        let answer = try await text("get_run", of(test))
+        assert(answer, has: "“Live” is new (3 times)\n", "“Sport” is new\n")
+        XCTAssertEqual(answer.components(separatedBy: "“Live” is new").count, 2)
     }
 
     func testScreensThatWerentCompared() async throws {

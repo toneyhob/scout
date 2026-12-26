@@ -36,12 +36,19 @@ func installedShare() -> URL? {
     Bundle.main.executableURL.flatMap(ScoutProcess.installedShare)
 }
 
+/// On stderr, as the stdout of `scout mcp` is the AI client's.
+func port() -> Int {
+    if let port = ServerOptions.port(args) { return port }
+    FileHandle.standardError.write(Data("--port must be followed by a number from 1 to 65535\n".utf8))
+    exit(2)
+}
+
 switch args.first {
 case "run", "serve":
     var opt = ServerOptions()
     opt.version = version
     let share = installedShare()
-    opt.port = Int(option("--port") ?? "") ?? opt.port
+    opt.port = port()
     opt.webDir = option("--web") ?? share?.appendingPathComponent("web").path ?? opt.webDir
     opt.probeDir = option("--probe-dir") ?? share?.appendingPathComponent("probes").path ?? opt.probeDir
     opt.driverDir = option("--driver-dir") ?? share?.appendingPathComponent("driver").path ?? opt.driverDir
@@ -62,7 +69,7 @@ case "mcp" where args.contains("--print-docs"):
     // Not in the usage text: writes the repository's MCP.md.
     print(MCPDocs.markdown(MCPTool.all(ToolContext(scout: ScoutClient(port: ServerOptions.defaultPort, version: version)))), terminator: "")
 case "mcp":
-    await MCPServer.serve(port: Int(option("--port") ?? "") ?? ServerOptions.defaultPort, version: version)
+    await MCPServer.serve(port: port(), version: version)
 case "snapcheck" where args.count >= 2:
     try Snapshot.check(udid: args[1], runs: Int(option("--runs") ?? "") ?? 3, outDir: option("--out") ?? "build/snap")
 case "diff" where args.count >= 3:

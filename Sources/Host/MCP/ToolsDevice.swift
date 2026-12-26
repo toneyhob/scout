@@ -32,9 +32,7 @@ actor Opening {
     private var recording: Recording?
 
     func begin(_ app: String, _ what: String, hasRemote: Bool, _ work: @escaping @Sendable () async throws -> Opened) throws {
-        if task != nil, result == nil {
-            throw MCPToolError(message: "SCOUT is still opening \(self.what) — call get_screen to wait for it")
-        }
+        try checkIdle()
         keepFailure()
         self.app = app; self.what = what
         note = hasRemote ? " The first time, SCOUT builds its remote, which can take minutes." : ""
@@ -44,6 +42,11 @@ actor Opening {
         task = Task { [number] in
             do { finish(number, .success(try await work())) } catch { finish(number, .failure(error)) }
         }
+    }
+
+    /// Throws while an opening is at work.
+    func checkIdle() throws {
+        if task != nil, result == nil { throw MCPToolError(message: "SCOUT is still opening \(what) — call get_screen to wait for it") }
     }
 
     private func keepFailure() {
@@ -57,7 +60,12 @@ actor Opening {
         return untold
     }
 
-    private func finish(_ n: Int, _ r: Result<Opened, Error>) { if n == number { result = r } }
+    private func finish(_ n: Int, _ r: Result<Opened, Error>) {
+        guard n == number else { return }
+        result = r
+        // It records now, so there is no start to cancel any more.
+        if case .success = r { recording = nil }
+    }
 
     /// Waits until the app is open or `deadline`. Throws why it didn't open. An outcome is told once.
     func wait(until deadline: ContinuousClock.Instant, poll: Duration, call: MCPCall = MCPCall()) async throws -> State {
@@ -309,7 +317,7 @@ extension ToolContext {
     fileprivate func apps(on sim: Simulator) async throws -> String {
         var parts: [String] = []
         if sim.isRunning {
-            let apps = try await scout.installedApps(on: sim)
+            let apps = try await scout.installedApps(on: sim).filter { !$0.bundleId.hasPrefix(DriverBuilder.bundleId) }
             parts.append(apps.isEmpty ? "No apps are installed on \(sim.label)." : "Installed on \(sim.label):\n"
                 + apps.map { oneLine("\($0.bundleId), \($0.name) \($0.version)") }.joined(separator: "\n"))
         } else {
@@ -472,6 +480,8 @@ extension ToolContext {
         }
         // A recording that couldn't start must not take these for its steps.
         try await opening.checkFailure()
+        // Until it is done, a key would go to what was open before.
+        try await opening.checkIdle()
         // One press can take 10 s, so none starts late.
         let end = ContinuousClock.now + limit * 3 / 4
         var done = 0

@@ -492,7 +492,8 @@ final class ScoutClientTests: XCTestCase {
         let refused = await errorText { _ = try await client.data("GET", "/api/net") }
         XCTAssertEqual(refused, "A Simulator is required")
         let unknown = await errorText { _ = try await client.data("GET", "/api/none") }
-        XCTAssertEqual(unknown, "SCOUT answered 404 to GET /api/none")
+        XCTAssertTrue(unknown?.hasPrefix("SCOUT answered 404 to GET /api/none. The SCOUT that is running may be older than scout mcp") ?? false, "\(unknown ?? "")")
+        XCTAssertTrue(unknown?.contains("quit it") ?? false)
     }
 
     func testPathWithoutSlash() async throws {

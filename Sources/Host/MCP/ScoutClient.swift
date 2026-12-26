@@ -109,7 +109,9 @@ actor ScoutClient {
         guard (200..<300).contains(status) else {
             struct Refusal: Decodable { struct Detail: Decodable { var message: String }; var error: Detail }
             let said = try? JSONDecoder().decode(Refusal.self, from: data).error.message
-            throw MCPToolError(message: said ?? "SCOUT answered \(status) to \(what)")
+            // Every route that these tools use says why it finds nothing, so this one is missing.
+            let old = status == 404 ? ". The SCOUT that is running may be older than scout mcp \(version): quit it, and the next call starts this version" : ""
+            throw MCPToolError(message: said ?? "SCOUT answered \(status) to \(what)\(old)")
         }
         return data
     }

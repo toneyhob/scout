@@ -47,6 +47,7 @@ struct DriverBuilder {
     let developerDir: String
     let runner: CommandRunner
 
+    static let bundleId = "com.scout.driver.uitests"
     private static let sourceName = "ScoutDriverUITests.swift"
     private static let xcrun = "/usr/bin/xcrun"
 
@@ -106,7 +107,7 @@ struct DriverBuilder {
             sourceDir.appendingPathComponent(Self.sourceName).path,
         ])
         let info: [String: Any] = [
-            "CFBundleExecutable": "ScoutDriverUITests", "CFBundleIdentifier": "com.scout.driver.uitests",
+            "CFBundleExecutable": "ScoutDriverUITests", "CFBundleIdentifier": Self.bundleId,
             "CFBundleName": "ScoutDriverUITests", "CFBundlePackageType": "BNDL", "CFBundleVersion": "1",
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
@@ -134,7 +135,7 @@ struct DriverBuilder {
 
         let plist = app.appendingPathComponent("Info.plist").path
         for (key, value) in [("CFBundleExecutable", "XCTRunner"),
-                             ("CFBundleIdentifier", "com.scout.driver.uitests.xctrunner"),
+                             ("CFBundleIdentifier", Self.bundleId + ".xctrunner"),
                              ("CFBundleName", "ScoutDriver-Runner")] {
             try await runner.run("/usr/bin/plutil", ["-replace", key, "-string", value, plist])
         }

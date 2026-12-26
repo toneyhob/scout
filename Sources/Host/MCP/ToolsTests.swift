@@ -314,6 +314,8 @@ extension ToolContext {
     func state(of answers: [DataEntrySummary]?, _ t: SavedTest) async throws -> String {
         var state = try canonical(answers)
         for e in answers ?? [] where e.edited {
+            // An imported one can have another id, which SCOUT doesn't read by itself.
+            guard isEntryId(e.id) else { state += " unread"; continue }
             let body = try await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self).body
             state += " \(SHA256.hash(data: Data(body.utf8)))"
         }
@@ -348,7 +350,7 @@ extension ToolContext {
         let parts = [oneLine(t.name) + " (\(t.id))", count(t.stepCount, "step"),
                      "last run \(run.status.rawValue) \(clock(run.startedAt, "yyyy-MM-dd HH:mm")): \(run.passed) passed, \(run.failed) failed",
                      run.launchFailed ? "a check on the opening screen failed" : nil,
-                     run.screensDiffer > 0 ? count(run.screensDiffer, "screen") + " differ" : nil]
+                     run.screensDiffer > 0 ? count(run.screensDiffer, "screen") + " differ\(run.screensDiffer == 1 ? "s" : "")" : nil]
         return parts.compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -648,14 +650,15 @@ extension ToolContext {
             }
             let lost = (from...steps.count).flatMap { [line(steps[$0 - 1], $0)] + steps[$0 - 1].checks.map(line) }
             let answers = try await answers(old), ids = Set(steps[(from - 1)...].map(\.id))
-            let gone = count(answers: answers?.filter { ids.contains($0.step ?? "") && !isKept($0) })
+            let recorded = answers?.filter { ids.contains($0.step ?? "") }, gone = recorded?.filter { !isKept($0) }
+            let ofAnswers = recorded?.isEmpty == true ? "" : gone?.isEmpty == true ? "\nIts mocked answers stay."
+                : keepMocks ? "\nIts mocked answers stay, but those of these steps whose mock is off go: \(count(answers: gone))."
+                : "\nTheir recorded answers go too, also mocked ones, which keep_mocks keeps: \(count(answers: gone))."
             let target = try await "\(sim.udid) \(from) \(keepMocks) " + old.state + state(of: answers, old)
             if let ask = await confirmations.check(tool: "start_recording", target: target, impact: """
                 This records \(old.title) again from step \(from). What is pressed then replaces these steps, their screens, any \
                 accepted screens and checks\(from == 1 ? ", and the opening screen with any accepted ones of it" : ""):
-                \(shorten(lost.joined(separator: "\n"), limit: 5_000))
-                \(keepMocks ? "Its mocked answers stay, but those of these steps whose mock is off go: \(gone)."
-                    : "Their recorded answers go too, also mocked ones, which keep_mocks keeps: \(gone).")
+                \(shorten(lost.joined(separator: "\n"), limit: 5_000))\(ofAnswers)
                 """, code: try? args.string("code")) { return MCPResult(text: ask) }
         } else if from != nil, let old {
             throw MCPToolError(message: "\(old.title) has no steps yet — leave out `from_step`")
@@ -678,8 +681,10 @@ extension ToolContext {
                 if !(live.status == .ready && live.udid == sim.udid && live.bundleId == app) {
                     try await scout.openLive(LiveStartRequest(udid: sim.udid, bundleId: app), poll: poll)
                 }
-                var made: UITestCase?
+                var made: UITestCase?, others = ""
                 if let name {
+                    let same = try await scout.tests(of: app).filter { $0.name == name }.map(\.id)
+                    if !same.isEmpty { others = " Another test is called “\(title)” already (\(same.joined(separator: ", "))); it stays as it is." }
                     made = try await scout.send("POST", "/api/tests", body: ["name": name, "bundleId": app, "udid": sim.udid], as: UITestCase.self)
                 }
                 let id = made?.id ?? old!.test.id, steps = old?.test.steps.map(\.id) ?? []
@@ -693,7 +698,7 @@ extension ToolContext {
                     }
                     throw error
                 }
-                return .init(text: "Recording “\(title)” (\(id)) of \(app) on \(sim.label)\(notes) Every press is a step now: call press, "
+                return .init(text: "Recording “\(title)” (\(id)) of \(app) on \(sim.label)\(notes)\(others) Every press is a step now: call press, "
                     + "then stop_recording at the end. A person can watch at \(page).", hasScreen: true)
             } catch { throw helped(error) }
         }
@@ -763,6 +768,12 @@ extension ToolContext {
             if (error as? MCPToolError)?.message == notRecording, case .working(let what) = try await opening.wait(until: .now, poll: poll) {
                 throw MCPToolError(message: "SCOUT is still opening \(what), so there is no recording to stop yet — call get_screen to wait for it")
             }
+            // SCOUT ends a recording also when it can't save it.
+            if let e = error as? MCPToolError, e.message != notRecording,
+               let screen = try? await scout.get("/api/live/screen", as: LiveScreen.self), screen.recordedSteps == nil {
+                throw MCPToolError(message: "\(e.message). The recording has ended, and what was pressed may not be saved — "
+                    + "call get_test to see how the test is now")
+            }
             throw helped(error)
         }
         let title = "“\(oneLine(t.name))” (\(t.id))"
@@ -789,6 +800,8 @@ extension ToolContext {
         switch message {
         case "A test is playing — stop it first": return MCPToolError(message: "A test is playing — wait for it or call stop_run")
         case "Already recording": return MCPToolError(message: "Already recording — call stop_recording first")
+        case stillComparing:
+            return MCPToolError(message: "The screens of this test are still being compared — call get_run with `wait` true, then try again")
         case notRecording: return MCPToolError(message: "Not recording — start_recording starts one")
         default: return error
         }

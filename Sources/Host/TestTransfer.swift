@@ -45,13 +45,15 @@ func receiveImport(_ imports: TestImports, body: RequestBody, scoutVersion: Stri
     }
 }
 
+let stillComparing = "This test's screens are still being compared — try again in a moment"
+
 /// Refuses while a test is recording or playing, or while its screens are still being compared: that goes on after
 /// the run and writes baselines.
 func checkUnused(_ bundleId: String, _ testId: String, checkIdle: (String, String) async throws -> Void,
                  isBusy: (String, String) -> Bool) async throws {
     try await checkIdle(bundleId, testId)
     if isBusy(bundleId, testId) {
-        throw HTTPError(.conflict, message: "This test's screens are still being compared — try again in a moment")
+        throw HTTPError(.conflict, message: stillComparing)
     }
 }
 

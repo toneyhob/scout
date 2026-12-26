@@ -98,7 +98,7 @@ struct Reports: Sendable {
             run = try store.loadRun(bundleId: bundleId, testId: testId, runId: newest.id)
         }
         if isComparing || run.screensPending {
-            throw HTTPError(.conflict, message: "This test's screens are still being compared — try again in a moment")
+            throw HTTPError(.conflict, message: stillComparing)
         }
         return run
     }

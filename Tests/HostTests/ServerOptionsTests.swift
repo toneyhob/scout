@@ -29,4 +29,13 @@ final class ServerOptionsTests: XCTestCase {
             XCTAssertEqual(opt.testRoot, TestStore.defaultRoot)
         }
     }
+
+    /// Going on would use another port than the one asked for.
+    func testInvalidPortIsRefused() {
+        XCTAssertEqual(ServerOptions.port(["mcp"]), ServerOptions.defaultPort)
+        XCTAssertEqual(ServerOptions.port(["run", "--port", "7421", "--no-open"]), 7421)
+        for args in [["--port"], ["--port", "abc"], ["--port", "0"], ["--port", "65536"], ["--port", "-1"], ["--port", "--no-open"], ["--port=7421"]] {
+            XCTAssertNil(ServerOptions.port(["run"] + args), "\(args)")
+        }
+    }
 }

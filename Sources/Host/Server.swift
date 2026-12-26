@@ -27,6 +27,13 @@ struct ServerOptions {
     /// End once stdin is closed, even with a request open (`--exit-with-stdin`).
     var exitWithStdin = false
 
+    /// The port after `--port`, or the usual one without it. Nil when it is no port, or given as `--port=<port>`.
+    static func port(_ args: [String]) -> Int? {
+        if args.contains(where: { $0.hasPrefix("--port=") }) { return nil }
+        guard let i = args.firstIndex(of: "--port") else { return defaultPort }
+        return args.dropFirst(i + 1).first.flatMap { Int($0) }.flatMap { (1...65535).contains($0) ? $0 : nil }
+    }
+
     /// Reads `--test-root <dir>`. False when the folder is missing or given as `--test-root=<dir>`.
     mutating func readTestRoot(_ args: [String]) -> Bool {
         if args.contains(where: { $0.hasPrefix("--test-root=") }) { return false }
@@ -280,8 +287,10 @@ func saveTest(_ t: UITestCase, store: TestStore, by: ChangeAuthor) throws -> Dou
     }
 }
 
+func isEntryId(_ id: String) -> Bool { id.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil }
+
 private func entryIndex(_ data: RecordedData, _ entryId: String) throws -> Int {
-    guard entryId.range(of: "^d-[0-9a-f]{8}$", options: .regularExpression) != nil else {
+    guard isEntryId(entryId) else {
         throw HTTPError(.badRequest, message: "Invalid id")
     }
     guard let i = data.entries.firstIndex(where: { $0.id == entryId }) else {

@@ -208,7 +208,8 @@ private extension ToolContext {
                 return "   " + parts.compactMap { $0 }.joined(separator: "  ")
             }
         }
-        return shorten("Recorded answers of \(t.title):\n" + lines.joined(separator: "\n"))
+        let whole = "Recorded answers of \(t.title):\n" + lines.joined(separator: "\n"), short = shorten(whole)
+        return short + (short == whole || args.has("endpoint") ? "" : "\n[`endpoint` lists only the answers of one endpoint]")
     }
 
     /// The query and the variables of `entries`, by id. Read one by one, as the list of answers doesn't have them.
@@ -241,7 +242,8 @@ private extension ToolContext {
 
     func unknown(_ wanted: String, _ all: [RecordedEndpoint], _ t: SavedTest) -> MCPToolError {
         MCPToolError(message: shorten("\(t.title) has no recorded answer of “\(wanted)”. To get one, record the test again with "
-            + "start_recording. It has answers of:\n" + all.map(\.name).joined(separator: "\n"), limit: 5_000))
+            + "start_recording; answers of the hosts in its dataExcludeHosts are never recorded. Its endpoints are:\n"
+            + all.map(\.name).joined(separator: "\n"), limit: 5_000))
     }
 
     /// The endpoint with this name, or the only one that has it as a part.
@@ -399,8 +401,10 @@ private extension ToolContext {
         let what = "\(t.test.label(e)) of \(endpoint.name) in \(t.title)"
         let original = !e.edited ? "" : e.canRestore ? " It was edited, and the recorded answer behind the edit goes too."
             : " It was edited, and the recorded answer behind the edit wasn't kept."
+        let request = endpoint.twins.contains { $0.id == id }
+            ? try await requests(of: [e], t, limit: 1_000, more: "entry")[id].map { "\nIts request: \($0)" } ?? "" : ""
         if let ask = try await confirmations.check(tool: "delete_response", target: t.state + state(of: [e], t), impact: """
-            This deletes the answer \(what), status \(e.status), for good.\(original)
+            This deletes the answer \(what), status \(e.status), for good.\(original)\(request)
             \(playing(t, without: e, of: endpoint, in: all))
             """, code: try? args.string("code")) { return ask }
         do { _ = try await scout.data("DELETE", "\(t.path)/data/\(id)") } catch { throw refused(error) }

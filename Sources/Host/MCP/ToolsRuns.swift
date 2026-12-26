@@ -31,8 +31,8 @@ actor LastQueue {
 
     func began(_ q: Queue) { queue = q; unsure = nil }
 
-    func saw(_ p: RunProgress?) {
-        let now = Date().timeIntervalSince1970
+    /// `now` is from before SCOUT was asked: a run can begin while its answer is on the way.
+    func saw(_ p: RunProgress?, at now: Double) {
         guard let p else {
             if queue?.ended == nil { queue?.ended = now }
             if unsure?.ended == nil { unsure?.ended = now }
@@ -272,8 +272,14 @@ private struct RunText {
         case .differs:
             let what = r.sizeMismatch ? words.differsInSize
                 : r.diffPercent.map { words.differsBy(String(format: $0 < 0.01 ? "%.2g" : "%.2f", $0)) } ?? words.screenDiffers
-            return ["   " + what + (r.realApi ? ". \(words.realApi)" : "")] + r.spots.prefix(detail.spots).map { "      " + spot($0) }
-                + (r.spots.count > detail.spots ? ["      \(count(r.spots.count - detail.spots, "more place")) left out"] : [])
+            // Equal ones once, with their count.
+            let places = r.spots.map(spot).reduce(into: [(text: String, n: Int)]()) { all, text in
+                if let i = all.firstIndex(where: { $0.text == text }) { all[i].n += 1 } else { all.append((text, 1)) }
+            }
+            let left = places.dropFirst(detail.spots).reduce(0) { $0 + $1.n }
+            return ["   " + what + (r.realApi ? ". \(words.realApi)" : "")]
+                + places.prefix(detail.spots).map { "      " + $0.text + ($0.n == 1 ? "" : " (\($0.n) times)") }
+                + (left > 0 ? ["      \(count(left, "more place")) left out"] : [])
         }
     }
 
@@ -304,8 +310,8 @@ private extension ToolContext {
 
     /// What plays now, remembered for later calls without inputs.
     func progress() async throws -> RunProgress? {
-        let now = try await scout.get("/api/run", as: RunNow.self).run
-        await queue.saw(now)
+        let asked = Date().timeIntervalSince1970, now = try await scout.get("/api/run", as: RunNow.self).run
+        await queue.saw(now, at: asked)
         return now
     }
 
@@ -330,11 +336,12 @@ private extension ToolContext {
 
     /// The tests that play now, one line each.
     func text(_ p: RunProgress) async throws -> String {
+        let sim = try await scout.simulators().first { $0.udid == p.udid }?.label ?? p.udid
         let names = Dictionary(try await scout.tests(of: p.bundleId).map { ($0.id, "“\(oneLine($0.name))”") }) { $1 }
         func name(_ id: String) -> String { names[id] ?? id }
         // While the next test opens there is no current one.
         let current = p.current?.testId ?? (p.queue.indices.contains(p.index) ? p.queue[p.index] : "")
-        var lines = ["Playing \(name(current)), test \(p.index + 1) of \(p.queue.count) of \(p.bundleId) on the Simulator \(p.udid)\(step(p))."]
+        var lines = ["Playing \(name(current)), test \(p.index + 1) of \(p.queue.count) of \(p.bundleId) on \(sim)\(step(p))."]
         lines += p.queue.compactMap { id in
             p.finished[id].map { "\(name(id)): \($0.status.rawValue), \($0.passed) passed, \($0.failed) failed, run \($0.id)" }
         }
@@ -438,7 +445,8 @@ private extension ToolContext {
             let isSeen = [current, q?.runs[t.test.id]].contains(result.run.id)
             // With both, the wait is the later one.
             let since = waited ? max(began, q?.since ?? 0) : q?.since
-            if let opened, opened.app == t.test.bundleId, opened.tests.contains(t.test.id), result.run.startedAt < opened.since {
+            let isOlder = !isPlaying && !isSeen && !(waited && result.run.startedAt >= began)
+            if let opened, isOlder, opened.app == t.test.bundleId, opened.tests.contains(t.test.id), result.run.startedAt < opened.since {
                 before = playedNothing(opened) + "; the last results before that:\n"
             } else if let since, !isSeen, result.run.startedAt < since {
                 before = "\(t.title) wasn't played in the last queue, from \(clock(q?.since ?? since, "yyyy-MM-dd HH:mm")). Its last run, from before that:\n"

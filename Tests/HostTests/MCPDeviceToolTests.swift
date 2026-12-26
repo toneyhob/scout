@@ -172,7 +172,11 @@ final class MCPDeviceToolTests: XCTestCase {
         var other = build
         other.path = "/builds/Debug-iphonesimulator/Phone.app"; other.configuration = "Debug-iphonesimulator"
         await script.set("GET /api/builds", [.json(Items(items: [build, other]))])
+        await script.set("GET /api/simulators/TV-1/apps", [.json(Items(items: [
+            InstalledApp(bundleId: Self.app, name: "Example", version: "1.2"),
+            InstalledApp(bundleId: "com.scout.driver.uitests.xctrunner", name: "ScoutDriverUITests-Runner", version: "1")]))])
         let text = try await text("list_apps")
+        assert(text, hasNot: "com.scout.driver")
         assert(text, has: "Apple TV", "TV-1", "com.example.app, Example 1.2", "Example 1.3 (7)", path)
         XCTAssertFalse(text.contains("Phone.app"), "a build for iOS can't be installed on tvOS")
         // simctl can't list the apps of one that isn't running.
@@ -254,6 +258,11 @@ final class MCPDeviceToolTests: XCTestCase {
         await setLive(starting)
         assert(try await text("open_app", ["app": Self.app]), has: "Still opening com.example.app", "get_screen")
         assert(try await refusal("open_app", ["app": Self.app]), has: "still opening", "get_screen")
+        // The app from before is still there and would take the key.
+        await setPresses(screen())
+        assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "still opening", "get_screen")
+        let presses = await asked("POST /api/live/press").count
+        XCTAssertEqual(presses, 0)
         for refused in [LiveError.starting, .notOpen] {
             await script.set("POST /api/live/press", [.no(.conflict, refused.message)])
             assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "still opening", "get_screen")
@@ -264,6 +273,18 @@ final class MCPDeviceToolTests: XCTestCase {
         context.limit = .seconds(4)
         assert(try await text("get_screen"), has: "Opened com.example.app", #"> "Live""#)
         assert(try await text("get_screen"), hasNot: "Opened")
+    }
+
+    /// It was read as still starting, and the app opened before the stop was answered.
+    func testARecordingThatStartedIsNotCancelled() async throws {
+        let opening = Opening(), recording = Opening.Recording(test: "t-new", steps: [], isNew: true)
+        try await opening.begin(Self.app, "it", hasRemote: true) {
+            await opening.records(recording)
+            return .init(text: "", hasScreen: true)
+        }
+        _ = try await opening.wait(until: .now + .seconds(4), poll: .milliseconds(10))
+        let isCancelled = await opening.cancel(recording)
+        XCTAssertFalse(isCancelled)
     }
 
     func testOpenAppFailureSaysWhy() async throws {

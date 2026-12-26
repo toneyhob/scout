@@ -176,8 +176,9 @@ final class MCPTestToolTests: XCTestCase {
         assert(try await text("list_tests", ["app": Self.app]), has: Self.app, "Home", test.id, "3 steps", "not played yet")
         try store.saveRun(TestRun(id: store.newRunId(), testId: test.id, bundleId: Self.app, udid: "TV-1", device: "Apple TV",
                                   osVersion: "27.0", startedAt: 0, finishedAt: 1, status: .failed,
-                                  steps: [RunStep(stepId: "s-00000001", status: .passed), RunStep(stepId: "s-00000002", status: .failed)]))
-        assert(try await text("list_tests", ["app": Self.app]), has: "last run failed", "1 passed", "1 failed")
+                                  steps: [RunStep(stepId: "s-00000001", status: .passed),
+                                          RunStep(stepId: "s-00000002", status: .failed, screen: ScreenResult(status: .differs))]))
+        assert(try await text("list_tests", ["app": Self.app]), has: "last run failed", "1 passed", "1 failed", "1 screen differs")
         assert(try await text("list_tests", ["app": "com.example.other"]), has: "no tests", "start_recording")
     }
 
@@ -866,6 +867,36 @@ final class MCPTestToolTests: XCTestCase {
         return try JSONSerialization.jsonObject(with: asked.body) as? [String: AnyHashable]
     }
 
+    /// A test from another Mac can have such an id, which SCOUT refuses to read by itself.
+    func testAnswerWithAnUnusualId() async throws {
+        let (script, test) = try await recorder(), path = "/api/tests/\(Self.app)/\(test.id)"
+        var odd = answers(of: test)[4]
+        odd.id = "entry 1"
+        await script.set("GET \(path)/data", [.json(Items(items: [DataEntrySummary(odd)]))])
+        await script.set("GET \(path)/data/entry 1", [.no(.badRequest, "Invalid id")])
+        await script.set("GET \(path)/data/entry%201", [.no(.badRequest, "Invalid id")])
+        await script.set("GET \(path)/runs", [.json(Items(items: [RunSummary]()))])
+        assert(try await text("delete_test", of(test)), has: "1 recorded answer, 1 of them edited", "Ask the person")
+        assert(try await text("edit_test", of(test, ["delete_step": 2])), has: "Ask the person")
+        assert(try await text("start_recording", of(test, ["from_step": 2])), has: "Ask the person")
+    }
+
+    /// Two of the same name are allowed, but may not be meant.
+    func testNameOfAnotherTestIsTold() async throws {
+        let (_, test) = try await recorder()
+        assert(try await text("start_recording", ["name": "Home", "app": Self.app]), has: "Recording “Home” (t-new)", "called “Home” already", test.id)
+        assert(try await text("start_recording", ["name": "New", "app": Self.app]), hasNot: "already")
+    }
+
+    func testStillComparingNamesGetRun() async throws {
+        let (script, test) = try await recorder(), path = "/api/tests/\(Self.app)/\(test.id)"
+        await script.set("GET \(path)/runs", [.json(Items(items: [RunSummary]()))])
+        await script.set("DELETE \(path)", [.no(.conflict, "This test's screens are still being compared — try again in a moment")])
+        var input = of(test)
+        input["code"] = try code(in: try await text("delete_test", input))
+        assert(try await refusal("delete_test", input), has: "still being compared", "get_run with `wait` true")
+    }
+
     func testStartRecording() async throws {
         let (script, _) = try await recorder()
         assert(try await text("start_recording", ["name": "New", "app": Self.app]),
@@ -926,7 +957,7 @@ final class MCPTestToolTests: XCTestCase {
     }
 
     func testRecordingSaysWhichAnswersGo() async throws {
-        _ = try await recorder()
+        let (script, test) = try await recorder()
         let input: [String: Any] = ["app": Self.app, "test": "Home", "from_step": 2]
         let all = try await text("start_recording", input)
         assert(all, has: "4 recorded answers", "2 of them edited", "also mocked", "keep_mocks", "accepted screens")
@@ -934,6 +965,18 @@ final class MCPTestToolTests: XCTestCase {
         assert(try await text("start_recording", input.merging(["keep_mocks": true]) { $1 }),
                has: "mocked answers stay", "mock is off", "2 recorded answers, 2 of them edited")
         assert(try await text("start_recording", input.merging(["from_step": 1]) { $1 }), has: "opening screen", "6 recorded answers")
+        // None is of these steps.
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)/data", [.json(Items(items: [DataEntrySummary(answers(of: test)[0])]))])
+        for keep in [true, false] {
+            let ask = try await text("start_recording", input.merging(["keep_mocks": keep]) { $1 })
+            assert(ask, has: "Ask the person")
+            assert(ask, hasNot: "answers")
+        }
+        // The only one is mocked.
+        await script.set("GET /api/tests/\(Self.app)/\(test.id)/data", [.json(Items(items: [DataEntrySummary(answers(of: test)[3])]))])
+        let kept = try await text("start_recording", input.merging(["keep_mocks": true]) { $1 })
+        assert(kept, has: "Its mocked answers stay.")
+        assert(kept, hasNot: "no recorded answers")
     }
 
     func testRecordingCodeEndsWithNewAnswers() async throws {
@@ -1117,6 +1160,11 @@ final class MCPTestToolTests: XCTestCase {
         assert(try await text("stop_recording"), has: "no steps", "start_recording")
         await script.set("POST /api/record/stop", [.no(.conflict, "Not recording")])
         assert(try await refusal("stop_recording"), has: "Not recording", "start_recording")
+        // SCOUT ends a recording also when it can't save it.
+        await script.set("POST /api/record/stop", [.no(.internalServerError, "disk full")])
+        assert(try await refusal("stop_recording"), hasNot: "has ended")
+        await script.set("GET /api/live/screen", [.json(screen(element("Live"), steps: 2)), .json(screen(element("Live")))])
+        assert(try await refusal("stop_recording"), has: "disk full", "The recording has ended", "get_test")
     }
 
     func testStopWhileStillStarting() async throws {
