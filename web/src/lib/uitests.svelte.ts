@@ -537,8 +537,9 @@ class UITests {
   }
 
   /** Called for every `run` message and snapshot. When the queue ends, reload the last results and show the open test's newest run.
-   *  When the open test finishes inside the queue, show its new run at once: the queue moves on and stops reporting it. */
-  setRun(p: RunProgress | null) {
+   *  When the open test finishes inside the queue, show its new run at once: the queue moves on and stops reporting it.
+   *  A queue that ended before the `snapshot` of a new connection offers no report: tests may have finished unseen. */
+  setRun(p: RunProgress | null, snapshot = false) {
     const before = this.run
     const ended = !!before && !p
     const id = this.current?.id
@@ -550,7 +551,7 @@ class UITests {
     } else if (before) {
       const runs = justPlayed(before)
       const comparing = new Set(runs.map((r) => r.runId!).filter((r) => !this.compared.has(r)))
-      this.lastPlayed = runs.length && before.bundleId === this.bundleId ? { bundleId: before.bundleId, runs, comparing } : null
+      this.lastPlayed = !snapshot && runs.length && before.bundleId === this.bundleId ? { bundleId: before.bundleId, runs, comparing } : null
     }
     if (ended || finished) this.runsOf = null
     if (ended) this.load(this.bundleId, this.udid).then(() => this.loadRuns())

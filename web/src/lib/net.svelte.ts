@@ -56,7 +56,7 @@ class NetState {
         this.version++
         ana.snapshot(msg.events ?? [], msg.states ?? [])
         uitests.setRecording(msg.recording ?? null)
-        uitests.setRun(msg.run ?? null)
+        uitests.setRun(msg.run ?? null, true)
         uitests.reconnected()
         break
       case 'rows':

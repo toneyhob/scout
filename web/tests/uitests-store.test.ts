@@ -21,7 +21,7 @@ interface Store {
   addCheckTo(testId: string, stepId: string, check: Check): Promise<boolean>
   imported(t: UITestCase): Promise<void>
   setRecording(r: RecordingState | null): void
-  setRun(p: RunProgress | null): void
+  setRun(p: RunProgress | null, snapshot?: boolean): void
   images: number
   players: Record<string, RecordedPlayer>
   readPlayers(): void
@@ -508,4 +508,28 @@ test('a new connection reads a run again whose compared screens it may have miss
   u.reconnected()
   await wait()
   assert.equal(u.report?.screensPending, undefined)
+})
+
+/** What a new connection's snapshot does to the store. */
+const reconnect = async (p: RunProgress | null) => { u.setRun(p, true); u.reconnected(); await wait() }
+
+test('a queue that ended while disconnected offers no report: tests may have finished unseen', async () => {
+  u.setRun(queue(['t-1']))
+  await reconnect(null)
+  assert.equal(u.lastPlayed, null)
+})
+
+test('a queue that ended while connected keeps its report across reconnects', async () => {
+  await endQueue()
+  await reconnect(null)
+  await reconnect(null)
+  assert.deepEqual(u.lastPlayed, { bundleId: 'com.example.app', runs: playedRuns, comparing: new Set() })
+})
+
+test('a queue still running at a reconnect offers all its tests when it ends', async () => {
+  u.setRun(queue(['t-1']))
+  await reconnect(queue(['t-1', 't-2']))
+  assert.equal(u.lastPlayed, null)
+  await endQueue(queue(['t-1', 't-2', 't-3']))
+  assert.deepEqual(u.lastPlayed?.runs, [...playedRuns, { testId: 't-3', runId: 'r-3' }])
 })
