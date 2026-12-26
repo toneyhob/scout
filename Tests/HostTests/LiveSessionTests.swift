@@ -57,19 +57,29 @@ private final class FakeRecorder: PressRecorder, @unchecked Sendable {
     private var _waits: [Int] = []
     let steps: Int?
     let stepOn, doneOn: Int
+    /// The recording ends in this wait.
+    let endOn: Int
     let settled: Bool
-    init(steps: Int?, stepOn: Int = 1, doneOn: Int = 1, settled: Bool = true) {
-        self.steps = steps; self.stepOn = stepOn; self.doneOn = doneOn; self.settled = settled
+    /// Each wait takes its whole timeout, unless it is cancelled.
+    let slow: Bool
+    /// Runs in every `recordedSteps`, with the number of calls so far.
+    var onSteps: (@Sendable (Int) async -> Void)?
+    private var _asked = 0
+    init(steps: Int?, stepOn: Int = 1, doneOn: Int = 1, endOn: Int = .max, settled: Bool = true, slow: Bool = false) {
+        self.steps = steps; self.stepOn = stepOn; self.doneOn = doneOn; self.endOn = endOn
+        self.settled = settled; self.slow = slow
     }
     /// The `count` of every wait.
     var waits: [Int] { lock.withLock { _waits } }
     func recordedSteps(udid: String, bundleId: String) async -> Int? {
-        steps.map { $0 + (waits.count >= stepOn ? 1 : 0) }
+        await onSteps?(lock.withLock { _asked += 1; return _asked })
+        return waits.count >= endOn ? nil : steps.map { $0 + (waits.count >= stepOn ? 1 : 0) }
     }
-    func waitForStep(after count: Int, timeout: Duration) async -> Bool {
-        lock.withLock { _waits.append(count); return _waits.count >= doneOn }
+    func waitForStep(after count: Int, timeout: Duration) async -> Bool? {
+        let n = lock.withLock { _waits.append(count); return _waits.count }
+        if slow { try? await Task.sleep(for: timeout) }
+        return n >= doneOn ? settled : nil
     }
-    func lastStepSettled() async -> Bool { settled }
 }
 
 private final class PNGShots: Screenshotter {
@@ -635,31 +645,150 @@ final class LiveSessionTests: XCTestCase {
         XCTAssertEqual(log.all.last, LiveState(status: .idle))
     }
 
-    /// An old press that is still waiting is not in the way of the session opened since.
-    func testPressAfterReopenDuringPress() async throws {
-        let live = makeLive(), held = Busy(true)
+    /// The key must reach the app it was meant for, so opening waits for the driver's answer to it.
+    func testReopenWaitsForUnansweredKey() async throws {
+        let live = makeLive(), held = Busy(true), launcher = launcher!
         try await openHome(live)
         let driver = remotes.drivers[0]
         driver.set(onPress: { while held.ask() { try await Task.sleep(for: .milliseconds(1)) } })
         let old = Task { try await live.press(.down) }
         try await wait("pressed") { driver.keys == [.down] }
-        try await openHome(live)
-        driver.set(onPress: {})
-        _ = try await live.press(.up)
+        try await live.open(udid: udid, bundleId: bundle, test: nil, firebaseDebug: false)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(launcher.calls, 1)
         held.set(false)
         await expect(LiveError.notOpen) { try await old.value }
+        try await wait(live, .ready)
+        XCTAssertEqual(launcher.calls, 2)
+        XCTAssertEqual(remotes.starts, 1)
+        _ = try await live.press(.up)
+        XCTAssertEqual(driver.keys, [.down, .up])
+    }
+
+    func testReopenAfterFailedKeyReplacesDriver() async throws {
+        let live = makeLive(), held = Busy(true)
+        try await openHome(live)
+        let driver = remotes.drivers[0]
+        driver.set(onPress: {
+            while held.ask() { try await Task.sleep(for: .milliseconds(1)) }
+            throw DriverError.noReply
+        })
+        let old = Task { try await live.press(.down) }
+        try await wait("pressed") { driver.keys == [.down] }
+        try await live.open(udid: udid, bundleId: bundle, test: nil, firebaseDebug: false)
+        held.set(false)
+        await expect(LiveError.notOpen) { try await old.value }
+        try await wait(live, .ready)
+        XCTAssertEqual(remotes.drivers.map(\.stops), [1, 0])
+        XCTAssertFalse(remotes.overlapped)
+    }
+
+    func testReplayWaitsForUnansweredKey() async throws {
+        let live = makeLive(), held = Busy(true), lent = Busy(false)
+        try await openHome(live)
+        let driver = remotes.drivers[0], udid = udid, bundle = bundle
+        driver.set(onPress: { while held.ask() { try await Task.sleep(for: .milliseconds(1)) } })
+        let press = Task { try await live.press(.down) }
+        try await wait("pressed") { driver.keys == [.down] }
+        let start = Task {
+            let handle = try await live.start(udid: udid, bundleId: bundle)
+            lent.set(true)
+            return handle
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(lent.ask())
+        held.set(false)
+        let handle = try await start.value
+        do { _ = try await press.value; XCTFail("expected busy") } catch RunnerError.busy {}
+        XCTAssertEqual(remotes.starts, 1)
+        await handle.stop()
+        let state = await live.state
+        XCTAssertTrue(state.needsOpen)
+        await live.close()
+        XCTAssertEqual(driver.stops, 1)
+    }
+
+    func testReplayAfterFailedKeyGetsNewDriver() async throws {
+        let live = makeLive(), held = Busy(true)
+        try await openHome(live)
+        let driver = remotes.drivers[0], udid = udid, bundle = bundle
+        driver.set(onPress: {
+            while held.ask() { try await Task.sleep(for: .milliseconds(1)) }
+            throw DriverError.noReply
+        })
+        let press = Task { try await live.press(.down) }
+        try await wait("pressed") { driver.keys == [.down] }
+        let start = Task { try await live.start(udid: udid, bundleId: bundle) }
+        try await Task.sleep(for: .milliseconds(30))
+        held.set(false)
+        await expect(LiveError.remoteGone) { try await press.value }
+        let handle = try await start.value
+        XCTAssertEqual(remotes.drivers.map(\.stops), [1, 0])
+        XCTAssertFalse(remotes.overlapped)
+        await handle.stop()
+        XCTAssertEqual(remotes.drivers.map(\.stops), [1, 1])
     }
 
     func testCloseDuringSettle() async throws {
-        let live = makeLive(), signals = signals!
+        let live = makeLive()
         try await openHome(live)
         signals.set(inFlight: 1)
         let press = Task { try await live.press(.down) }
         let driver = remotes.drivers[0]
         try await wait("pressed") { driver.keys == [.down] }
+        try await Task.sleep(for: .milliseconds(30))
+        let closed = Date()
         await live.close()
-        signals.set(inFlight: 0)
         await expect(LiveError.notOpen) { try await press.value }
+        XCTAssertLessThan(Date().timeIntervalSince(closed), 3)
+    }
+
+    func testReplayDuringSettle() async throws {
+        let live = makeLive()
+        try await openHome(live)
+        signals.set(inFlight: 1)
+        let press = Task { try await live.press(.down) }
+        let driver = remotes.drivers[0]
+        try await wait("pressed") { driver.keys == [.down] }
+        try await Task.sleep(for: .milliseconds(30))
+        let started = Date()
+        let handle = try await live.start(udid: udid, bundleId: bundle)
+        do { _ = try await press.value; XCTFail("expected busy") } catch RunnerError.busy {}
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        await handle.stop()
+    }
+
+    func testCloseDuringRecordedPress() async throws {
+        let recorder = FakeRecorder(steps: 0, doneOn: 9, slow: true)
+        let live = makeLive(recorder: recorder)
+        try await openHome(live)
+        let press = Task { try await live.press(.down) }
+        try await wait("waits for the step") { recorder.waits.count == 1 }
+        let closed = Date()
+        await live.close()
+        await expect(LiveError.notOpen) { try await press.value }
+        XCTAssertLessThan(Date().timeIntervalSince(closed), 1)
+    }
+
+    /// The replay relaunches the app: its screen is not the press's.
+    func testReplayWhileScreenIsRead() async throws {
+        let recorder = FakeRecorder(steps: nil)
+        let live = makeLive(recorder: recorder), udid = udid, bundle = bundle
+        try await openHome(live)
+        // Asked once before the key and once in the reading.
+        recorder.onSteps = { if $0 == 2 { _ = try? await live.start(udid: udid, bundleId: bundle) } }
+        do { _ = try await live.press(.down); XCTFail("expected busy") } catch RunnerError.busy {}
+    }
+
+    func testRecordingEndsDuringWait() async throws {
+        let recorder = FakeRecorder(steps: 0, doneOn: 9, endOn: 2)
+        let live = makeLive(recorder: recorder)
+        try await openHome(live)
+        let screen = try await live.press(.down)
+        XCTAssertEqual(recorder.waits, [0, 0])
+        XCTAssertTrue(screen.settled)
+        XCTAssertNil(screen.recordedSteps)
+        XCTAssertGreaterThanOrEqual(shots.calls, 2)
     }
 
     func testAppDoesNotAnswer() async throws {
@@ -668,22 +797,24 @@ final class LiveSessionTests: XCTestCase {
         signals.set(snapshots: [])
         let screen = try await live.press(.down)
         XCTAssertFalse(screen.answered)
+        XCTAssertFalse(screen.settled)
         XCTAssertEqual(screen.texts, [])
         XCTAssertNil(screen.focus)
         let now = try await live.screen()
         XCTAssertFalse(now.answered)
+        XCTAssertFalse(now.settled)
     }
 
     /// Menu on the first screen: the app in the background answers nothing, and the answer comes before the limit.
     func testPressThatLeavesTheApp() async throws {
-        let live = makeLive(pressLimit: 1)
+        let live = makeLive(pressLimit: 3)
         try await openHome(live)
         signals.set(snapshots: [])
         signals.idle = .noAnswer
         let before = signals.snapshotCalls
         let started = Date()
         let screen = try await live.press(.menu)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
         XCTAssertFalse(screen.answered)
         XCTAssertFalse(screen.settled)
         XCTAssertEqual(signals.snapshotCalls - before, 1)

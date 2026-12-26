@@ -66,6 +66,10 @@ actor LiveSession: DriverFactory {
     private var idle: Task<Void, Never>?
     /// A press of this session is not answered yet.
     private var pressing = false
+    /// The key that this session's driver has not answered yet, and what became of it.
+    private var call: Task<Error?, Never>?
+    /// A press's wait for its screen; cancelled when the session ends or a replay takes the driver.
+    private var settling: Task<Bool?, Never>?
 
     /// The inner factory starts one shared driver, so each start waits until the driver before it has stopped.
     private var slotTaken = false
@@ -92,12 +96,15 @@ actor LiveSession: DriverFactory {
             guard dataFile != nil else { throw LiveError.noMockData }
         }
         let same = isOpen(udid, bundleId)
+        let unanswered = same ? call : nil
         let old = detach()
         let t = token
         set(LiveState(status: .starting, udid: udid, bundleId: bundleId, testId: test?.id))
         Task {
-            await finishOpen(t, old: old, keepOld: same, udid: udid, bundleId: bundleId, firebaseDebug: firebaseDebug,
-                             dataFile: dataFile, player: test?.settings?.player)
+            // The key was meant for the app as it was: the driver answers it before the app opens again.
+            let failed = await unanswered?.value is LiveError
+            await finishOpen(t, old: old, keepOld: same && !failed, udid: udid, bundleId: bundleId,
+                             firebaseDebug: firebaseDebug, dataFile: dataFile, player: test?.settings?.player)
         }
     }
 
@@ -148,9 +155,15 @@ actor LiveSession: DriverFactory {
         if let driver {
             guard !lent else { throw RunnerError.busy }
             if isOpen(udid, bundleId) {
+                // A key must not land in the app the replay opens.
+                if let call {
+                    _ = await call.value
+                    return try await start(udid: udid, bundleId: bundleId)
+                }
                 let t = token
                 // Before the wait, so that a session ending during it leaves the driver to this replay.
                 lent = true
+                settling?.cancel()
                 if await driver.isAlive { return LentDriver(driver: driver, owner: self, token: t) }
                 if t == token {
                     lent = false
@@ -195,21 +208,39 @@ actor LiveSession: DriverFactory {
         restartIdle()
         let steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
         try checkPressable(t)
-        do {
-            _ = try await driver.press(key)
-        } catch let e as CancellationError {
-            // The caller went away, not the remote.
-            throw e
-        } catch {
-            guard t == token else { throw LiveError.notOpen }
-            remoteGone()
-            throw LiveError.remoteGone
-        }
+        let call = Task { await send(key, with: driver, t) }
+        self.call = call
+        if let error = await value(of: call) { throw error }
         try checkPressable(t)
-        let settled = await settle(udid: udid, bundleId: bundleId, recorded: steps)
+        let wait = Task { await settle(udid: udid, bundleId: bundleId, recorded: steps) }
+        settling = wait
+        let settled = await value(of: wait)
         try Task.checkCancellation()
         try checkPressable(t)
-        return try await read(t, udid: udid, bundleId: bundleId, settled: settled)
+        let screen = try await read(t, udid: udid, bundleId: bundleId, settled: settled)
+        try checkPressable(t)
+        return screen
+    }
+
+    /// Returns what the press throws; nil when the driver pressed the key. A dead driver has ended the session by then.
+    private func send(_ key: RemoteKey, with driver: Remote, _ t: Int) async -> Error? {
+        defer { if t == token { call = nil } }
+        do {
+            _ = try await driver.press(key)
+            return nil
+        } catch let e as CancellationError {
+            // The caller went away, not the remote.
+            return e
+        } catch {
+            guard t == token else { return LiveError.notOpen }
+            remoteGone()
+            return LiveError.remoteGone
+        }
+    }
+
+    /// The value of `task`, which is cancelled with the caller.
+    private func value<T: Sendable>(of task: Task<T, Never>) async -> T {
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
     /// The screen as it is now; `settled` says whether the app looks idle, without comparing frames.
@@ -264,15 +295,14 @@ actor LiveSession: DriverFactory {
         let answers: @Sendable () async -> Bool = { await signals.axSnapshot(udid: udid, bundleId: bundleId) != nil }
 
         if let steps, let recorder {
-            func done(by end: Double) async -> Bool {
-                await recorder.waitForStep(after: steps, timeout: .seconds(max(0, end - Date().timeIntervalSince1970)))
-            }
             // The recording captures the step itself; a second settle would compete with it.
-            if await done(by: pressed + stepLimit) { return await recorder.lastStepSettled() }
-            if let now = await recorder.recordedSteps(udid: udid, bundleId: bundleId), now > steps {
-                if await done(by: askAt) { return await recorder.lastStepSettled() }
-                guard await answers() else { return nil }
-                return await done(by: deadline) ? await recorder.lastStepSettled() : false
+            for end in [pressed + stepLimit, askAt, deadline] {
+                let timeout = Duration.seconds(max(0, end - Date().timeIntervalSince1970))
+                if let settled = await recorder.waitForStep(after: steps, timeout: timeout) { return settled }
+                // The press was not recorded, or the recording has ended.
+                guard let now = await recorder.recordedSteps(udid: udid, bundleId: bundleId), now > steps else { break }
+                if end == askAt, !(await answers()) { return nil }
+                if end == deadline { return false }
             }
         }
         let check = AnswerCheck(at: askAt, answers: answers)
@@ -298,8 +328,8 @@ actor LiveSession: DriverFactory {
         let focus = texts.first(where: \.focused) ?? snapshot.flatMap { ScreenText.focus($0) }.map {
             ScreenElement(text: $0.label ?? "", identifier: $0.identifier, kind: "other", focused: true, element: $0)
         }
-        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: settled ?? false, focus: focus, texts: texts,
-                          left: left, player: player, state: state, recordedSteps: steps)
+        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: snapshot != nil && settled == true,
+                          focus: focus, texts: texts, left: left, player: player, state: state, recordedSteps: steps)
     }
 
     // MARK: Session
@@ -332,8 +362,9 @@ actor LiveSession: DriverFactory {
 
     /// Makes all work of the session old. Returns the driver, which is now the caller's; nil while a replay has it.
     private func detach() -> Remote? {
-        defer { driver = nil; lent = false; pressing = false }
+        defer { driver = nil; lent = false; pressing = false; call = nil; settling = nil }
         token += 1
+        settling?.cancel()
         idle?.cancel()
         idle = nil
         return lent ? nil : driver

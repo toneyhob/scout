@@ -38,10 +38,9 @@ enum RecorderError: Error { case alreadyRecording, appDidNotConnect, notRecordin
 protocol PressRecorder: Sendable {
     /// Steps recorded so far in a recording of this app; nil when none runs.
     func recordedSteps(udid: String, bundleId: String) async -> Int?
-    /// Waits until a step after the first `count` exists and has its final screenshot. False after `timeout`.
-    func waitForStep(after count: Int, timeout: Duration) async -> Bool
-    /// Whether the screen had settled on the newest step's screenshot.
-    func lastStepSettled() async -> Bool
+    /// Waits until a step after the first `count` exists and has its final screenshot; says whether the screen had
+    /// settled on it. nil after `timeout`, and once the recording has ended or the caller is cancelled.
+    func waitForStep(after count: Int, timeout: Duration) async -> Bool?
 }
 
 extension Recorder: PressRecorder {}
@@ -303,19 +302,16 @@ actor Recorder {
         return s.steps.count
     }
 
-    /// Also false once the recording has ended or the caller is cancelled.
-    func waitForStep(after count: Int, timeout: Duration) async -> Bool {
+    func waitForStep(after count: Int, timeout: Duration) async -> Bool? {
         let mine = session, end = ContinuousClock.now + timeout
         while session == mine, let steps = state?.steps {
-            if steps.count > count, steps.last?.screenshot == true, settling == 0, captures.isEmpty { return true }
-            guard ContinuousClock.now < end else { return false }
-            do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
+            if steps.count > count, let last = steps.last, last.screenshot, settling == 0, captures.isEmpty {
+                return keptSettled[last.id] ?? false
+            }
+            guard ContinuousClock.now < end else { return nil }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return nil }
         }
-        return false
-    }
-
-    func lastStepSettled() -> Bool {
-        state?.steps.last.flatMap { keptSettled[$0.id] } ?? false
+        return nil
     }
 
     /// `by` is who asked for the recording, for the test's list of changes.
