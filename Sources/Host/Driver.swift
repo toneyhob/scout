@@ -149,6 +149,15 @@ actor Driver {
         }
     }
 
+    /// A session is open, connected, and its process has not ended.
+    var isConnected: Bool {
+        get async {
+            guard let s = session, s.connected, !s.closed, !s.stopping else { return false }
+            let exited = await s.process.exited
+            return !exited && !s.closed && !s.stopping
+        }
+    }
+
     /// Presses one remote key and returns the driver's reported duration in ms.
     func press(_ key: RemoteKey, timeout: Duration = .seconds(15)) async throws -> Int {
         guard let s = session, s.connected, !s.closed else {

@@ -218,4 +218,23 @@ final class DriverTests: XCTestCase {
         await driver.stop()
         XCTAssertFalse(process.terminated)
     }
+
+    func testConnectedUntilTheLinkOrTheProcessEnds() async throws {
+        let process = FakeProcess()
+        let (driver, spawner) = try await makeDriver(process)
+        var connected = await driver.isConnected
+        XCTAssertFalse(connected)
+        _ = try await startConnected(driver, spawner)
+        connected = await driver.isConnected
+        XCTAssertTrue(connected)
+        process.exitNaturally()
+        connected = await driver.isConnected
+        XCTAssertFalse(connected)
+
+        let (other, otherSpawner) = try await makeDriver(FakeProcess())
+        _ = try await startConnected(other, otherSpawner)
+        await other.disconnected()
+        connected = await other.isConnected
+        XCTAssertFalse(connected)
+    }
 }

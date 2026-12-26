@@ -1,0 +1,256 @@
+import Foundation
+import Hummingbird
+import UITest
+
+struct LiveState: Codable, Sendable, Equatable, ResponseEncodable {
+    enum Status: String, Codable { case idle, starting, ready, failed }
+    var status: Status
+    var udid, bundleId: String?
+    /// The test whose mocks and video the app runs with.
+    var testId: String?
+    /// The app is in a test's state: open it again before pressing.
+    var needsOpen = false
+    /// Of `failed`, or of an `idle` that nobody asked for.
+    var reason: String?
+}
+
+enum LiveError: Error, Equatable { case starting, notOpen, needsOpen, pressing, remoteGone, noMockData }
+
+/// Owns the driver: keeps it open with one app between requests, and lends it to replays and lead-ins of that app.
+/// Every other replay gets a driver of its own, started and stopped with it.
+actor LiveSession: DriverFactory {
+    typealias Remote = ReplayDriver & DriverStopping
+
+    private let drivers: DriverFactory
+    private let launcher: AppRelauncher
+    private let store: TestStore
+    private let signals: ScreenSource
+    private let shots: Screenshotter
+    private let idleAfter: Duration
+    private let isBusy: @Sendable () async -> Bool
+    private let onChange: @Sendable (LiveState) -> Void
+
+    private(set) var state = LiveState(status: .idle)
+    /// The open driver; only while `ready`. An `open` that is still at work holds its own.
+    private var driver: Remote?
+    /// A replay has `driver` now, and stops it when the session ended meanwhile.
+    private var lent = false
+    /// Changes when a session opens or ends; work under an old token stops its driver and changes nothing.
+    private var token = 0
+    private var idle: Task<Void, Never>?
+
+    /// The inner factory starts one shared driver, so each start waits until the driver before it has stopped.
+    private var slotTaken = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(drivers: DriverFactory, launcher: AppRelauncher, store: TestStore, signals: ScreenSource, shots: Screenshotter,
+         idleAfter: Duration = .seconds(600), isBusy: @escaping @Sendable () async -> Bool = { false },
+         onChange: @escaping @Sendable (LiveState) -> Void) {
+        self.drivers = drivers; self.launcher = launcher; self.store = store; self.signals = signals; self.shots = shots
+        self.idleAfter = idleAfter; self.isBusy = isBusy; self.onChange = onChange
+    }
+
+    /// Returns at once with `.starting`; `.ready` once the app is connected. Throws `.starting` while one is starting,
+    /// `.noMockData` when the test mocks endpoints but holds no data for them.
+    func open(udid: String, bundleId: String, test: UITestCase?, firebaseDebug: Bool) throws {
+        guard state.status != .starting else { throw LiveError.starting }
+        var dataFile: URL?
+        if let test, test.settings?.mockEndpoints.isEmpty == false {
+            dataFile = try store.writeServed(test)
+            guard dataFile != nil else { throw LiveError.noMockData }
+        }
+        let same = isOpen(udid, bundleId)
+        let old = detach()
+        let t = token
+        set(LiveState(status: .starting, udid: udid, bundleId: bundleId, testId: test?.id))
+        Task {
+            await finishOpen(t, old: old, keepOld: same, udid: udid, bundleId: bundleId, firebaseDebug: firebaseDebug,
+                             dataFile: dataFile, player: test?.settings?.player)
+        }
+    }
+
+    private func finishOpen(_ t: Int, old: Remote?, keepOld: Bool, udid: String, bundleId: String, firebaseDebug: Bool,
+                            dataFile: URL?, player: PlayerSettings?) async {
+        var remote = old
+        if let old {
+            let keep = keepOld ? await old.isAlive : false
+            if !keep {
+                await discard(old)
+                remote = nil
+            }
+        }
+        do {
+            if remote == nil { remote = try await startDriver(udid: udid, bundleId: bundleId, for: t) }
+            if t == token {
+                try await launcher.relaunch(udid: udid, bundleId: bundleId, firebaseDebug: firebaseDebug, dataFile: dataFile,
+                                            recordBodies: false, player: player, readPlayer: true)
+            }
+        } catch {
+            if t == token {
+                state.reason = remote == nil ? Runner.driverStartMessage(error) : Runner.launchMessage(error)
+                state.status = .failed
+                onChange(state)
+            }
+            if let remote { await discard(remote) }
+            return
+        }
+        guard t == token else {
+            if let remote { await discard(remote) }
+            return
+        }
+        driver = remote
+        state.status = .ready
+        onChange(state)
+        restartIdle()
+    }
+
+    /// Ends the session at once. The driver has stopped on return, unless a replay still has it or a start is at work:
+    /// those stop it when they are done.
+    func close() async {
+        await end(reason: nil)
+    }
+
+    /// The open driver when the session is on this app; otherwise a new one, after ending a session on something else.
+    func start(udid: String, bundleId: String) async throws -> ReplayDriver & DriverStopping {
+        if state.status == .starting { throw LiveError.starting }
+        if let driver {
+            guard !lent else { throw RunnerError.busy }
+            if isOpen(udid, bundleId) {
+                let t = token
+                // Before the wait, so that a session ending during it leaves the driver to this replay.
+                lent = true
+                if await driver.isAlive { return LentDriver(driver: driver, owner: self, token: t) }
+                if t == token {
+                    lent = false
+                    await end(reason: "The remote stopped answering — open the app again")
+                } else {
+                    await discard(driver)
+                }
+            } else {
+                await end(reason: Self.otherApp)
+            }
+            // A session may have opened during the waits, and it would keep the slot: look again.
+            return try await start(udid: udid, bundleId: bundleId)
+        }
+        return LentDriver(driver: try await startDriver(udid: udid, bundleId: bundleId), owner: self, token: nil)
+    }
+
+    /// The app was opened to record it, with the mocks and video of `testId`, or of no test.
+    func recordingBegan(udid: String, bundleId: String, testId: String?) async {
+        guard state.status == .ready else { return }
+        guard isOpen(udid, bundleId) else { return await end(reason: Self.otherApp) }
+        opened(testId: testId)
+        restartIdle()
+    }
+
+    /// The page opened the app, with no test's mocks or video.
+    func appLaunched(udid: String, bundleId: String) async {
+        guard state.status == .ready, isOpen(udid, bundleId) else { return }
+        opened(testId: nil)
+    }
+
+    // MARK: Session
+
+    private static let otherApp = "Another app was played or recorded"
+
+    private func isOpen(_ udid: String, _ bundleId: String) -> Bool {
+        state.udid == udid && state.bundleId == bundleId
+    }
+
+    private func opened(testId: String?) {
+        var s = state
+        s.needsOpen = false
+        s.testId = testId
+        set(s)
+    }
+
+    private func set(_ s: LiveState) {
+        guard s != state else { return }
+        state = s
+        onChange(s)
+    }
+
+    private func end(reason: String?) async {
+        let old = detach()
+        set(LiveState(status: .idle, reason: reason))
+        if let old { await discard(old) }
+    }
+
+    /// Makes all work of the session old. Returns the driver, which is now the caller's; nil while a replay has it.
+    private func detach() -> Remote? {
+        defer { driver = nil; lent = false }
+        token += 1
+        idle?.cancel()
+        idle = nil
+        return lent ? nil : driver
+    }
+
+    fileprivate func returned(_ remote: Remote, token t: Int?) async {
+        guard t == token else { return await discard(remote) }
+        lent = false
+        var s = state
+        s.needsOpen = true
+        set(s)
+        restartIdle()
+    }
+
+    private func restartIdle() {
+        idle?.cancel()
+        let t = token
+        idle = Task { [weak self, idleAfter] in
+            do { try await Task.sleep(for: idleAfter) } catch { return }
+            await self?.idleEnded(t)
+        }
+    }
+
+    private func idleEnded(_ t: Int) async {
+        let busy = await isBusy()
+        // Cancelled: something restarted the timer during the wait.
+        guard t == token, !Task.isCancelled else { return }
+        // This task must not cancel itself: the driver's stop waits with sleeps, which end at once in a cancelled task.
+        idle = nil
+        if busy || lent { return restartIdle() }
+        await end(reason: "Closed after 10 minutes without a press")
+    }
+
+    // MARK: Driver
+
+    /// `t` is the token of the session it is for; it starts nothing once that is old.
+    private func startDriver(udid: String, bundleId: String, for t: Int? = nil) async throws -> Remote {
+        await takeSlot()
+        do {
+            if let t, t != token { throw CancellationError() }
+            return try await drivers.start(udid: udid, bundleId: bundleId)
+        } catch {
+            freeSlot()
+            throw error
+        }
+    }
+
+    private func discard(_ remote: Remote) async {
+        await remote.stop()
+        freeSlot()
+    }
+
+    private func takeSlot() async {
+        guard slotTaken else { slotTaken = true; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    /// Hands the slot to the first that waits.
+    private func freeSlot() {
+        if waiting.isEmpty { slotTaken = false } else { waiting.removeFirst().resume() }
+    }
+}
+
+/// A driver as a replay gets it from `LiveSession`; its `stop` gives it back.
+private struct LentDriver: ReplayDriver, DriverStopping {
+    let driver: LiveSession.Remote
+    let owner: LiveSession
+    /// Of the session that lent it; nil for a driver started for this replay alone.
+    let token: Int?
+
+    func press(_ key: RemoteKey) async throws -> Int { try await driver.press(key) }
+    func stop() async { await owner.returned(driver, token: token) }
+    var isAlive: Bool { get async { await driver.isAlive } }
+}

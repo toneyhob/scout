@@ -8,6 +8,12 @@ protocol ReplayDriver: Sendable {
 
 protocol DriverStopping: Sendable {
     func stop() async
+    /// False once it can press no more.
+    var isAlive: Bool { get async }
+}
+
+extension DriverStopping {
+    var isAlive: Bool { get async { true } }
 }
 
 protocol DriverFactory: Sendable {
@@ -19,6 +25,7 @@ struct DriverReplayAdapter: ReplayDriver, DriverStopping {
     let driver: Driver
     func press(_ key: RemoteKey) async throws -> Int { try await driver.press(key) }
     func stop() async { await driver.stop() }
+    var isAlive: Bool { get async { await driver.isConnected } }
 }
 
 /// Boots the simulator, then starts the shared `Driver` against the app installed on it.
@@ -911,7 +918,7 @@ actor Runner {
         return run
     }
 
-    private static func launchMessage(_ error: Error) -> String {
+    static func launchMessage(_ error: Error) -> String {
         switch error {
         case RunnerError.appDidNotConnect: return "The app didn't connect in time"
         case RunnerError.probeTooOld: return "The probe in the app is out of date — run scripts/build-probe.sh and try again"
@@ -921,7 +928,7 @@ actor Runner {
         }
     }
 
-    private static func driverStartMessage(_ error: Error) -> String {
+    static func driverStartMessage(_ error: Error) -> String {
         switch error {
         case let e as DriverError: return e.message
         case RunnerError.appNotInstalled: return "Couldn't find this app in the Simulator — install the app first"
