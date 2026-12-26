@@ -7,6 +7,7 @@ struct ToolContext: Sendable {
     let confirmations = Confirmations()
     let opening = Opening()
     let edits = EditLock()
+    let queue = LastQueue()
     /// A call answers within this, done or not: some clients give up after a minute.
     var limit = Duration.seconds(45)
     var poll = Duration.milliseconds(500)

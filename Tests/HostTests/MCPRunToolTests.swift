@@ -1,0 +1,541 @@
+import CoreGraphics
+import Hummingbird
+import ImageIO
+import Shared
+import UITest
+import UniformTypeIdentifiers
+import XCTest
+@testable import Host
+
+/// The tools for answers, runs and reports: what is stored with the real server on a temporary root, what plays with a
+/// stand-in.
+final class MCPRunToolTests: XCTestCase {
+    private var root: URL!
+    private var store: TestStore!
+    private var servers: [Task<Void, Error>] = []
+    private var context: ToolContext!
+
+    private static let app = "com.example.app"
+    private static let home = "GET api.example.com/home"
+    private let tv = Simulator(udid: "TV-1", name: "Apple TV", runtime: "tvOS 27.0", state: "Booted")
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("run-tools-\(UUID().uuidString)")
+        let web = root.appendingPathComponent("web")
+        try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+        try Data("page".utf8).write(to: web.appendingPathComponent("index.html"))
+        store = TestStore(root: root.appendingPathComponent("tests"))
+        var opt = ServerOptions()
+        opt.port = try CallerCheckTests.freePort()
+        opt.version = "1.2.3"
+        opt.webDir = web.path
+        opt.testRoot = store.root
+        try await serve(on: opt.port) { [opt] in try await Server.run(opt) }
+    }
+
+    override func tearDown() async throws {
+        servers.forEach { $0.cancel() }
+        for server in servers { _ = await server.result }
+        servers = []
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: Helpers
+
+    /// Points the tools at `service` once it answers.
+    private func serve(on port: Int, _ service: @escaping @Sendable () async throws -> Void) async throws {
+        servers.append(Task { try await service() })
+        let scout = ScoutClient(port: port, version: "1.2.3", launch: { _ in throw MCPToolError(message: "no SCOUT is started here") },
+                                log: root.appendingPathComponent("log"))
+        context = ToolContext(scout: scout, limit: .seconds(4), poll: .milliseconds(10))
+        let url = URL(string: "http://127.0.0.1:\(port)/api/version")!
+        for _ in 0..<1000 {
+            if (try? await URLSession.shared.data(from: url)) != nil { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the server didn't start")
+    }
+
+    /// From here on a stand-in answers instead of the real server; it has `tests`.
+    private func useScript(_ tests: UITestCase...) async throws -> Script {
+        let script = Script(), port = try CallerCheckTests.freePort(), router = Router()
+        for method in [HTTPRequest.Method.get, .post, .put, .delete] {
+            router.on("**", method: method) { req, _ -> Response in
+                let body = Data(buffer: try await req.body.collect(upTo: 1 << 20))
+                let a = await script.answer(.init(what: "\(method) \(req.uri.path)", query: [:], body: body))
+                return Response(status: a.status, body: .init(byteBuffer: ByteBuffer(data: a.data)))
+            }
+        }
+        await script.set("GET /api/version", [.json(VersionInfo(version: "1.2.3"))])
+        await script.set("GET /api/simulators", [.json(Items(items: [tv]))])
+        await script.set("GET /api/live", [.json(LiveState(status: .ready, udid: "TV-1", bundleId: Self.app))])
+        await script.set("GET /api/simulators/TV-1/apps", [.json(Items(items: [InstalledApp]()))])
+        await script.set("GET /api/run", [.json(RunNow(run: nil))])
+        await script.set("POST /api/run/start", [.done])
+        await script.set("GET /api/tests", [.json(Items(items: tests.map {
+            TestSummary(id: $0.id, name: $0.name, bundleId: $0.bundleId, stepCount: $0.steps.count, updatedAt: 0)
+        }))])
+        for t in tests {
+            await script.set("GET /api/tests/\(Self.app)/\(t.id)", [.json(t)])
+            await script.set("GET /api/tests/\(Self.app)/\(t.id)/runs", [.json(Items(items: [RunSummary]()))])
+        }
+        let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: port)))
+        try await serve(on: port) { try await app.runService() }
+        return script
+    }
+
+    private func text(_ name: String, _ arguments: [String: Any] = [:]) async throws -> String {
+        let tool = try XCTUnwrap(MCPTool.all(context).first { $0.name == name }, "no tool \(name)")
+        return try await tool.run(MCPArguments(arguments.mapValues { JSONValue(any: $0) }, for: tool.input), MCPCall()).text
+    }
+
+    private func refusal(_ name: String, _ arguments: [String: Any] = [:], line: UInt = #line) async throws -> String {
+        do {
+            let text = try await text(name, arguments)
+            XCTFail("not refused: \(text)", line: line)
+            return ""
+        } catch let e as MCPToolError { return e.message }
+    }
+
+    private func assert(_ text: String, has parts: String..., line: UInt = #line) {
+        for part in parts { XCTAssertTrue(text.contains(part), "no “\(part)” in: \(text)", line: line) }
+    }
+
+    private func assert(_ text: String, hasNot parts: String..., line: UInt = #line) {
+        for part in parts { XCTAssertFalse(text.contains(part), "“\(part)” in: \(text)", line: line) }
+    }
+
+    private func code(in text: String) throws -> String { String(try XCTUnwrap(text.firstMatch(of: #/code "(\w+)"/#), text).1) }
+
+    private func of(_ test: UITestCase, _ more: [String: Any] = [:]) -> [String: Any] {
+        ["test": test.name, "app": Self.app].merging(more) { $1 }
+    }
+
+    private func mock(_ test: UITestCase, _ action: String, _ more: [String: Any] = [:]) -> [String: Any] {
+        of(test, ["endpoint": "/home", "action": action].merging(more) { $1 })
+    }
+
+    private func entry(_ id: String, _ step: String?, _ path: String, _ body: String, host: String = "api.example.com") -> RecordedEntry {
+        RecordedEntry(id: id, step: step, method: "GET", url: "https://\(host)\(path)", op: nil, vars: nil, status: 200,
+                      headers: [:], body: body, edited: false)
+    }
+
+    /// A saved test of three steps. `/home` was answered twice, `/profile` once, and a login host is never mocked.
+    private func saveTest(_ name: String = "Home") throws -> UITestCase {
+        var t = try store.create(name: name, bundleId: Self.app, platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        t.steps = [.down, .select, .menu].enumerated().map { i, key in
+            Step(id: "s-0000000\(i + 1)", action: .press(key), screenshot: true, screen: true)
+        }
+        t.steps[1].target = StepTarget(identifier: "tab_live", label: "Live", frame: Rect(x: 0, y: 0, w: 100, h: 50))
+        t.steps[1].checks = [Check(id: "c-00000001", kind: .noApiErrors)]
+        t.settings = TestSettings(stepTimeout: 12)
+        try store.save(t)
+        try store.saveData(RecordedData(entries: [
+            entry("d-00000001", nil, "/home?access_token=abc", #"{"title":"Hello","access_token":"s3cret","id":9007199254740993}"#),
+            entry("d-00000002", "s-00000002", "/home", #"{"title":"Again","access_token":"s3cret2","id":1}"#),
+            entry("d-00000003", "s-00000001", "/profile", #"{"name":"Ann"}"#),
+            entry("d-00000004", nil, "/login", "{}", host: "iam.example.com"),
+        ]), bundleId: Self.app, testId: t.id)
+        return try store.load(bundleId: Self.app, id: t.id)
+    }
+
+    private func answers(_ t: UITestCase) throws -> [RecordedEntry] { try store.loadData(bundleId: Self.app, testId: t.id).entries }
+    private func mocked(_ t: UITestCase) throws -> [String] { try store.load(bundleId: Self.app, id: t.id).settings?.mockEndpoints ?? [] }
+
+    /// Step 1 passed, a check of step 2 failed, step 3 was not played.
+    private func failedRun(_ t: UITestCase, id: String = "r-00000001", at: Double = Date().timeIntervalSince1970 + 60) -> TestRun {
+        TestRun(id: id, testId: t.id, bundleId: Self.app, udid: "TV-1", device: "Apple TV", osVersion: "27.0", startedAt: at,
+                finishedAt: at + 5, status: .failed, steps: [
+                    RunStep(stepId: "s-00000001", status: .passed, startedAt: at),
+                    RunStep(stepId: "s-00000002", status: .failed, startedAt: at, error: "A check failed", checks: [
+                        CheckResult(checkId: "c-00000001", passed: false, expected: "No API errors", actual: "GET /home 500, GET /me?token=abc"),
+                    ]),
+                    RunStep(stepId: "s-00000003", status: .skipped),
+                ], launch: RunLaunch(requests: [], events: []))
+    }
+
+    private func png(_ url: URL, gray: CGFloat) throws {
+        let ctx = CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(srgbRed: gray, green: gray, blue: gray, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    /// A stored run whose screens of steps 1 and 2 are black where the recording is white.
+    private func runWithOtherScreens(_ t: UITestCase) throws -> TestRun {
+        var run = failedRun(t)
+        run.status = .passed
+        run.screenInputs = ScreenInputs(editedEndpoints: [], maxDiffPercent: 0.1, minSpotPercent: 0.002)
+        try store.saveRun(run)
+        for i in 0..<2 {
+            let step = t.steps[i].id
+            try png(store.stepImageURL(bundleId: Self.app, testId: t.id, stepId: step), gray: 1)
+            try store.saveStepScreen(StepScreen(settled: true), bundleId: Self.app, testId: t.id, stepId: step)
+            try png(store.runImageURL(bundleId: Self.app, testId: t.id, runId: run.id, stepId: step), gray: 0)
+            run.steps[i] = RunStep(stepId: step, status: .passed, startedAt: run.startedAt, screenshot: true)
+        }
+        try store.saveRun(run)
+        return run
+    }
+
+    // MARK: list_responses
+
+    func testListResponses() async throws {
+        let test = try saveTest()
+        _ = try await text("mock_response", mock(test, "recorded"))
+        let all = try await text("list_responses", of(test))
+        assert(all, has: "\(Self.home), mocked, 2 answers", "d-00000001", "opening screen", "d-00000002", "step 2", "200",
+               "GET api.example.com/profile, real API, 1 answer", "GET iam.example.com/login", "never mocked")
+        assert(all, hasNot: "edited")
+        assert(try await text("list_responses", of(test, ["endpoint": "PROFILE"])), hasNot: "/home")
+        assert(try await refusal("list_responses", of(test, ["endpoint": "/nope"])), has: "/nope", Self.home)
+    }
+
+    func testListResponsesShowsOneBody() async throws {
+        let test = try saveTest()
+        let whole = try await text("list_responses", of(test, ["entry": "d-00000001"]))
+        assert(whole, has: "Hello", "[masked]", "9007199254740993", "opening screen")
+        assert(whole, hasNot: "s3cret", "abc")
+        assert(try await text("list_responses", of(test, ["entry": "d-00000001", "path": "title"])), has: #""Hello""#)
+        assert(try await text("list_responses", of(test, ["entry": "d-00000001", "path": "access_token"])), hasNot: "s3cret")
+        assert(try await refusal("list_responses", of(test, ["entry": "d-0000000f"])), has: "d-0000000f", "list_responses")
+        assert(try await refusal("list_responses", of(test, ["path": "title"])), has: "`entry`")
+        // The answer behind an edit is a body too.
+        _ = try await text("mock_response", mock(test, "change", ["body": #"{"title":"New"}"#, "status": 500]))
+        let edited = try await text("list_responses", of(test, ["entry": "d-00000001"]))
+        assert(edited, has: "New", "500", "edited", "recorded status was 200")
+        assert(edited, hasNot: "s3cret")
+    }
+
+    func testNoResponses() async throws {
+        let test = try store.create(name: "Empty", bundleId: Self.app, platform: "tvOS", device: "Apple TV", osVersion: "27.0")
+        assert(try await text("list_responses", of(test)), has: "no recorded answers", "start_recording")
+        assert(try await refusal("mock_response", mock(test, "recorded")), has: "no recorded answers", "start_recording")
+    }
+
+    func testUnreadableDataIsToldAsIs() async throws {
+        let test = try saveTest()
+        let files = FileManager.default.enumerator(at: store.root, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }
+        try Data("{".utf8).write(to: try XCTUnwrap(files.first { $0.lastPathComponent == "data.json" }))
+        assert(try await refusal("list_responses", of(test)), has: "Couldn't read the recorded data (data.json)")
+        assert(try await refusal("mock_response", mock(test, "real")), has: "Couldn't read the recorded data (data.json)")
+    }
+
+    // MARK: mock_response
+
+    func testMockRecordedAndReal() async throws {
+        let test = try saveTest()
+        assert(try await text("mock_response", mock(test, "recorded")), has: Self.home, "mocked", "2 recorded answers", "run_tests")
+        XCTAssertEqual(try mocked(test), [Self.home])
+        _ = try await text("mock_response", mock(test, "recorded"))
+        XCTAssertEqual(try mocked(test), [Self.home])
+        assert(try await text("mock_response", mock(test, "real")), has: Self.home, "real API")
+        XCTAssertEqual(try mocked(test), [])
+        XCTAssertEqual(try store.load(bundleId: Self.app, id: test.id).settings?.stepTimeout, 12)
+        assert(try await refusal("mock_response", mock(test, "recorded", ["endpoint": "login"])), has: "iam.example.com", "never mocked")
+        assert(try await refusal("mock_response", mock(test, "recorded", ["status": 500])), has: "`status`", "change")
+        assert(try await refusal("mock_response", mock(test, "real", ["step": 2])), has: "`step`")
+    }
+
+    func testChangeOneFieldKeepsMaskedValues() async throws {
+        let test = try saveTest()
+        let answer = try await text("mock_response", mock(test, "change", ["set": ["title": "Bye", "access_token": "n3w"]]))
+        assert(answer, has: Self.home, "mocked now", "d-00000001", "opening screen", "d-00000002", "step 2",
+               #"title from "Hello" to "Bye""#, #"title from "Again" to "Bye""#, "[masked]")
+        assert(answer, hasNot: "s3cret", "n3w")
+        _ = try await text("mock_response", mock(test, "change", ["set": ["title": "Bye"], "status": 404, "step": 0]))
+        let saved = try answers(test)
+        XCTAssertEqual(saved[0].body, #"{"title":"Bye","access_token":"n3w","id":9007199254740993}"#)
+        XCTAssertEqual(saved.map(\.status), [404, 200, 200, 200])
+        XCTAssertEqual(saved.map(\.edited), [true, true, false, false])
+        XCTAssertEqual(try mocked(test), [Self.home])
+    }
+
+    func testChangeOfOneStep() async throws {
+        let test = try saveTest()
+        let answer = try await text("mock_response", mock(test, "change", ["step": 2, "status": 500, "body": ""]))
+        assert(answer, has: "d-00000002", "status from 200 to 500", "body")
+        assert(answer, hasNot: "d-00000001", "edited before")
+        XCTAssertEqual(try answers(test).map(\.status), [200, 500, 200, 200])
+        XCTAssertEqual(try answers(test)[1].body, "")
+        assert(try await refusal("mock_response", mock(test, "change", ["step": 3, "status": 500])), has: "step 3", "opening screen", "step 2")
+        // Over an edit, a person's or an AI's.
+        assert(try await text("mock_response", mock(test, "change", ["step": 2, "status": 503])), has: "edited before")
+        // Already so: saving it would mark it as edited.
+        assert(try await text("mock_response", mock(test, "change", ["step": 0, "status": 200])), has: "already")
+        XCTAssertFalse(try answers(test)[0].edited)
+    }
+
+    func testMaskIsRefused() async throws {
+        let test = try saveTest(), before = try answers(test)
+        for input: [String: Any] in [["body": #"{"access_token":"[masked]"}"#], ["set": ["title": "[masked]"]],
+                                     ["set": ["title": ["a": ["x", "Bearer [masked]"]]]], ["set": ["title": ["[masked]": 1]]]] {
+            assert(try await refusal("mock_response", mock(test, "change", input)), has: "[masked]", "hidden value")
+        }
+        XCTAssertEqual(try answers(test), before)
+        XCTAssertEqual(try mocked(test), [])
+    }
+
+    func testChangeRefusesBadInputs() async throws {
+        let test = try saveTest(), before = try answers(test)
+        assert(try await refusal("mock_response", mock(test, "change")), has: "`status`", "`set`", "`body`")
+        assert(try await refusal("mock_response", mock(test, "change", ["set": ["title": 1], "body": "{}"])), has: "`set`", "`body`")
+        assert(try await refusal("mock_response", mock(test, "change", ["set": "title"])), has: "`set`", "object")
+        assert(try await refusal("mock_response", mock(test, "change", ["status": 99])), has: "100")
+        assert(try await refusal("mock_response", mock(test, "change", ["set": ["title": 9_007_199_254_740_993]])), has: "too large")
+        // It fits the first answer alone, so neither is changed.
+        assert(try await refusal("mock_response", mock(test, "change", ["set": ["none.deep": 1]])), has: "d-00000001", "none", "Nothing was changed")
+        XCTAssertEqual(try answers(test), before)
+    }
+
+    func testChangeThatFailsHalfway() async throws {
+        let test = try saveTest(), entries = try answers(test), script = try await useScript(test)
+        let data = "/api/tests/\(Self.app)/\(test.id)/data"
+        await script.set("GET \(data)", [.json(Items(items: entries.map(DataEntrySummary.init)))])
+        for e in entries { await script.set("GET \(data)/\(e.id)", [.json(e)]) }
+        await script.set("PUT \(data)/d-00000001", [.done])
+        await script.set("PUT \(data)/d-00000002", [.no(.conflict, "A test is playing — stop it first")])
+        let failed = try await refusal("mock_response", mock(test, "change", ["status": 500]))
+        assert(failed, has: "Changed: d-00000001 (opening screen)", "Not changed: d-00000002 (step 2)", "stop_run", "not mocked")
+        let put = await script.asked.contains { $0.what == "PUT /api/tests/\(Self.app)/\(test.id)" }
+        XCTAssertFalse(put)
+        // All changed, but the mock can't be turned on.
+        await script.set("PUT \(data)/d-00000002", [.done])
+        await script.set("PUT /api/tests/\(Self.app)/\(test.id)", [.no(.internalServerError, "no space")])
+        assert(try await refusal("mock_response", mock(test, "change", ["status": 500])), has: "d-00000001", "d-00000002", "not mocked", "no space")
+    }
+
+    func testRestore() async throws {
+        let test = try saveTest(), before = try answers(test)
+        assert(try await refusal("mock_response", mock(test, "restore")), has: "the recorded one already")
+        _ = try await text("mock_response", mock(test, "change", ["step": 2, "status": 500]))
+        let answer = try await text("mock_response", mock(test, "restore"))
+        assert(answer, has: "d-00000002 (step 2)", "edited answer", "replaced", "d-00000001", "the recorded one already")
+        XCTAssertEqual(try answers(test), before)
+        // From a SCOUT that didn't keep the recorded answer.
+        var old = before
+        old[1].edited = true
+        try store.saveData(RecordedData(entries: old), bundleId: Self.app, testId: test.id)
+        assert(try await refusal("mock_response", mock(test, "restore", ["step": 2])), has: "before SCOUT kept originals")
+    }
+
+    func testUnknownEndpointListsEndpoints() async throws {
+        let test = try saveTest()
+        assert(try await refusal("mock_response", mock(test, "recorded", ["endpoint": "/live"])),
+               has: "/live", "start_recording", Self.home, "GET api.example.com/profile")
+        let several = try await refusal("mock_response", mock(test, "recorded", ["endpoint": "api.example.com"]))
+        assert(several, has: "Several", Self.home, "GET api.example.com/profile")
+        assert(several, hasNot: "iam.example.com")
+        XCTAssertEqual(try mocked(test), [])
+    }
+
+    // MARK: run_tests, get_run, stop_run
+
+    private func playing(_ t: UITestCase, finished: [String: RunSummary] = [:], queue: [String]? = nil) -> Script.Answer {
+        var p = RunProgress(udid: "TV-1", bundleId: Self.app, queue: queue ?? [t.id])
+        p.phase = .playing
+        p.index = finished.count
+        p.finished = finished
+        p.current = failedRun(t)
+        p.current?.status = .running
+        p.current?.steps[1] = RunStep(stepId: "s-00000002")
+        return .json(RunNow(run: p))
+    }
+
+    private func finish(_ run: TestRun, in script: Script) async {
+        let path = "GET /api/tests/\(Self.app)/\(run.testId)/runs"
+        await script.set(path, [.json(Items(items: [run.summary]))])
+        await script.set("\(path)/\(run.id)", [.json(run)])
+    }
+
+    func testRunTests() async throws {
+        let test = try saveTest(), script = try await useScript(test)
+        await script.set("GET /api/run", [playing(test), .json(RunNow(run: nil))])
+        var run = failedRun(test)
+        run.screensPending = true
+        await finish(run, in: script)
+        run.screensPending = false
+        let path = "GET /api/tests/\(Self.app)/\(test.id)/runs/\(run.id)"
+        await script.set(path, [.json(failedRun(test)), .json(run)])
+        let answer = try await text("run_tests", ["tests": ["Home"]])
+        assert(answer, has: "Home", Self.app, "TV-1", "failed", "2. select", "expected", "3. menu", "not played")
+        let start = await script.asked.last { $0.what == "POST /api/run/start" }
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: try XCTUnwrap(start).body) as? NSDictionary,
+                       ["udid": "TV-1", "bundleId": Self.app, "testIds": [test.id]])
+        // The last queue, without inputs.
+        assert(try await text("get_run"), has: run.id, "failed")
+    }
+
+    func testRunStillWorking() async throws {
+        let test = try saveTest(), script = try await useScript(test)
+        context.limit = .milliseconds(100)
+        await script.set("GET /api/run", [playing(test)])
+        assert(try await text("run_tests"), has: "Still working", "“Home”", "step 2 of 3", "get_run", "wait", "stop_run")
+        assert(try await text("run_tests", ["wait": false]), has: "Playing", "get_run")
+        assert(try await text("get_run"), has: "“Home”", "test 1 of 1")
+        assert(try await text("get_run", ["wait": true]), has: "Still working")
+        // The steps are done, the comparison isn't.
+        var run = failedRun(test)
+        run.screensPending = true
+        await finish(run, in: script)
+        await script.set("GET /api/run", [.json(RunNow(run: nil))])
+        assert(try await text("get_run", ["wait": true]), has: "still being compared", "get_run")
+    }
+
+    func testRunTestsRefusals() async throws {
+        let test = try saveTest(), script = try await useScript(test)
+        assert(try await refusal("run_tests", ["tests": ["Nope"]]), has: "Nope", "list_tests")
+        assert(try await refusal("run_tests", ["tests": [String]()]), has: "`tests`")
+        await script.set("POST /api/run/start", [.no(.conflict, "Already playing a test")])
+        assert(try await refusal("run_tests"), has: "playing already", "get_run", "stop_run")
+        await script.set("POST /api/run/start", [.no(.conflict, Busy.recording)])
+        assert(try await refusal("run_tests"), has: "recording", "stop_recording")
+        await script.set("POST /api/run/start", [.no(.conflict, LiveError.starting.message)])
+        assert(try await refusal("run_tests"), has: "opening", "get_screen")
+        await script.set("GET /api/simulators", [.json(Items(items: [Simulator(udid: "P", name: "iPhone", runtime: "iOS 27.0", state: "Booted")]))])
+        assert(try await refusal("run_tests"), has: "tvOS only")
+        await script.set("GET /api/simulators", [.json(Items(items: [Simulator]()))])
+        assert(try await refusal("run_tests", ["app": Self.app]), has: "No Simulator is running", "list_simulators")
+        await script.set("GET /api/live", [.json(LiveState(status: .idle))])
+        assert(try await refusal("run_tests"), has: "`app`")
+    }
+
+    func testQueueOfSeveralTests() async throws {
+        let home = try saveTest(), other = try saveTest("Other"), third = try saveTest("Third")
+        let script = try await useScript(home, other, third), queue = [home.id, other.id, third.id]
+        await script.set("GET /api/run", [playing(other, finished: [home.id: failedRun(home).summary], queue: queue)])
+        assert(try await text("get_run"), has: "“Other”", "test 2 of 3", "“Home”", "failed", "r-00000001", "Still to play: “Third”")
+        // One that has ended in it can be read already.
+        await finish(failedRun(home), in: script)
+        assert(try await text("get_run", ["test": "Home"]), has: "2. select", "expected")
+        // Someone started it on the page, and it was stopped before the last test.
+        await finish(failedRun(other, id: "r-00000002"), in: script)
+        await script.set("GET /api/run", [.json(RunNow(run: nil))])
+        let ended = try await text("get_run")
+        assert(ended, has: "r-00000001", "r-00000002", "“Third” (\(third.id)): not played")
+        assert(ended, hasNot: "1. down")
+    }
+
+    func testFailedCheckShowsExpectedAndActual() async throws {
+        let test = try saveTest()
+        assert(try await refusal("get_run", of(test)), has: "hasn't been played yet", "run_tests")
+        try store.saveRun(failedRun(test))
+        let answer = try await text("get_run", of(test))
+        assert(answer, has: "r-00000001", "failed", "1. down: passed", #"2. select on "Live" (tab_live): failed"#, "A check failed",
+               "No API errors: expected No API errors, found GET /home 500, GET /me?token=[masked]", "3. menu: not played")
+        assert(answer, hasNot: "abc", "accept_screens", "changed after")
+        assert(try await refusal("get_run", of(test, ["run": "r-0000000f"])), has: "r-0000000f", "get_run")
+        assert(try await refusal("get_run", ["run": "r-00000001"]), has: "`test`")
+        assert(try await refusal("get_run"), has: "`test`", "run_tests")
+    }
+
+    func testRunOfATestThatChangedSince() async throws {
+        var test = try saveTest()
+        try store.saveRun(failedRun(test, at: 1000))
+        test.steps.removeFirst()
+        try store.save(test)
+        let answer = try await text("get_run", of(test, ["run": "r-00000001"]))
+        assert(answer, has: "changed after this run", "1. select", "a step no longer in the test: passed")
+    }
+
+    func testStopRun() async throws {
+        let test = try saveTest(), script = try await useScript(test)
+        await script.set("GET /api/run", [playing(test)])
+        await script.set("POST /api/run/stop", [.done])
+        assert(try await text("stop_run"), has: "Stopping", "“Home”", "get_run")
+        await script.set("POST /api/run/stop", [.no(.conflict, "Not playing")])
+        assert(try await refusal("stop_run"), has: "No test is playing", "get_run")
+    }
+
+    // MARK: Screens
+
+    func testCompareScreens() async throws {
+        let test = try saveTest()
+        assert(try await refusal("compare_screens", of(test)), has: "hasn't been played yet")
+        let run = try runWithOtherScreens(test)
+        let answer = try await text("compare_screens", of(test))
+        assert(answer, has: run.id, "2 screens differ", "1. down", "100.00%", "2. select", "accept_screens")
+        XCTAssertEqual(try store.loadRun(bundleId: Self.app, testId: test.id, runId: run.id).steps[0].screen?.status, .differs)
+        assert(try await text("get_run", of(test)), has: "Screen differs from the baseline", "accept_screens", "compare_screens")
+    }
+
+    func testAcceptAsksFirst() async throws {
+        let test = try saveTest(), run = try runWithOtherScreens(test)
+        assert(try await refusal("accept_screens", of(test)), has: "no screens to accept", "compare_screens")
+        _ = try await text("compare_screens", of(test))
+        func differing() throws -> Int { try store.loadRun(bundleId: Self.app, testId: test.id, runId: run.id).summary.screensDiffer }
+        var input = of(test)
+        let ask = try await text("accept_screens", input)
+        assert(ask, has: "“Home”", run.id, "1. down", "2. select", "the recording", "Ask the person")
+        XCTAssertEqual(try differing(), 2)
+        input["code"] = try code(in: ask)
+        assert(try await text("accept_screens", input.merging(["step": 1]) { $1 }), has: "That code doesn't allow this")
+        // Another baseline came in between, so what would be replaced isn't what the person saw.
+        let key = store.baselineKey(device: "Apple TV", osVersion: "27.0")
+        let baseline = try store.baselineURL(bundleId: Self.app, testId: test.id, key: key, stepId: "s-00000001")
+        try png(baseline, gray: 0.5)
+        let again = try await text("accept_screens", input)
+        assert(again, has: "That code doesn't allow this")
+
+        assert(try await text("accept_screens", input.merging(["code": try code(in: again)]) { $1 }), has: "Accepted 2 screens", "0 screens differ", "2 the same")
+        XCTAssertEqual(try differing(), 0)
+        XCTAssertEqual(store.loadChanges(bundleId: Self.app, testId: test.id).map(\.by), [.ai, .ai])
+        assert(try await refusal("accept_screens", of(test, ["step": 3])), has: "step 3", "no screen to accept")
+    }
+
+    func testAcceptOneStep() async throws {
+        let test = try saveTest(), run = try runWithOtherScreens(test)
+        _ = try await text("compare_screens", of(test, ["run": run.id]))
+        var input = of(test, ["run": run.id, "step": 2])
+        let ask = try await text("accept_screens", input)
+        assert(ask, has: "2. select")
+        assert(ask, hasNot: "1. down")
+        input["code"] = try code(in: ask)
+        assert(try await text("accept_screens", input), has: "Accepted", "1 screen", "1. down")
+        let steps = try store.loadRun(bundleId: Self.app, testId: test.id, runId: run.id).steps
+        XCTAssertEqual(steps.prefix(2).map(\.screen?.status), [.differs, .match])
+    }
+
+    // MARK: make_report
+
+    func testMakeReport() async throws {
+        let test = try saveTest(), other = try saveTest("Other")
+        assert(try await refusal("make_report", of(test)), has: "hasn't been played yet", "run_tests")
+        for run in [failedRun(test), failedRun(test, id: "r-00000002"), failedRun(other, id: "r-00000003")] {
+            try store.saveRun(run)
+            try store.savePlayed(store.played(run.testId == test.id ? test : other, appVersion: nil), runId: run.id)
+        }
+        let answer = try await text("make_report", of(test, ["title": "Build 7", "language": "th"]))
+        let path = try String(XCTUnwrap(answer.firstMatch(of: #/(/[^\n]*Build 7\.html)/#), answer).1)
+        assert(try String(contentsOfFile: path, encoding: .utf8), has: "Build 7", #"lang="th""#)
+        assert(try await text("make_report", ["app": Self.app, "runs": ["r-00000001", "r-00000003"]]), has: "2 runs", ".html")
+        assert(try await refusal("make_report", ["app": Self.app, "runs": ["r-0000000f"]]), has: "r-0000000f", "10")
+        assert(try await refusal("make_report"), has: "`test`", "`runs`", "run_tests")
+    }
+
+    func testReportOfLastQueue() async throws {
+        let home = try saveTest(), other = try saveTest("Other"), script = try await useScript(home, other)
+        await finish(failedRun(home), in: script)
+        await script.set("POST /api/reports", [.json(ReportFile(id: "x", name: "a.html", path: "/reports/a.html", size: 2_000_000))])
+        _ = try await text("run_tests")
+        let answer = try await text("make_report")
+        assert(answer, has: "/reports/a.html", "1 run", "Not in it", "“Other”")
+        let sent = await script.asked.last { $0.what == "POST /api/reports" }
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: try XCTUnwrap(sent).body) as? NSDictionary,
+                       ["bundleId": Self.app, "runs": [["testId": home.id, "runId": "r-00000001"]], "lang": "en"])
+        await script.set("GET /api/run", [playing(home)])
+        assert(try await refusal("make_report"), has: "playing", "get_run")
+    }
+
+    func testWhatAsksFirst() {
+        let tools = MCPTool.all(context).suffix(8)
+        XCTAssertEqual(tools.map(\.name), ["list_responses", "mock_response", "run_tests", "get_run", "stop_run", "accept_screens",
+                                           "compare_screens", "make_report"])
+        XCTAssertEqual(tools.filter(\.asksFirst).map(\.name), ["accept_screens"])
+        XCTAssertEqual(tools.filter(\.readOnly).map(\.name), ["list_responses", "get_run"])
+    }
+}

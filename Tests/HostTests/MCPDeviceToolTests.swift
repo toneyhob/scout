@@ -819,6 +819,8 @@ final class MCPDeviceToolTests: XCTestCase {
             "list_requests", "get_request", "export_har", "list_events", "clear_log", "read_storage", "write_storage",
             "list_tests", "get_test", "start_recording", "stop_recording", "edit_test", "add_check", "remove_check", "set_video",
             "duplicate_test", "delete_test", "export_test", "import_test",
+            "list_responses", "mock_response",
+            "run_tests", "get_run", "stop_run", "accept_screens", "compare_screens", "make_report",
         ])
     }
 }

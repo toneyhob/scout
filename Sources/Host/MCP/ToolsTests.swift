@@ -304,7 +304,7 @@ extension ToolContext {
     }
 
     /// No route has the tests of every app, so: those of the apps that are open or on running Simulators.
-    fileprivate func testsOfApps() async throws -> [TestSummary] {
+    func testsOfApps() async throws -> [TestSummary] {
         var apps = [try await scout.get("/api/live", as: LiveState.self).bundleId].compactMap { $0 }
         for sim in try await scout.simulators() where sim.isRunning { apps += try await scout.installedApps(on: sim).map(\.bundleId) }
         guard !apps.isEmpty else {
@@ -360,7 +360,7 @@ extension ToolContext {
         return shorten(lines.joined(separator: "\n"))
     }
 
-    private func stepLines(_ t: UITestCase, checks: Bool = true) -> [String] {
+    func stepLines(_ t: UITestCase, checks: Bool = true) -> [String] {
         t.steps.indices.flatMap { i in [line(t.steps[i], i + 1)] + (checks ? t.steps[i].checks.map(line) : []) }
     }
 
