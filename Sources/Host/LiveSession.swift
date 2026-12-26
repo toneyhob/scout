@@ -69,6 +69,8 @@ actor LiveSession: DriverFactory {
     private let idleAfter: Duration
     /// Seconds a press waits for the screen, and for its step in a recording.
     private let pressLimit, stepLimit: Double
+    /// Only for `openedAt`: presses wait by the wall clock.
+    private let now: @Sendable () -> Double
     private let isBusy: @Sendable () async -> Bool
     private let onChange: @Sendable (LiveState) -> Void
 
@@ -79,6 +81,8 @@ actor LiveSession: DriverFactory {
     private var lent = false
     /// Changes when a session opens or ends; work under an old token stops its driver and changes nothing.
     private var token = 0
+    /// When the last launch of the session's app ended.
+    private var openedAt = 0.0
     private var idle: Task<Void, Never>?
     /// A press of this session is not answered yet.
     private var pressing = false
@@ -99,13 +103,14 @@ actor LiveSession: DriverFactory {
 
     init(drivers: DriverFactory, launcher: AppRelauncher, store: TestStore, signals: ScreenSource, shots: Screenshotter,
          idleAfter: Duration = .seconds(600), recorder: PressRecorder? = nil, pressLimit: Double = 10, stepLimit: Double = 2,
+         now: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
          match: @escaping @Sendable (URL, URL) -> Bool = Snapshot.framesMatch,
          isBusy: @escaping @Sendable () async -> Bool = { false },
          onChange: @escaping @Sendable (LiveState) -> Void) {
         self.drivers = drivers; self.launcher = launcher; self.store = store; self.signals = signals; self.shots = shots
         self.settler = Settler(signals: signals, shots: shots, match: match)
         self.recorder = recorder; self.pressLimit = pressLimit; self.stepLimit = stepLimit
-        self.idleAfter = idleAfter; self.isBusy = isBusy; self.onChange = onChange
+        self.now = now; self.idleAfter = idleAfter; self.isBusy = isBusy; self.onChange = onChange
     }
 
     /// Returns at once with `.starting`; `.ready` once the app is connected. Throws `.starting` while one is starting,
@@ -165,6 +170,7 @@ actor LiveSession: DriverFactory {
             return
         }
         driver = remote
+        openedAt = now()
         state.needsOpen = state.needsOpen || launch != launches[udid]
         state.status = .ready
         onChange(state)
@@ -245,6 +251,7 @@ actor LiveSession: DriverFactory {
         inFlight[launch.udid]! -= 1
         guard state.udid == launch.udid, state.status == .starting || state.status == .ready else { return }
         if state.bundleId == launch.bundleId {
+            openedAt = now()
             own()
         } else if opened {
             // Its launch began before the session, or it would have ended it then.
@@ -316,7 +323,7 @@ actor LiveSession: DriverFactory {
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    /// The screen as it is now; `settled` says whether the app looks idle, without comparing frames.
+    /// The screen as it is now; `settled` says whether the app looks idle and shows something, without comparing frames.
     func screen() async throws -> LiveScreen {
         let t = token
         try checkOpen()
@@ -380,7 +387,11 @@ actor LiveSession: DriverFactory {
             // The recording captures the step itself; a second settle would compete with it.
             for end in [pressed + stepLimit, askAt, deadline] {
                 let timeout = Duration.seconds(max(0, end - Date().timeIntervalSince1970))
-                if let settled = await recorder.waitForStep(after: steps, timeout: timeout) { return settled }
+                if let settled = await recorder.waitForStep(after: steps, timeout: timeout) {
+                    guard settled, await isStillBlank(udid: udid, bundleId: bundleId) else { return settled }
+                    // The step has its screenshot; what comes on the screen is waited for below.
+                    break
+                }
                 // The press was not recorded, or the recording has ended.
                 guard let now = await recorder.recordedSteps(udid: udid, bundleId: bundleId), now > steps else { break }
                 if end == askAt, !(await answers()) { return nil }
@@ -388,29 +399,51 @@ actor LiveSession: DriverFactory {
             }
         }
         let check = AnswerCheck(at: askAt, answers: answers)
-        let result = await settler.settledFrame(udid: udid, bundleId: bundleId, to: nil, after: pressed, deadline: deadline,
-                                                settings: settings(bundleId), isStopped: { await check.isGone() })
-        return await check.gone ? nil : result.settled
+        while true {
+            // Not settled once the deadline has passed or the wait is cancelled.
+            let result = await settler.settledFrame(udid: udid, bundleId: bundleId, to: nil, after: pressed, deadline: deadline,
+                                                    settings: settings(bundleId), isStopped: { await check.isGone() })
+            if await check.gone { return nil }
+            guard result.settled, await isStillBlank(udid: udid, bundleId: bundleId) else { return result.settled }
+        }
+    }
+
+    /// Seconds after an open in which a blank screen may be one that is not up yet.
+    private static let blankFor = 10.0
+
+    /// Whether the app was opened just now and shows nothing: work SCOUT can't see lets it look idle by then, and a
+    /// launch screen that stands still matches itself.
+    private func isStillBlank(_ snapshot: AXSnapshot, player: LiveScreen.Player?) -> Bool {
+        now() - openedAt < Self.blankFor && player == nil && snapshot.focus == nil && ScreenText.elements(snapshot).items.isEmpty
+    }
+
+    private func isStillBlank(udid: String, bundleId: String) async -> Bool {
+        guard now() - openedAt < Self.blankFor, let snapshot = await signals.axSnapshot(udid: udid, bundleId: bundleId) else {
+            return false
+        }
+        return isStillBlank(snapshot, player: await player(udid: udid, bundleId: bundleId))
+    }
+
+    /// The app's player now; nil when it has none.
+    private func player(udid: String, bundleId: String) async -> LiveScreen.Player? {
+        let now = Date().timeIntervalSince1970
+        guard case .window(let w) = await signals.playerReading(udid: udid, bundleId: bundleId, from: now - 1, to: now),
+              let p = w.current?.state else { return nil }
+        return .init(status: p.status.rawValue, position: p.position, audio: p.audio?.name, subtitles: p.subtitle?.name)
     }
 
     /// `settled` nil: the app is known not to answer.
     private func read(_ t: Int, udid: String, bundleId: String, settled: Bool?) async throws -> LiveScreen {
         let snapshot = settled == nil ? nil : await signals.axSnapshot(udid: udid, bundleId: bundleId)
-        var player: LiveScreen.Player?
-        if snapshot != nil {
-            let now = Date().timeIntervalSince1970
-            if case .window(let w) = await signals.playerReading(udid: udid, bundleId: bundleId, from: now - 1, to: now),
-               let p = w.current?.state {
-                player = .init(status: p.status.rawValue, position: p.position, audio: p.audio?.name, subtitles: p.subtitle?.name)
-            }
-        }
+        let player = snapshot == nil ? nil : await player(udid: udid, bundleId: bundleId)
         let steps = await recorder?.recordedSteps(udid: udid, bundleId: bundleId)
         guard t == token else { throw LiveError.notOpen }
         let (texts, left) = snapshot.map { ScreenText.elements($0) } ?? ([], 0)
         let focus = texts.first(where: \.focused) ?? snapshot.flatMap { ScreenText.focus($0) }.map {
             ScreenElement(text: $0.label ?? "", identifier: $0.identifier, kind: "other", focused: true, element: $0)
         }
-        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: snapshot != nil && settled == true,
+        let blank = snapshot.map { isStillBlank($0, player: player) } ?? true
+        return LiveScreen(app: bundleId, answered: snapshot != nil, settled: settled == true && !blank,
                           focus: focus, texts: texts, left: left, player: player, state: state, recordedSteps: steps)
     }
 

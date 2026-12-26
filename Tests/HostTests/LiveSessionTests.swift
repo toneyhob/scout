@@ -115,10 +115,11 @@ final class LiveSessionTests: XCTestCase {
     }
 
     private func makeLive(idleAfter: Duration = .seconds(600), busy: Busy = Busy(false), recorder: PressRecorder? = nil,
-                          shots: Screenshotter? = nil, pressLimit: Double = 10) -> LiveSession {
+                          shots: Screenshotter? = nil, pressLimit: Double = 10, clock: Clock = Clock()) -> LiveSession {
         let log = log!
         return LiveSession(drivers: remotes, launcher: launcher, store: store, signals: signals, shots: shots ?? self.shots,
-                           idleAfter: idleAfter, recorder: recorder, pressLimit: pressLimit, match: RunnerTests.sameBytes,
+                           idleAfter: idleAfter, recorder: recorder, pressLimit: pressLimit, now: { clock.value },
+                           match: RunnerTests.sameBytes,
                            isBusy: { busy.ask() }, onChange: { log.add($0) })
     }
 
@@ -1062,6 +1063,82 @@ final class LiveSessionTests: XCTestCase {
         signals.set(inFlight: 0)
         now = try await live.screen()
         XCTAssertTrue(now.settled)
+    }
+
+    // MARK: A blank screen after the app was opened
+
+    private let blank = AXSnapshot(nodes: [], focus: nil)
+
+    /// Work SCOUT can't see lets the app look idle before its first screen is up.
+    func testBlankScreenIsNotSettledRightAfterOpening() async throws {
+        let clock = Clock(100), live = makeLive(clock: clock), udid = udid, bundle = bundle
+        try await openHome(live)
+        signals.set(snapshots: [blank])
+        func settled(at time: Double) async throws -> Bool {
+            clock.value = time
+            let screen = try await live.screen()
+            XCTAssertTrue(screen.answered)
+            XCTAssertEqual(screen.texts, [])
+            return screen.settled
+        }
+        var opened = 100.0
+        for launch: (() async throws -> Void)? in [
+            nil,
+            { await live.launchEnded(try await live.willLaunch(udid: udid, bundleId: bundle), opened: true) },
+            { await live.recordingBegan(try await live.willLaunch(udid: udid, bundleId: bundle), testId: nil) },
+        ] {
+            try await launch?()
+            var now = try await settled(at: opened)
+            XCTAssertFalse(now)
+            now = try await settled(at: opened + 9.9)
+            XCTAssertFalse(now)
+            now = try await settled(at: opened + 10)
+            XCTAssertTrue(now)
+            opened += 10
+        }
+    }
+
+    func testFocusOrPlayerAloneIsAScreen() async throws {
+        let live = makeLive()
+        try await openHome(live)
+        signals.set(snapshots: [AXSnapshot(nodes: [], focus: homeFrame)])
+        var screen = try await live.screen()
+        XCTAssertTrue(screen.settled)
+        signals.set(snapshots: [blank])
+        var players = PlayerLog()
+        players.add(samples: [PlayerSample(ts: testClock(), player: 1, state: PlayerState(status: .paused, position: 0, rate: 0,
+                                                                                          muted: false, players: 1))])
+        signals.player = players
+        screen = try await live.screen()
+        XCTAssertTrue(screen.settled)
+    }
+
+    /// A still launch screen matches itself.
+    func testPressWaitsForTheFirstScreen() async throws {
+        for recorder in [nil, FakeRecorder(steps: 0)] {
+            let live = makeLive(recorder: recorder)
+            try await openHome(live)
+            signals.set(snapshots: [blank, blank, home])
+            let screen = try await live.press(.down)
+            XCTAssertTrue(screen.settled)
+            XCTAssertEqual(screen.texts.count, 2)
+            XCTAssertEqual(screen.recordedSteps, recorder.map { _ in 1 })
+            await live.close()?.value
+        }
+    }
+
+    func testPressOnABlankScreenEndsAtItsLimit() async throws {
+        let clock = Clock(), live = makeLive(pressLimit: 0.5, clock: clock)
+        try await openHome(live)
+        signals.set(snapshots: [blank])
+        let started = Date()
+        var screen = try await live.press(.down)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.5)
+        XCTAssertTrue(screen.answered)
+        XCTAssertFalse(screen.settled)
+        clock.value = 10
+        screen = try await live.press(.down)
+        XCTAssertTrue(screen.settled)
     }
 
     func testPressDuringRecordingWaitsForStep() async throws {
