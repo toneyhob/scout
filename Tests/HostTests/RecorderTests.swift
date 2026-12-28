@@ -379,9 +379,39 @@ final class RecorderTests: XCTestCase {
         let saved = try store.load(bundleId: bundle, id: test.id)
         XCTAssertEqual(saved.steps.map(\.screenshot), [true, true])
         XCTAssertEqual(saved.steps.map(\.screen), [true, true])
+        XCTAssertEqual(try settled(saved), [false, false])
         let s = await recorder.state
         XCTAssertNil(s)
         await recorder.finish()
+    }
+
+    private func settled(_ t: UITestCase) throws -> [Bool?] {
+        try t.steps.map { try store.stepScreen(bundleId: bundle, testId: t.id, stepId: $0.id).settled }
+    }
+
+    /// The last step's screen is settled already: a retake cut short must not take its place.
+    func testFinishKeepsASettledScreen() async throws {
+        try await finishAfterSettling(stopping: false)
+    }
+
+    /// The stop was retaking it.
+    func testFinishDuringAStopKeepsASettledScreen() async throws {
+        try await finishAfterSettling(stopping: true)
+    }
+
+    private func finishAfterSettling(stopping: Bool) async throws {
+        test.settings?.stepTimeout = 60
+        try store.save(test)
+        try await startRecording()
+        await recorder.press(udid: udid, key: .right, target: nil, ts: 1)
+        let isSettled = await recorder.waitForStep(after: 0, timeout: .seconds(5))
+        XCTAssertEqual(isSettled, true)
+        screens.inFlight = 1
+        let r = recorder!, stop = stopping ? Task { try await r.stop() } : nil
+        if stopping { try await Task.sleep(for: .milliseconds(100)) }
+        await recorder.finish()
+        _ = try await stop?.value
+        XCTAssertEqual(try settled(try store.load(bundleId: bundle, id: test.id)), [true])
     }
 
     /// The one who stopped it gets the test, and it is saved before SCOUT ends.

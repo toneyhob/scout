@@ -217,7 +217,7 @@ private extension ToolContext {
     func requests(of entries: [DataEntrySummary], _ t: SavedTest, limit: Int, more: String) async throws -> [String: String] {
         var all: [String: String] = [:]
         for e in entries {
-            let e = try await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self), url = Masking.url(e.url)
+            let e = try await scout.get(t.path(of: "data", e.id), as: RecordedEntry.self), url = Masking.url(e.url)
             let parts = [url.firstIndex(of: "?").map { String(url[$0...]) }, e.vars.map(Masking.body)].compactMap { $0 }
             let whole = parts.isEmpty ? "no query" : parts.map(oneLine).joined(separator: "  ")
             // It is one line, so what `shorten` says of the cut is the next.
@@ -228,7 +228,7 @@ private extension ToolContext {
 
     func answer(_ id: String, path: String?, of t: SavedTest) async throws -> String {
         let e: RecordedEntry
-        do { e = try await scout.get("\(t.path)/data/\(id)", as: RecordedEntry.self) } catch let e as MCPToolError {
+        do { e = try await scout.get(t.path(of: "data", id), as: RecordedEntry.self) } catch let e as MCPToolError {
             throw MCPToolError(message: "Answer \(id): \(e.message) — list_responses without `entry` shows the ones there are")
         }
         let body = Masking.body(e.body)
@@ -236,7 +236,7 @@ private extension ToolContext {
         let edited = e.edited ? ", edited" + (e.original.map { "; the recorded status was \($0.status)" } ?? "; the recorded answer wasn't kept") : ""
         let short = shorten(body)
         return oneLine("\(e.id), \(t.test.place(e.step)): \(e.method) \(Masking.url(e.url))\(e.op.map { " (\($0))" } ?? "")") + "\n"
-            + (e.vars.map { "Variables: \(shorten(Masking.body($0), limit: 2_000))\n" } ?? "")
+            + (e.vars.map { "Variables: \(shorten(oneLine(Masking.body($0)), limit: 2_000))\n" } ?? "")
             + "Status \(e.status)\(edited)\nBody:\(body.isEmpty ? " none" : "\n" + short)" + (short == body ? "" : "\n[`path` reads one part of it]")
     }
 
@@ -334,7 +334,7 @@ private extension ToolContext {
         var edits: [(entry: DataEntrySummary, edit: Edit)] = [], lines: [String] = []
         for e in entries {
             do {
-                let new = try change.apply(to: await scout.get("\(t.path)/data/\(e.id)", as: RecordedEntry.self))
+                let new = try change.apply(to: await scout.get(t.path(of: "data", e.id), as: RecordedEntry.self))
                 guard !new.differences.isEmpty else {
                     lines.append("\(t.test.label(e)): already like this")
                     continue
@@ -349,7 +349,7 @@ private extension ToolContext {
         }
         let notMocked = isMocked ? "" : " \(endpoint.name) is still not mocked."
         for (i, (entry, edit)) in edits.enumerated() {
-            do { _ = try await scout.data("PUT", "\(t.path)/data/\(entry.id)", body: try JSONEncoder().encode(edit)) } catch {
+            do { _ = try await scout.data("PUT", t.path(of: "data", entry.id), body: try JSONEncoder().encode(edit)) } catch {
                 let reason = refused(error).text
                 func labels(_ part: ArraySlice<(entry: DataEntrySummary, edit: Edit)>) -> String {
                     part.isEmpty ? "none" : part.map { t.test.label($0.entry) }.joined(separator: ", ")
@@ -374,7 +374,7 @@ private extension ToolContext {
         var restored: [String] = [], left: [String] = []
         for (i, e) in entries.enumerated() {
             do {
-                _ = try await scout.data("POST", "\(t.path)/data/\(e.id)/restore")
+                _ = try await scout.data("POST", t.path(of: "data", e.id) + "/restore")
                 restored.append(t.test.label(e))
             } catch let error as MCPToolError {
                 left.append("\(t.test.label(e)): \(refused(error).text)")
@@ -407,7 +407,7 @@ private extension ToolContext {
             This deletes the answer \(what), status \(e.status), for good.\(original)\(request)
             \(playing(t, without: e, of: endpoint, in: all))
             """, code: try? args.string("code")) { return ask }
-        do { _ = try await scout.data("DELETE", "\(t.path)/data/\(id)") } catch { throw refused(error) }
+        do { _ = try await scout.data("DELETE", t.path(of: "data", id)) } catch { throw refused(error) }
         return "Deleted the answer \(what)."
     }
 

@@ -64,7 +64,7 @@ enum JSONPath {
             // The names under a masked one, or with a secret in them, stay hidden here too.
             var has: String {
                 if hidden { return "its fields are masked" }
-                return parts.isEmpty ? "it is empty" : "it has: " + parts.map { Masking.body($0.key) }.joined(separator: ", ")
+                return parts.isEmpty ? "it is empty" : "it has: " + parts.map { oneLine(Masking.body($0.key)) }.joined(separator: ", ")
             }
             switch step {
             case .key(let key):

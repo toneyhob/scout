@@ -263,16 +263,15 @@ final class MCPDeviceToolTests: XCTestCase {
         assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "still opening", "get_screen")
         let presses = await asked("POST /api/live/press").count
         XCTAssertEqual(presses, 0)
-        for refused in [LiveError.starting, .notOpen] {
-            await script.set("POST /api/live/press", [.no(.conflict, refused.message)])
-            assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "still opening", "get_screen")
-        }
         assert(try await text("get_screen"), has: "Still opening")
         // It goes on without a call that waits for it, and get_screen tells how it ended.
         await setScreens(screen())
         context.limit = .seconds(4)
         assert(try await text("get_screen"), has: "Opened com.example.app", #"> "Live""#)
         assert(try await text("get_screen"), hasNot: "Opened")
+        // Now the page opens an app, which only the route knows.
+        await script.set("POST /api/live/press", [.no(.conflict, LiveError.starting.message)])
+        assert(try await refusal("press", ["steps": [["key": "up"]]]), has: "still opening the app", "get_screen")
     }
 
     /// It was read as still starting, and the app opened before the stop was answered.
@@ -472,14 +471,18 @@ final class MCPDeviceToolTests: XCTestCase {
         assert(try await text("list_apps"), has: "com.example.app, Exam ple 1.2")
         var bad = row(9, "https://api.example.com/a\u{2029}b", error: "No\nanswer")
         bad.op = "Home\r\nPage"
+        bad.method = "GE\nT"
         await script.set("GET /api/net", [.json(LogPage(items: [bad], more: false))])
-        assert(try await text("list_requests"), has: "/a b  (Home Page)", "failed: No answer")
+        assert(try await text("list_requests"), has: "GE T 200", "/a b  (Home Page)", "failed: No answer")
         let event = AnaEvent(id: 5, udid: "TV-1", bundleId: Self.app, ts: 0, kind: "event", name: "a\nb", params: nil, source: "hook")
         await script.set("GET /api/analytics", [.json(LogPage(items: [event], more: false))])
         assert(try await text("list_events"), has: "  a b  ")
         await setStorage()
         await script.set("GET /api/prefs", [.json(Items(items: [PrefEntry(key: "a\nb", type: .string, value: "1\n2", editable: true)]))])
         assert(try await text("read_storage", ["app": Self.app]), has: "a b (string): 1 2")
+        // A whole value keeps its lines, below one that says so.
+        let whole = try await text("read_storage", ["app": Self.app, "key": "a\nb"])
+        XCTAssertEqual(whole, "a b (string)\nValue:\n1\n2")
         assert(try await text("write_storage", ["app": Self.app, "set": ["a\nb": "3\n4"]]), has: "Change `a b` from 1 2 to 3 4")
     }
 
@@ -514,6 +517,9 @@ final class MCPDeviceToolTests: XCTestCase {
         assert(try await refusal("press", ["steps": [["key": "select", "if_focus": "Sport"]]]), has: "Nothing was pressed")
         let presses = await asked("POST /api/live/press").count
         XCTAssertEqual(presses, 1)
+        // As the screen shows it, in quotes.
+        assert(try await text("press", ["steps": [["key": "select", "if_focus": "\"Live\""]]]), has: "Pressed once")
+        assert(try await refusal("press", ["steps": [["key": "select", "if_focus": "\"Sport\""]]]), has: "Nothing was pressed")
     }
 
     func testPressStopsWhenUnsettledOrLost() async throws {
@@ -752,7 +758,7 @@ final class MCPDeviceToolTests: XCTestCase {
         assert(text, has: "accessToken (string): [masked]", "volume (integer): 5", #""name":"Ann""#, "12 bytes", "group.example · shared.plist")
         assert(text, hasNot: "s3cret")
         let one = try await self.text("read_storage", ["app": Self.app, "key": "accessToken"])
-        XCTAssertEqual(one, "accessToken (string): [masked]")
+        XCTAssertEqual(one, "accessToken (string)\nValue:\n[masked]")
         assert(try await refusal("read_storage", ["app": Self.app, "key": "nope"]), has: "volume")
         assert(try await refusal("read_storage", ["app": Self.app, "file": "nope"]), has: "shared.plist")
         _ = try await self.text("read_storage", ["app": Self.app, "file": "group.example · shared.plist"])

@@ -126,12 +126,14 @@ private struct Candidate: Equatable {
         return ([focus].compactMap { $0 } + s.texts).map { Candidate(text: $0.text, target: $0.element, focused: $0.focused) }
     }
 
-    /// The one with this identifier, else with this text. Several are told apart as `text #2`. Nil when there is none.
+    /// The one with this identifier, else with this text, also in the quotes of the lists. Several are told apart as
+    /// `text #2`. Nil when there is none.
     static func pick(_ wanted: String, from all: [Candidate]) throws -> Candidate? {
         func matching(_ s: String) -> [Candidate] {
-            let byId = all.filter { $0.target.identifier == s }
+            let byId = all.filter { $0.target.identifier == s }, byText = all.filter { $0.text == s || oneLine($0.text) == s }
+            if byId.isEmpty, byText.isEmpty, let s = unquoted(s) { return matching(s) }
             // The same element twice in a row of the snapshot is one for a person.
-            return (byId.isEmpty ? all.filter { $0.text == s || oneLine($0.text) == s } : byId).reduce(into: []) { found, c in
+            return (byId.isEmpty ? byText : byId).reduce(into: []) { found, c in
                 if !found.contains(where: { $0.text == c.text && $0.target == c.target }) { found.append(c) }
             }
         }

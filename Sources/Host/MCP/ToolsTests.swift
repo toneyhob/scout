@@ -158,6 +158,13 @@ struct SavedTest {
     var json: [String: Any]
 
     var path: String { "/api/tests/\(test.bundleId)/\(test.id)" }
+
+    /// The path of one of its runs or answers. An id with a slash would lead elsewhere, so it is refused in SCOUT's words.
+    func path(of what: String, _ id: String) throws -> String {
+        guard !id.contains("/") else { throw MCPToolError(message: "Invalid id") }
+        return "\(path)/\(what)/\(id)"
+    }
+
     var title: String { "“\(oneLine(test.name))” (\(test.id))" }
     /// The same text for the same test, for a confirmation.
     var state: String { canonical(json) }
@@ -264,6 +271,11 @@ func refuseMasked(_ given: [String]) throws {
     guard !given.contains(where: { $0.contains(Masking.mark) }) else {
         throw MCPToolError(message: "\(Masking.mark) stands for a hidden value and can't be saved — ask the person for the real one")
     }
+}
+
+/// `s` without one pair of quotes around it, as texts of the screen are printed. Nil when it has none.
+func unquoted(_ s: String) -> String? {
+    s.count > 2 && s.hasPrefix("\"") && s.hasSuffix("\"") ? String(s.dropFirst().dropLast()) : nil
 }
 
 func stepName(_ n: Int) -> String { n == 0 ? "the opening screen" : "step \(n)" }

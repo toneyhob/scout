@@ -227,6 +227,8 @@ final class MCPRunToolTests: XCTestCase {
         assert(try await text("list_responses", of(test, ["entry": "d-00000001", "path": "title"])), has: #""Hello""#)
         assert(try await text("list_responses", of(test, ["entry": "d-00000001", "path": "access_token"])), hasNot: "s3cret")
         assert(try await refusal("list_responses", of(test, ["entry": "d-0000000f"])), has: "d-0000000f", "list_responses")
+        // No route has such a path.
+        assert(try await refusal("list_responses", of(test, ["entry": "d-1/x"])), has: "Answer d-1/x: Invalid id", "list_responses")
         assert(try await refusal("list_responses", of(test, ["path": "title"])), has: "`entry`")
         // The answer behind an edit is a body too.
         _ = try await text("mock_response", mock(test, "change", ["body": #"{"title":"New"}"#, "status": 500]))
@@ -368,17 +370,20 @@ final class MCPRunToolTests: XCTestCase {
         ]
         for i in [6, 7] {
             data.entries[i].op = "Row"
-            data.entries[i].vars = #"{"id":\#(i),"token":"abc"}"#
+            data.entries[i].vars = "{\"id\":\(i),\n\"token\":\"abc\"}"
         }
         try store.saveData(data, bundleId: Self.app, testId: test.id)
         return test
     }
 
     func testListTellsAnswersOfOneStepApart() async throws {
-        let list = try await text("list_responses", of(try saveTwins()))
+        let test = try saveTwins(), list = try await text("list_responses", of(test))
         assert(list, has: "d-00000005  step 2  200  7 bytes  ?category=a&token=[masked]", "d-00000006  step 2  200  7 bytes  ?category=b",
-               #"{"id":6,"token":"[masked]"}"#, #"{"id":7,"#)
+               #"{"id":6, "token":"[masked]"}"#, #"{"id":7,"#)
         assert(list, hasNot: "abc")
+        let one = try await text("list_responses", of(test, ["entry": "d-00000007"]))
+        assert(one, has: "Variables: {")
+        XCTAssertFalse(one.contains(",\n\"token\""), one)
     }
 
     func testLongRequestsAreCut() async throws {
@@ -870,6 +875,14 @@ final class MCPRunToolTests: XCTestCase {
         let failed = try await refusal("get_run", ["test": "Home"])
         assert(failed, has: "disk trouble")
         assert(failed, hasNot: "has no run")
+    }
+
+    func testUnknownRunIsTold() async throws {
+        let test = try saveTest()
+        // SCOUT finds no such run, reads no such id, has no route for such a path.
+        for id in ["r-0000000f", "latest", "r-1/x"] {
+            assert(try await refusal("get_run", of(test, ["run": id])), has: "has no run \(id): ", "get_run without `run`")
+        }
     }
 
     /// `n` steps whose screens differ in ten places each; the last one failed.

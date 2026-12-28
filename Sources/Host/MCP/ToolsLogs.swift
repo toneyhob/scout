@@ -119,7 +119,7 @@ private func list(_ items: [(id: Int, text: String)], more: Bool, _ what: String
 
 private func line(_ r: Row, hasApp: Bool, whole: Bool = false) -> String {
     let url = oneLine(Masking.url(r.url ?? ""))
-    var parts = ["#\(r.id)", clock(r.ts), "\(r.method ?? "GET") \(r.status.map(String.init) ?? "no answer")"]
+    var parts = ["#\(r.id)", clock(r.ts), "\(oneLine(r.method ?? "GET")) \(r.status.map(String.init) ?? "no answer")"]
     if let ms = r.durationMs { parts.append("\(ms) ms") }
     parts.append(whole ? shorten(url) : url.count <= 300 ? url : url.prefix(300) + "…")
     if let op = r.op { parts.append("(\(oneLine(op)))") }
@@ -186,7 +186,7 @@ private struct Body {
 
     /// Why there is no text to show, if there is none.
     private var missing: String? {
-        let what = "\(type ?? "unknown type"), \(size ?? text?.utf8.count ?? 0) bytes"
+        let what = "\(oneLine(type ?? "unknown type")), \(size ?? text?.utf8.count ?? 0) bytes"
         guard let text, !text.isEmpty else {
             return size ?? 0 > 0 ? "not kept (\(what)). SCOUT keeps JSON bodies, and those of old requests go first." : "none"
         }
@@ -312,7 +312,7 @@ private extension ToolContext {
                 throw MCPToolError(message: shorten("\(s.file.label) has no key “\(key)”; it has: "
                     + s.entries.map(\.maskedKey).joined(separator: ", "), limit: 2000))
             }
-            return shorten("\(entry.name): \(entry.maskedValue)")
+            return "\(entry.name)\nValue:\n" + shorten(entry.maskedValue)
         }
         let title = "\(s.file.label) of \(s.app) on \(s.sim.label)"
         return shorten((s.others.isEmpty ? "" : "Other files, for `file`: \(s.others.map(\.label).joined(separator: ", "))\n\n")

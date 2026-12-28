@@ -461,9 +461,9 @@ private extension ToolContext {
         var id = id
         if id == nil { id = try await runs(of: t.test.bundleId, t.test.id).first { $0.status != .running }?.id }
         guard let id else { throw notPlayed(t) }
-        do { return try await scout.get("\(t.path)/runs/\(id)", as: TestRun.self) } catch let e as MCPToolError {
-            // The Host says this of a run too.
-            guard e.message == "Couldn't find this test" else { throw e }
+        do { return try await scout.get(t.path(of: "runs", id), as: TestRun.self) } catch let e as MCPToolError {
+            // The Host says the first of a run too.
+            guard ["Couldn't find this test", "Invalid id"].contains(e.message) else { throw e }
             throw MCPToolError(message: "\(t.title) has no run \(id): SCOUT keeps the last \(TestStore.maxRuns) — get_run without `run` shows the newest")
         }
     }

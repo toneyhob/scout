@@ -333,6 +333,16 @@ final class MCPTestToolTests: XCTestCase {
         XCTAssertEqual(try load(test).steps[0].checks.last?.element?.frame.x, 400)
     }
 
+    /// Lists show a text in quotes, so it can come back with them.
+    func testElementInQuotes() async throws {
+        let test = try saveTest(), input: [String: Any] = ["step": 1, "kind": "visible"]
+        for given in ["\"Live\"", "\"More\" #2"] {
+            assert(try await text("add_check", of(test, input).merging(["element": given]) { $1 }), has: "It holds")
+        }
+        XCTAssertEqual(try load(test).steps[0].checks.last?.element?.frame.x, 400)
+        assert(try await refusal("add_check", of(test, input).merging(["element": "\"More\""]) { $1 }), has: "2 elements", "#2")
+    }
+
     private func element(_ text: String, id: String? = nil, focused: Bool = false) -> ScreenElement {
         ScreenElement(text: text, identifier: id, kind: "button", focused: focused,
                       element: StepTarget(identifier: id, label: text, frame: Rect(x: 0, y: 0, w: 10, h: 10)))

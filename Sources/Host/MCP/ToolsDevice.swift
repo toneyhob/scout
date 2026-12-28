@@ -508,9 +508,10 @@ extension ToolContext {
                 }
                 let s = screen!, focus = s.focus
                 guard s.answered else { throw MCPToolError(message: stopped(lost(s))) }
-                guard [focus?.text, focus?.value, focus?.identifier].contains(where: {
-                    $0?.range(of: wanted, options: .caseInsensitive) != nil
-                }) else {
+                func isOn(_ wanted: String) -> Bool {
+                    [focus?.text, focus?.value, focus?.identifier].contains { $0?.range(of: wanted, options: .caseInsensitive) != nil }
+                }
+                guard isOn(wanted) || unquoted(wanted).map(isOn) == true else {
                     let place = focus.map { "on “\(oneLine($0.text.isEmpty ? $0.identifier ?? "" : $0.text))”" } ?? "nowhere"
                     throw MCPToolError(message: stopped("focus is \(place), not on “\(wanted)”.", s))
                 }

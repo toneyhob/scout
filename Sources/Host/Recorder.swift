@@ -123,7 +123,7 @@ actor Recorder {
     private var windowed: Set<String> = []
     private var screenTasks: [Task<Void, Never>] = []
     private var stopping = false
-    /// SCOUT is about to end: captures keep the frame they have.
+    /// SCOUT is about to end: a first capture keeps the frame it has, and no screenshot is retaken.
     private var finishing = false
     /// Stop has closed the last step's window: a later press is after the recording, and so is the screen, so no
     /// settle timer or capture starts. Reset by the next session.
@@ -530,6 +530,7 @@ actor Recorder {
     @discardableResult
     private func startCapture(stepId: String, again: Bool = false) -> Task<Void, Never>? {
         if let inFlight = captures[stepId] { return inFlight }
+        let again = again && !finishing
         guard !stepsClosed, let s = state, let step = s.steps.first(where: { $0.id == stepId }), again || !step.screenshot else { return nil }
         // The settle clock is the wall clock, not the injected `now`: a fixed test clock would never
         // reach the deadline. `now` only stamps the launch window.
@@ -621,8 +622,9 @@ actor Recorder {
             if session != mine || !current(self) { snapshot = nil } else { postFrame = true }
         }
         if !postFrame { snapshot = fallback }
-        // A retake without a snapshot would only swap the screenshot; keep the first capture.
-        guard session == mine, !again || snapshot != nil else {
+        // A retake without a snapshot would only swap the screenshot, and one that `finish` cut short would swap it for
+        // a frame that did not settle; keep the first capture.
+        guard session == mine, !again || (snapshot != nil && !finishing) else {
             discard()
             return
         }

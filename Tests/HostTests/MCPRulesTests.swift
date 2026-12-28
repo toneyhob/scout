@@ -394,6 +394,7 @@ final class MCPRulesTests: XCTestCase {
         XCTAssertEqual(message { try JSONPath.set(body, "data.items[2]", to: .null) }, "`data.items` has 2 items, so there is no [2]")
         XCTAssertEqual(message { try JSONPath.get(body, "data.items.title") }, "`data.items` is a list, so it has no `title`; use [0] to [1]")
         XCTAssertEqual(message { try JSONPath.get(body, "data[0]") }, "`data` isn't a list; it has: items, a")
+        XCTAssertEqual(message { try JSONPath.get(#"{"a\nb":1,"c\u2028d":2}"#, "x") }, "the body has no `x`; it has: a b, c d")
         XCTAssertEqual(message { try JSONPath.get(body, "id.x") }, "`id` is a single value, so it has no `x`")
         XCTAssertEqual(message { try JSONPath.get(#"{"a":1"#, "a") }, "the body isn't valid JSON, so a path can't be used")
         for path in ["", "a..b", "a.", ".a", "a[", "a[x]", "a[-1]", "a[0]b", "a[99999999999999999999]"] {
