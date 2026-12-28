@@ -5,7 +5,7 @@ one in `tools/list` that never did fails the script. Started by player-sample.sh
 usage: mcp-e2e.py <udid> <port of that SCOUT> <its --test-root> <folder with the clip> <the scout program> <the sample app>
                   [part]...
 
-The parts, each of which can run alone: start app logs answers entries background debug checks story again edit runs
+The parts, each of which can run alone: start app logs answers entries background debug checks story again edit runs closed
 """
 import base64
 import functools
@@ -33,6 +33,7 @@ WORK = os.path.dirname(ROOT) + "/mcp"  # what the clients write, and their home 
 HOME = WORK + "/home"
 MODERN, LEGACY = "2026-07-28", ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 META = "io.modelcontextprotocol/"
+DRIVER = "com.scout.driver"
 ANSWERS_WITHIN = 50  # a tool answers after 45 s, done or not
 # The checks part tries each; it compares them with what add_check offers.
 KINDS = {"textIs", "textContains", "visible", "focusIs", "apiCalled", "noApiErrors", "eventSent", "apiMatchesRecording",
@@ -302,10 +303,10 @@ def player():
 
 # MARK: The tools as a client uses them
 
-def opened(answer):
+def opened(answer, on=None):
     """The end of an opening that took longer than one call may."""
     while not answer.failed and "Still opening" in answer.text:
-        answer = call("get_screen")
+        answer = call("get_screen", on)
     return answer
 
 
@@ -523,19 +524,22 @@ def app_part():
     check("protocol: a long call tells of its progress", len(progress) > 0, main.notes)
     answer = call("list_apps", simulator=UDID)
     check("list_apps: with the app now", APP + ", " in answer.text.split("Builds on this Mac")[0], answer.text[:300], "list_apps")
+    installed = simctl("listapps", UDID).stdout.decode()
+    check("list_apps: without SCOUT's driver, which is installed too", DRIVER in installed and DRIVER not in answer.text, answer)
 
     feed()
     first = open_app()
     second = call("get_screen")
-    check("open_app: its answer has the app's texts", "> Again" in first.text and Web.text in first.text, first, "open_app")
-    check("open_app: so has the first get_screen after it", "> Again" in second.text and Web.text in second.text, second)
+    check("open_app: its answer has the app's texts", '> "Again"' in first.text and Web.text in first.text, first, "open_app")
+    check("open_app: so has the first get_screen after it", '> "Again"' in second.text and Web.text in second.text, second)
     Web.text = "Hello again"
     asked = len(Web.asked)
     screen = press("right", "left", "select")
-    check("press: focus moves, and select reaches the app", "> Again" in screen.text and "Hello again" in screen.text and
+    check("press: focus moves, and select reaches the app", '> "Again"' in screen.text and "Hello again" in screen.text and
           len(Web.asked) == asked + 1, (len(Web.asked) - asked, screen), "press")
-    check("get_screen: the new text", "Hello again (message)" in call("get_screen").text, screen, "get_screen")
-    screen = call("press", steps=[{"key": "right", "times": 1, "if_focus": "again"}, {"key": "select", "if_focus": "again"}])
+    check("get_screen: the new text", '"Hello again" (message)' in call("get_screen").text, screen, "get_screen")
+    # A text may come back in the quotes that the answers put around it.
+    screen = call("press", steps=[{"key": "right", "times": 1, "if_focus": '"Again"'}, {"key": "select", "if_focus": "again"}])
     refused("press when focus is elsewhere", screen, "1 of 2", "Play")
     check("press: nothing was pressed after that", len(Web.asked) == asked + 1, len(Web.asked) - asked)
     refused("press of a wrong key", press("enter"), "playPause")
@@ -597,7 +601,7 @@ def logs():
     check("read_storage: the app's values, the secret masked", "screen (string): feed" in answer.text and
           "authToken (string): [masked]" in answer.text, answer)
     answer = call("read_storage", key="api", **of_app)
-    check("read_storage: one value", SERVER in answer.text and "screen" not in answer.text, answer, "read_storage")
+    check("read_storage: one value", "Value:\n" + SERVER in answer.text and "screen" not in answer.text, answer, "read_storage")
     refused("write_storage of the mask", call("write_storage", set={"authToken": "[masked]"}, **of_app), "[masked]")
     refused("write_storage of an unknown key", call("write_storage", set={"nothing": "1"}, **of_app), "nothing", "read_storage")
     ask_first("write_storage", stored, lambda: stored()["screen"] == "none" and "old" not in stored() and
@@ -632,10 +636,13 @@ def answers_part():
     check("mock_response: only the text of that step changed, and the secret behind the mask is as it was", not answer.failed and
           json.loads(now[0]["body"]) == {**json.loads(recorded[0]["body"]), "text": "From the test"} and
           SECRET + "-json" in now[0]["body"] and now[1] == recorded[1], (answer, now))
+    answer = change(set=json.dumps({"text": "Sent as a string"}), step=0)
+    check("mock_response: takes `set` as a string that holds an object", not answer.failed and
+          json.loads(bodies(test)[0]["body"])["text"] == "Sent as a string", answer)
     feed()
     asked = len(Web.asked)
     screen = open_app(test=test)
-    check("mock_response: the app shows the new text, without asking the server", "From the test" in screen.text and
+    check("mock_response: the app shows the new text, without asking the server", "Sent as a string" in screen.text and
           len(Web.asked) == asked, (len(Web.asked) - asked, screen), "mock_response")
     answer = call("mock_response", endpoint="/message", action="restore", **of_test)
     now = bodies(test)
@@ -710,16 +717,16 @@ def entries_part():
     asked = len(Web.asked)
     open_app(test=test)
     screen = press("select")
-    check("mock_response with an entry: the app shows the changed answer and the unchanged one", "The first part (message)" in screen.text and
-          "Changed second (next)" in screen.text and len(Web.asked) == asked, (asked_since(asked), screen))
+    check("mock_response with an entry: the app shows the changed answer and the unchanged one", '"The first part" (message)' in screen.text and
+          '"Changed second" (next)' in screen.text and len(Web.asked) == asked, (asked_since(asked), screen))
     change(entry=first, set={"text": "Changed first"})
     answer = call("mock_response", endpoint="/message", action="restore", entry=second, **of_test)
     check("mock_response: restore of an entry leaves the other edited", not answer.failed and
           {k: v["edited"] for k, v in now().items() if v["edited"]} == {first: True}, (answer, now()))
     open_app(test=test)
     screen = press("select")
-    check("mock_response: the app shows the restored answer, and the other as changed", "Changed first (message)" in screen.text and
-          "The second part (next)" in screen.text and len(Web.asked) == asked, (asked_since(asked), screen))
+    check("mock_response: the app shows the restored answer, and the other as changed", '"Changed first" (message)' in screen.text and
+          '"The second part" (next)' in screen.text and len(Web.asked) == asked, (asked_since(asked), screen))
 
     # Deleting: /message and /extra are mocked, and /extra has one answer.
     test = copy(extra_test(), "To delete from")
@@ -731,7 +738,7 @@ def entries_part():
     feed()
     asked = len(Web.asked)
     screen = open_app(test=test)
-    check("delete_response, before it: the app gets the answer without the server", "Edited extra (next)" in screen.text and
+    check("delete_response, before it: the app gets the answer without the server", '"Edited extra" (next)' in screen.text and
           len(Web.asked) == asked, (asked_since(asked), screen))
     refused("delete_response of an unknown answer", call("delete_response", entry="d-00000000", **of_test), "d-00000000", "list_responses")
     first = call("delete_response", entry=extra, **of_test)
@@ -749,7 +756,7 @@ def entries_part():
     Web.next_text = "Extra from the server"
     asked = len(Web.asked)
     screen = open_app(test=test)
-    check("delete_response: the app asks the server for it again, and only for it", "Extra from the server (next)" in screen.text and
+    check("delete_response: the app asks the server for it again, and only for it", '"Extra from the server" (next)' in screen.text and
           asked_since(asked) == ["/extra"], (asked_since(asked), screen))
 
     test = copy(feed_test(), "Without answers")
@@ -803,7 +810,6 @@ def background_part():
     judge("background, automatic again", test, [], [id])
     refused("edit_test with background of an unknown endpoint", call("edit_test", settings={"background": {"/nowhere": True}}, **of_test),
             "/nowhere", "/extra")
-    Web.next = None
 
 
 def debug():
@@ -852,7 +858,7 @@ def checks():
     refused("add_check to an unknown step", call("add_check", test=good, app=APP, step=9, kind="noApiErrors"), "1 to 2")
     check("add_check: none of these was added", not any(s["checks"] for s in saved(good)["steps"]), saved(good)["steps"])
     right = [add(good, 1, "textIs", element="message", text=text),
-             add(good, 1, "textContains", element="message", text=text[1:-1]),
+             add(good, 1, "textContains", element='"%s"' % text, text=text[1:-1]),  # in quotes, as the lists show it
              add(good, 1, "visible", element="message"),
              add(good, 1, "focusIs", element="again"),
              add(good, 1, "apiCalled", api="/message"),
@@ -917,19 +923,23 @@ def checks():
 
 
 def story():
-    """What QA asks for: a new test by presses, its API answers 500, and the app must say so."""
+    """What QA asks for: a new test by presses, the API of its step answers 500, and the app must say so."""
     Web.text = "All is well"
     feed()
     test = record("Story", "select")
     of_test = {"test": test, "app": APP}
-    answer = call("mock_response", endpoint="/message", action="change", status=500, **of_test)
-    check("story: both answers are 500 now", not answer.failed and [e["status"] for e in bodies(test).values()] == [500, 500], answer)
-    screen = open_app(test=test)
-    check("story: the app shows the error", "Error 500" in screen.text, screen)
-    id = add(test, 1, "textIs", element="message", text="Error 500")
     asked = len(Web.asked)
+    answer = call("mock_response", endpoint="/message", action="change", status=500, step=1, **of_test)
+    check("story: the answer of step 1 is 500 now", not answer.failed and [bodies(test)[i]["status"] for i in [0, 1]] == [200, 500], answer)
+    says_so = {"test": test, "step": 1, "kind": "textIs", "element": "Error 500", "text": "Error 500"}
+    refused("add_check for a text of the mocked screen, before the app shows it", call("add_check", app=APP, **says_so),
+            "All is well", "open_app with `test`", "press to the step")
+    screen, after = open_app(test=test), press("select")
+    check("story: the app shows the error once step 1 is pressed", "All is well" in screen.text and "Error 500" not in screen.text and
+          "Error 500" in after.text, (screen, after))
+    id = add(**says_so)
     answer = play(test)
-    check("story: the test passes, without the server", runs(test)[-1]["status"] == "passed" and len(Web.asked) == asked, answer)
+    check("story: the test passes", runs(test)[-1]["status"] == "passed", answer)
     judge("story", test, [id], [])
 
     def report(name, *words, **inputs):
@@ -939,11 +949,12 @@ def story():
         files.extend(path and [path[0]] or [])
         check("report, %s: its file holds the run" % name, not made.failed and all(w in page for w in words), made, "make_report")
     report("passed", "Story", "Error 500")
-    call("mock_response", endpoint="/message", action="real", **of_test)
+    call("mock_response", endpoint="/message", action="restore", **of_test)
     answer = play(test)
-    check("story: without the error it fails, and says what was expected and found", runs(test)[-1]["status"] == "failed" and
+    check("story: with the recorded answer it fails, and says what was expected and found", runs(test)[-1]["status"] == "failed" and
           'expected "Error 500"' in answer.text and 'found "All is well"' in answer.text, answer)
-    judge("story, real API", test, [], [id])
+    judge("story, restored", test, [], [id])
+    check("story: none of this asked the server", len(Web.asked) == asked, asked_since(asked))
     report("failed", "Story, failed", "Error 500", "All is well", test=test, runs=[runs(test)[-1]["id"]], title="Story, failed")
     answer = call("get_run", test=test, run=runs(test)[0]["id"], app=APP)
     check("get_run: an older run by its id", "passed" in answer.text and runs(test)[0]["id"] in answer.text, answer, "get_run")
@@ -1010,6 +1021,9 @@ def edit():
     now = saved(test)
     check("edit_test: the name and the settings", not answer.failed and now["name"] == "Edited" and
           now["settings"]["stepTimeout"] == 12 and now["settings"]["waitIgnore"] == ["/slow"], (answer, now))
+    answer = call("edit_test", settings=json.dumps({"stepTimeout": 13}), **of_test)
+    check("edit_test: takes `settings` as a string that holds an object", not answer.failed and
+          saved(test)["settings"] == {**now["settings"], "stepTimeout": 13}, answer)
     refused("edit_test with the mask", call("edit_test", name="[masked]", **of_test), "[masked]")
     refused("edit_test with a wrong setting", call("edit_test", settings={"speed": 1}, **of_test), "speed", "stepTimeout")
     answer = call("set_video", video="url", url="https://example.com/video/master.m3u8", fail_status=404, fail_loads=2, **of_test)
@@ -1018,7 +1032,8 @@ def edit():
 
     file = WORK + "/edited.scout"
     answer = call("export_test", file=file, **of_test)
-    check("export_test: a file", not answer.failed and os.path.getsize(file) > 1000, answer)
+    check("export_test: a file, and that it isn't masked", not answer.failed and os.path.getsize(file) > 1000 and
+          "not masked" in answer.text, answer)
     refused("export_test over a file", call("export_test", file=file, **of_test), "already exists")
     exported = saved(test)
     ask_first("edit_test", lambda: saved(test), lambda: [s["id"] for s in saved(test)["steps"]] == [exported["steps"][1]["id"]],
@@ -1094,11 +1109,43 @@ def runs_part():
               "played no test" in answer.text and len(runs(test)) == numbers[0], (seen, answer))
 
 
+def closed():
+    """The client quits while it records, with a SCOUT that it started itself."""
+    feed()
+    call("close_app", app=APP, simulator=UDID)
+    port = free_port()
+    mine = "run --no-open --port %d --exit-with-stdin" % port
+    first = Client(port)
+    first.initialize()
+    began = opened(call("start_recording", first, name="Left open", app=APP, simulator=UDID), first)
+    test = test_id(began)
+    screen = press("select", "right", on=first)
+    path = "tests/%s/%s" % (APP, test)
+    check("closed while recording: nothing is saved before", "Recording: 2 steps" in screen.text and
+          api(path, port=port)["steps"] == [], (began, screen))
+    ended = first.close(60)
+    left = wait_for(lambda: pids(mine) + pids("xcodebuild", HOME), lambda p: not p, 60)
+    check("closed while recording: the command, its SCOUT and the remote end", ended and not left, (ended, left))
+    second = Client(port)
+    second.initialize()
+    listed, whole = call("list_tests", second, app=APP), call("get_test", second, test=test, app=APP)
+    steps = api(path, port=port)["steps"]
+    check("closed while recording: the next client finds the test with its steps", "Left open" in listed.text and
+          [s["action"]["press"] for s in steps] == ["select", "right"] and "1. select" in whole.text and "2. right" in whole.text,
+          (listed, whole))
+    # press answers once the screen has settled, so both were.
+    settled = [api("%s/steps/%s/screen" % (path, s["id"]), port=port).get("settled") for s in steps]
+    check("closed while recording: their screens are kept as settled ones", settled == [True, True], settled)
+    second.close()
+    left = wait_for(lambda: pids(mine), lambda p: not p, 15)
+    check("closed while recording: nothing is left of the next one", not left, left)
+
+
 # MARK: Playing the parts
 
 PARTS = {"start": start, "app": app_part, "logs": logs, "answers": answers_part, "entries": entries_part,
          "background": background_part, "debug": debug, "checks": checks, "story": story, "again": again,
-         "edit": edit, "runs": runs_part}
+         "edit": edit, "runs": runs_part, "closed": closed}
 wanted = sys.argv[7:] or list(PARTS)
 if not set(wanted) <= set(PARTS):
     sys.exit("The parts are: " + " ".join(PARTS))
@@ -1112,6 +1159,7 @@ print("%d tools" % len(names))
 for part in wanted:
     began = time.time()
     print("-- " + part)
+    Web.next = None
     try:
         PARTS[part]()
     except Exception:
@@ -1142,8 +1190,10 @@ def leak(text):
 
 
 leaks = ["%s %s: %s" % (tool, inputs, leak(a.text)) for tool, inputs, a in answers if leak(a.text)]
-# The .scout file is left out: it is a copy of the test for another SCOUT, which answers the app from it.
-written = [os.path.join(folder, f) for folder, _, all in os.walk(WORK) for f in all if not f.endswith(".scout")]
+# Left out are the .scout file, a copy of the test for another SCOUT, and the tests of the SCOUT that `closed` starts: both
+# hold the answers as they were, because the app gets them.
+written = [os.path.join(folder, f) for folder, _, all in os.walk(WORK) for f in all
+           if not f.endswith(".scout") and not folder.startswith(HOME + "/Library/Application Support/SCOUT/tests/")]
 written += [f for f in files if os.path.exists(f)] + [os.path.dirname(ROOT) + "/host.log"]
 leaks += ["%s: %s" % (f, leak(text)) for f in written for text in [open(f, errors="replace").read()] if leak(text)]
 sent = {part for path, header in Web.asked for part in ["-query", "-header"] if SECRET + part in path + (header or "")}
