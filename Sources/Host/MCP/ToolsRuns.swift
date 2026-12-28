@@ -104,12 +104,14 @@ extension MCPTool {
             },
             MCPTool(name: "make_report", title: "Make a report", group: group, description: """
                 Writes a report of runs for QA, one HTML file with results, screens and API calls, and answers its path to give to the \
-                person. Without inputs it is about the tests played last with run_tests.
+                person; `folder` saves it where the person wants it. Without inputs it is about the tests played last with run_tests.
                 """, input: [
                     MCPField(name: "runs", type: .strings, description: "Ids of runs of one app, from get_run. The tests played last if left out."),
                     MCPField(name: "test", type: .string, description: "Id or exact name of a test: its `runs`, or its newest run without them."),
                     MCPField(name: "title", type: .string, description: "The title. The test's or the app's name if left out."),
-                    MCPField(name: "language", type: .oneOf(["en", "th"]), description: "Of the report. en if left out."), app,
+                    MCPField(name: "language", type: .oneOf(["en", "th"]), description: "Of the report. en if left out."),
+                    MCPField(name: "folder", type: .string,
+                             description: "Full path of a folder to also save the report in. SCOUT's own folder only, if left out."), app,
                 ]) { args, _ in
                 MCPResult(text: try await c.makeReport(args))
             },
@@ -655,9 +657,25 @@ private extension ToolContext {
             + (differ > 0 ? "\nIf the person says that the new look is right, accept_screens makes them the baseline." : "")
     }
 
+    /// Copies `file` into `folder` and gives the copy's path. A file that is there stays: the copy gets the next free name.
+    func copy(_ file: String, to folder: String) throws -> String {
+        let name = URL(fileURLWithPath: file).deletingPathExtension().lastPathComponent
+        var n = 1
+        while true {
+            let path = URL(fileURLWithPath: folder).appendingPathComponent(name + (n == 1 ? "" : " \(n)") + ".html").path
+            do { try FileManager.default.copyItem(atPath: file, toPath: path) } catch CocoaError.fileWriteFileExists { n += 1; continue }
+            return path
+        }
+    }
+
     func makeReport(_ args: MCPArguments) async throws -> String {
         struct Wanted: Encodable { var testId: String; var runId: String? }
         struct Report: Encodable { var bundleId: String; var runs: [Wanted]; var title: String?; var lang: String }
+        let folder = try (try? args.string("folder")).map { try fullPath($0, for: "folder", like: "/Users/me/Desktop") }
+        var isFolder: ObjCBool = false
+        if let folder, !FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder) || !isFolder.boolValue {
+            throw MCPToolError(message: "\(folder) isn't a folder — give one that exists")
+        }
         let ids = ((try? args.strings("runs")) ?? []).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         var app: String, wanted: [Wanted], notPlayed: [String] = [], deleted: [String] = [], opened: LastQueue.Queue?
         if args.has("test") {
@@ -700,8 +718,14 @@ private extension ToolContext {
         let report = Report(bundleId: app, runs: wanted, title: try? args.string("title"), lang: (try? args.string("language")) ?? "en")
         let file: ReportFile
         do { file = try await scout.send("POST", "/api/reports", body: report, as: ReportFile.self) } catch { throw helped(error) }
-        return "Wrote a report of \(count(wanted.count, "run")) of \(app) to \(file.path) (\(max(1, file.size / 1000)) KB). It opens in any browser. "
-            + "It holds each run's result, steps, checks, screens and API calls."
+        var path = file.path, notCopied = ""
+        if let folder {
+            do { path = try copy(file.path, to: folder) } catch {
+                notCopied = "\nIt couldn't be saved in \(folder): \(error.localizedDescription)"
+            }
+        }
+        return "Wrote a report of \(count(wanted.count, "run")) of \(app) to \(path) (\(max(1, file.size / 1000)) KB). It opens in any browser. "
+            + "It holds each run's result, steps, checks, screens and API calls." + notCopied
             + (opened.map { "\n\(playedNothing($0)); these are the last results before that." } ?? "")
             + (notPlayed.isEmpty ? "" : "\nNot in it, as they weren't played: \(notPlayed.joined(separator: ", "))")
             + (deleted.isEmpty ? "" : "\nNot in it, as deleted since: \(deleted.joined(separator: ", "))")

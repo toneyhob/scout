@@ -1099,6 +1099,42 @@ final class MCPRunToolTests: XCTestCase {
         assert(try await refusal("make_report"), has: "`test`", "`runs`", "run_tests")
     }
 
+    func testReportInAFolder() async throws {
+        let test = try saveTest(), run = failedRun(test), files = FileManager.default
+        try store.saveRun(run)
+        try store.savePlayed(store.played(test, appVersion: nil), runId: run.id)
+        let folder = store.root.appendingPathComponent("for QA"), reports = store.root.appendingPathComponent("reports")
+        let input = of(test, ["title": "Build 7", "folder": folder.path])
+        // A wrong folder leaves no report behind.
+        assert(try await refusal("make_report", input), has: folder.path, "isn't a folder")
+        assert(try await refusal("make_report", of(test, ["folder": "Desktop"])), has: "`folder` must be a full path")
+        try Data().write(to: folder)
+        assert(try await refusal("make_report", input), has: "isn't a folder")
+        XCTAssertFalse(files.fileExists(atPath: reports.path))
+        try files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+
+        assert(try await text("make_report", input), has: "to \(folder.path)/", "Build 7.html (")
+        let name = try XCTUnwrap(files.contentsOfDirectory(atPath: folder.path).first), copy = folder.appendingPathComponent(name)
+        XCTAssertEqual(try Data(contentsOf: copy), try Data(contentsOf: reports.appendingPathComponent(name)))
+
+        // The same name again, as when SCOUT's own copy was deleted.
+        let script = try await useScript(test), own = reports.appendingPathComponent(name).path
+        await finish(run, in: script)
+        await script.set("POST /api/reports", [.json(ReportFile(id: "x", name: name, path: own, size: 2_000))])
+        try Data("mine".utf8).write(to: copy)
+        for n in 2...3 {
+            let next = String(name.dropLast(5)) + " \(n).html"
+            assert(try await text("make_report", input), has: "to \(folder.path)/\(next) (")
+            XCTAssertTrue(files.contentsEqual(atPath: folder.appendingPathComponent(next).path, andPath: own))
+        }
+        XCTAssertEqual(try Data(contentsOf: copy), Data("mine".utf8))
+
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        assert(try await text("make_report", input), has: "to \(own) (", "couldn't be saved in \(folder.path): ", "permission")
+    }
+
     func testReportOfLastQueue() async throws {
         let home = try saveTest(), other = try saveTest("Other"), script = try await useScript(home, other)
         await finish(failedRun(home), in: script)

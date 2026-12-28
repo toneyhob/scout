@@ -55,7 +55,7 @@ For another port, use `scout mcp --port 7421`. If SCOUT doesn't start, the reaso
 - "Record a test called Open a title: go down once, open the first title. Then check that the title is on the screen."
 - "In that test, make the home request answer 500 and check that the error text shows."
 - "Play the test with a video that fails with 403. What does the app show?"
-- "Play all tests of com.example.app and make a report. Tell me what failed and why."
+- "Play all tests of com.example.app and make a report on my Desktop. Tell me what failed and why."
 - "Save the test Open a title as a file on my Desktop, for a colleague."
 
 ## What asks you first
@@ -518,7 +518,7 @@ Inputs:
 
 #### `make_report`: Make a report
 
-Writes a report of runs for QA, one HTML file with results, screens and API calls, and answers its path to give to the person. Without inputs it is about the tests played last with run_tests.
+Writes a report of runs for QA, one HTML file with results, screens and API calls, and answers its path to give to the person; `folder` saves it where the person wants it. Without inputs it is about the tests played last with run_tests.
 
 Inputs:
 
@@ -526,6 +526,7 @@ Inputs:
 - `test`: Id or exact name of a test: its `runs`, or its newest run without them.
 - `title`: The title. The test's or the app's name if left out.
 - `language` (one of `en`, `th`): Of the report. en if left out.
+- `folder`: Full path of a folder to also save the report in. SCOUT's own folder only, if left out.
 - `app`: The bundle id of the test's app. Can be left out while that app is open in SCOUT or installed on a running Simulator.
 
 ---

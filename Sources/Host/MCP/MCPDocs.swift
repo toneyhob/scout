@@ -104,7 +104,7 @@ enum MCPDocs {
         - "Record a test called Open a title: go down once, open the first title. Then check that the title is on the screen."
         - "In that test, make the home request answer 500 and check that the error text shows."
         - "Play the test with a video that fails with 403. What does the app show?"
-        - "Play all tests of com.example.app and make a report. Tell me what failed and why."
+        - "Play all tests of com.example.app and make a report on my Desktop. Tell me what failed and why."
         - "Save the test Open a title as a file on my Desktop, for a colleague."
 
         ## What asks you first

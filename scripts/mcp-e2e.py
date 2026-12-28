@@ -956,6 +956,11 @@ def story():
     judge("story, restored", test, [], [id])
     check("story: none of this asked the server", len(Web.asked) == asked, asked_since(asked))
     report("failed", "Story, failed", "Error 500", "All is well", test=test, runs=[runs(test)[-1]["id"]], title="Story, failed")
+    folder = WORK + "/reports"
+    os.makedirs(folder)
+    report("in a folder", "Story, in a folder", test=test, title="Story, in a folder", folder=folder)
+    check("report, in a folder: it is there", [f for f in os.listdir(folder) if f.endswith("Story, in a folder.html")] ==
+          [os.path.basename(files[-1])] and os.path.dirname(files[-1]) == folder, files[-1:], "make_report")
     answer = call("get_run", test=test, run=runs(test)[0]["id"], app=APP)
     check("get_run: an older run by its id", "passed" in answer.text and runs(test)[0]["id"] in answer.text, answer, "get_run")
 
