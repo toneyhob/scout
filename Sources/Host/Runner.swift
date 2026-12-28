@@ -846,7 +846,11 @@ actor Runner {
         // recorded data) sets the name the focus must have now.
         let index = test.steps.firstIndex(where: { $0.id == step.id })
         let before = index.map { $0 == 0 ? test.launchChecks : test.steps[$0 - 1].checks } ?? []
-        if let target = step.target?.renamed(by: before) {
+        let recorded = index.flatMap { i in
+            i == 0 ? store.launchScreen(bundleId: test.bundleId, testId: test.id)
+                : try? store.stepScreen(bundleId: test.bundleId, testId: test.id, stepId: test.steps[i - 1].id)
+        }
+        if let target = step.target?.corrected(by: recorded?.snapshot).renamed(by: before) {
             var deadline = now() + s.focusRecheck
             var waited = false
             var snap: AXSnapshot?

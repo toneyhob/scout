@@ -258,6 +258,28 @@ final class RunnerTests: XCTestCase {
         XCTAssertEqual(updates.all.last, run)
     }
 
+    /// Recordings made before the naming rule was fixed hold the name of a text behind the focused element.
+    func testOldRecordingWithANameFromBehindTheElementStillPlays() async throws {
+        func menu(_ banner: String) -> AXSnapshot {
+            AXSnapshot(nodes: [
+                AXNode(label: "Home", value: nil, identifier: nil, traits: 1,
+                       frame: Rect(x: focus.x - 2, y: focus.y, w: focus.w + 2, h: focus.h)),
+                AXNode(label: banner, value: nil, identifier: nil, traits: 64,
+                       frame: Rect(x: focus.x + 2, y: focus.y - 1, w: focus.w - 4, h: focus.h / 2))], focus: focus)
+        }
+        for first in [false, true] {
+            let steps = first ? [step("b", .down, label: "Romance")] : [step("a", .left), step("b", .down, label: "Romance")]
+            let test = try makeTest(steps)
+            let recorded = StepScreen(snapshot: menu("Romance"))
+            if first { try store.saveLaunchScreen(recorded, bundleId: bundle, testId: test.id) } else {
+                try store.saveStepScreen(recorded, bundleId: bundle, testId: test.id, stepId: "a")
+            }
+            signals.set(snapshots: Array(repeating: menu("Reality"), count: 3))
+            let run = await play(test, driver: FakeDriver())
+            XCTAssertEqual(run.status, .passed, run.steps.last?.actual ?? "")
+        }
+    }
+
     func testFocusMismatchFailsStepAndSkipsRest() async throws {
         let test = try makeTest([step("a", .right, label: "Home"), step("b", .select, label: "Watch Now"),
                                  step("c", .select)])

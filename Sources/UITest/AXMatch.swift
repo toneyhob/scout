@@ -3,6 +3,9 @@ import Foundation
 public enum AXMatch {
     /// Maximum gap (points) between the focus frame's bottom and a label below it.
     private static let belowReach = 60.0
+    /// Share of their joint area a node and the focus frame have in common when the node is the focused element itself,
+    /// drawn a little larger or smaller than its focus frame.
+    private static let sameArea = 0.8
 
     /// Resolves the element a focus frame belongs to. The frame is always kept; label and identifier are best effort.
     /// Visible text wins over asset names: the rules run over non-asset labels first, then over asset-like ones.
@@ -28,7 +31,19 @@ public enum AXMatch {
 
     private static func nonEmpty(_ s: String?) -> String? { (s?.isEmpty ?? true) ? nil : s }
 
-    /// Rules 1-3 over the given pools; nil when none matches.
+    /// The node that takes up nearly the same area as `frame`; the closest when there are several.
+    static func filling(_ frame: Rect, in nodes: [AXNode]) -> AXNode? {
+        func share(_ r: Rect) -> Double {
+            let w = min(r.x + r.w, frame.x + frame.w) - max(r.x, frame.x)
+            let h = min(r.y + r.h, frame.y + frame.h) - max(r.y, frame.y)
+            guard w > 0, h > 0 else { return 0 }
+            return w * h / (r.w * r.h + frame.w * frame.h - w * h)
+        }
+        return nodes.filter { share($0.frame) >= sameArea }.max { share($0.frame) < share($1.frame) }
+    }
+
+    /// Rules 1-4 over the given pools; nil when none matches: the same frame, nearly the same area (a text behind the
+    /// element can lie inside the frame too), the topmost inside, the nearest just below.
     private static func match(_ frame: Rect, exactPool: [AXNode], labelPool: [AXNode]) -> AXNode? {
         let labelled = labelPool.filter { nonEmpty($0.label) != nil }
 
@@ -37,6 +52,7 @@ public enum AXMatch {
         }) {
             return exact
         }
+        if let filling = filling(frame, in: labelled) { return filling }
         let inside = labelled.filter { frame.contains($0.frame.center) }
             .min { ($0.frame.y, $0.frame.x) < ($1.frame.y, $1.frame.x) }
         if let inside { return inside }
@@ -53,5 +69,18 @@ public enum AXMatch {
         guard case .press(let key) = step.action else { return "" }
         guard let target = step.target else { return key.rawValue }
         return "\(target.describe) → \(key.rawValue)"
+    }
+}
+
+extension StepTarget {
+    /// This target with the name of its element on the screen it was recorded on. Older recordings can hold the name of
+    /// a text behind the element: one that lies inside the frame while another node fills it.
+    public func corrected(by recorded: AXSnapshot?) -> StepTarget {
+        guard identifier == nil, let label, let recorded,
+              recorded.nodes.contains(where: { $0.label == label && frame.contains($0.frame.center) }) else { return self }
+        let named = AXMatch.target(forFocus: frame, in: recorded.nodes)
+        guard named.label != label, let source = AXMatch.source(forFocus: frame, in: recorded.nodes),
+              AXMatch.filling(frame, in: [source]) != nil else { return self }
+        return named
     }
 }

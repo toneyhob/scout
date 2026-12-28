@@ -16,6 +16,7 @@ All notable changes to SCOUT, newest first.
 - Reload a SCOUT page that stayed open during the update. Edits of a test on the old page can be refused
 - A script that saves a test with `PUT /api/tests/<app>/<id>` must send the test's current `updatedAt`, or gets 409. It is answered 200 with the new `updatedAt`, for the next save
 - `scout run` and `scout mcp` refuse a `--port` that isn't a number from 1 to 65535, instead of using 7420
+- UI Tests: the focused element is no longer named after a text behind it, such as a banner under an open menu. Tests recorded with such a name play as they are
 
 ## 0.5.0
 

@@ -22,6 +22,36 @@ final class AXMatchTests: XCTestCase {
         XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 606, y: 396, w: 204, h: 338), in: profiles).label, "Profile1")
     }
 
+    /// A menu button drawn a little larger than its focus frame, over a banner whose text sits higher inside that frame.
+    private let menu = [AXNode(label: "Home", value: nil, identifier: nil, traits: 1, frame: Rect(x: 0, y: 339.5, w: 268, h: 65)),
+                        AXNode(label: "Romance", value: nil, identifier: nil, traits: 64, frame: Rect(x: 140, y: 332, w: 63.5, h: 33))]
+    private let menuFocus = Rect(x: 12, y: 340, w: 256, h: 64)
+
+    func testElementThatFillsTheFrameBeatsTextBehindIt() {
+        XCTAssertEqual(AXMatch.target(forFocus: menuFocus, in: menu).label, "Home")
+        XCTAssertEqual(AXMatch.target(forFocus: menuFocus, in: menu.reversed()).label, "Home")
+    }
+
+    func testRecordedNameFromBehindTheElementIsCorrected() {
+        let old = StepTarget(label: "Romance", frame: menuFocus)
+        XCTAssertEqual(old.corrected(by: AXSnapshot(nodes: menu, focus: menuFocus)), StepTarget(label: "Home", frame: menuFocus))
+    }
+
+    func testOtherRecordedNamesAreKept() {
+        let screen = AXSnapshot(nodes: menu, focus: menuFocus)
+        for t in [StepTarget(label: "Home", frame: menuFocus),
+                  // Not on the recorded screen: it changed between the press and the snapshot.
+                  StepTarget(label: "Start", frame: menuFocus),
+                  StepTarget(identifier: "home", label: "Romance", frame: menuFocus),
+                  StepTarget(frame: menuFocus),
+                  // Another place on the screen.
+                  StepTarget(label: "Romance", frame: Rect(x: 140, y: 332, w: 63.5, h: 33))] {
+            XCTAssertEqual(t.corrected(by: screen), t)
+        }
+        let old = StepTarget(label: "Romance", frame: menuFocus)
+        XCTAssertEqual(old.corrected(by: nil), old)
+    }
+
     func testLabelJustBelowFrame() {
         XCTAssertEqual(AXMatch.target(forFocus: Rect(x: 606, y: 396, w: 204, h: 204), in: profiles).label, "Profile1")
     }
