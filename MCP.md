@@ -13,7 +13,7 @@
 
 ## Connect it
 
-First [install SCOUT](https://github.com/toneyhob/scout#installation), so that the `scout` command works in Terminal. The AI app must run on the same Mac.
+First [install SCOUT](https://github.com/toneyhob/scout#installation) 0.6.0 or later, so that the `scout` command works in Terminal. The AI app must run on the same Mac.
 
 Claude Code:
 

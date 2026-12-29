@@ -54,6 +54,9 @@ SCOUT is a QA tool that runs on your own Mac. Launch an app in the Simulator thr
 **Storage**
 - The Storage tab shows, edits and deletes an app's UserDefaults, then saves and relaunches the app
 
+**With an AI**
+- `scout mcp` lets Claude Code, Codex and other AI apps do all of this for you, from a request in your own words: see [Use SCOUT with an AI](#use-scout-with-an-ai)
+
 **Simulators**
 - Pick a Simulator (tvOS or iOS) and an installed app, or a build from DerivedData, and launch it through SCOUT in one step
 - Choose whether to clear the lists on relaunch and whether to turn on Firebase DebugView
@@ -121,7 +124,7 @@ The web UI is in English or Thai: the "EN" / "TH" button at the right of the top
 
 ## Use SCOUT with an AI
 
-An AI app on your Mac, such as Claude Code or Codex, can use SCOUT for you. Ask in your own words, for example "Play all tests of com.example.app and tell me what failed". It can read the screen, press the remote, read requests, events and storage, and record, edit and play tests. Connect it once:
+An AI app on your Mac, such as Claude Code or Codex, can use SCOUT for you. Ask in your own words, for example "Play all tests of com.example.app and tell me what failed". It can read the screen, press the remote, read requests, events and storage, record, edit and play tests, and make a report of the results. Needs SCOUT 0.6.0 or later. Connect it once:
 
 ```bash
 claude mcp add scout -- scout mcp
@@ -225,7 +228,7 @@ Player checks and the choice of video have limits of their own:
 
 ## Status
 
-Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data, check the video player and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Tests can be exported to a file and imported on another Mac.
+Phase 1, the network inspector and Firebase events, is working. UI tests on tvOS record, replay with checks, re-record from a step, play on recorded API data, check the video player and compare each screen to its baseline. The Storage tab shows and edits an app's UserDefaults. Tests can be exported to a file and imported on another Mac, and their results saved as an HTML report. An AI app can use all of it through `scout mcp`.
 
 ## Changelog
 

@@ -47,8 +47,8 @@ cat > "$OUT/package.json" <<JSON
 {
   "name": "$NAME",
   "version": "$VERSION",
-  "description": "Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.",
-  "keywords": ["ios", "tvos", "simulator", "network", "firebase", "qa", "inspector"],
+  "description": "Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, and record and play UI tests on tvOS, without changing the app's code. Works with AI apps over MCP.",
+  "keywords": ["ios", "tvos", "simulator", "network", "firebase", "qa", "inspector", "ui-testing", "mcp"],
   "bin": { "scout": "bin/scout" },
   "files": ["bin", "share", "licenses", "MCP.md"],
   "os": ["darwin"],
@@ -63,13 +63,27 @@ JSON
 cat > "$OUT/README.md" <<MD
 # SCOUT
 
-Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, without changing the app's code.
+Watch the network requests and Firebase events of a tvOS or iOS Simulator app live, and record and play UI tests on tvOS, without changing the app's code.
 
 \`\`\`bash
 npx $NAME run          # or: npm i -g $NAME && scout run
 \`\`\`
 
 SCOUT opens http://127.0.0.1:7420 in your browser (add --no-open to skip). Pick a simulator and an app, and launch it through SCOUT.
+
+## Use it with an AI
+
+An AI app such as Claude Code or Codex can open your app, read the screen, record and play tests, and make reports through SCOUT:
+
+\`\`\`bash
+npm i -g $NAME
+claude mcp add scout -- scout mcp
+codex mcp add scout -- scout mcp
+\`\`\`
+
+[MCP.md](https://github.com/toneyhob/scout/blob/main/MCP.md) has the setup for other apps, all tools, and what the AI gets to see.
+
+## Requirements
 
 Requires a Mac with Apple silicon and Xcode with the tvOS or iOS Simulator. Run \`scout help\` for all commands.
 
